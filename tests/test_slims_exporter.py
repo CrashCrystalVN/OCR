@@ -1,0 +1,136 @@
+import io
+import os
+import tempfile
+import unittest
+
+import openpyxl
+
+import dashboard_server
+import library_db
+import slims_exporter as sx
+
+
+class TestSlimsExporter(unittest.TestCase):
+    def test_invoice_00013695_totals_and_dkcb_sequence(self):
+        biblio, dkcb = sx.build_slims_from_invoice()
+        self.assertEqual(len(biblio), 52)
+        tot_qty = sum(int(r["Số bản"]) for r in biblio)
+        tot_amt = sum(int(r["Số bản"]) * int(r["Giá Bìa"]) for r in biblio)
+        self.assertEqual(tot_qty, 1153)
+        self.assertEqual(len(dkcb), 1153)
+        self.assertEqual(tot_amt, 17403000)
+
+        self.assertEqual(dkcb[0]["Số ĐKCB"], "GK00001")
+        self.assertEqual(dkcb[-1]["Số ĐKCB"], "GK01153")
+        self.assertEqual(biblio[0]["Mã Đoạn"], "(GK00001-GK00002)")
+        self.assertEqual(biblio[0]["Số Chứng từ"], "00013695")
+        self.assertEqual(biblio[0]["Ngày Chứng từ"], "24/10/2026")
+        self.assertEqual(biblio[0]["Mã P.Loại"], "510")
+
+    def test_match_scanned_book_to_invoice_disambiguation(self):
+        m_t1 = sx.match_scanned_book_to_invoice("Toán 10 tập 1")
+        m_t2 = sx.match_scanned_book_to_invoice("Toán 10 tập 2")
+        m_cd = sx.match_scanned_book_to_invoice("Chuyên đề học tập Vật lí 10")
+        m_nv11_2 = sx.match_scanned_book_to_invoice("Ngữ văn 11 tập 2")
+        m_ta12 = sx.match_scanned_book_to_invoice("Tiếng Anh 12 Global Success")
+
+        self.assertIsNotNone(m_t1)
+        self.assertEqual(m_t1["code"], "G1HHXT001h26")
+        self.assertEqual(m_t1["price"], 12800)
+
+        self.assertIsNotNone(m_t2)
+        self.assertEqual(m_t2["code"], "G1HHXT002h26")
+        self.assertEqual(m_t2["price"], 12400)
+
+        self.assertIsNotNone(m_cd)
+        self.assertEqual(m_cd["code"], "G1HHXL002h26")
+        self.assertEqual(m_cd["price"], 9500)
+
+        self.assertIsNotNone(m_nv11_2)
+        self.assertEqual(m_nv11_2["code"], "G1HHYV002h26")
+
+        self.assertIsNotNone(m_ta12)
+        self.assertEqual(m_ta12["code"], "G3HHZA002a26")
+        self.assertEqual(m_ta12["price"], 37900)
+
+    def test_export_csv_and_xlsx_bytes(self):
+        biblio, dkcb = sx.build_slims_from_invoice()
+        csv_b = sx.export_slims_csv_bytes(biblio[:3])
+        self.assertTrue(csv_b.startswith(b"\xef\xbb\xbf"))
+        txt = csv_b.decode("utf-8-sig")
+        self.assertIn("Mã ĐKCB", txt)
+        self.assertIn("Toán 10", txt)
+
+        xlsx_b = sx.export_slims_xlsx_bytes(biblio[:5], dkcb[:20])
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_b))
+        self.assertEqual(wb.sheetnames, ["Bien_Muc_SLiMS", "Danh_Sach_DKCB"])
+        self.assertEqual(wb["Bien_Muc_SLiMS"].max_row, 6)
+        self.assertEqual(wb["Danh_Sach_DKCB"].max_row, 21)
+
+    def test_dashboard_slims_export_endpoints(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = library_db.LibraryDB(db_path=os.path.join(td, "test.db"), base_dir=td)
+            try:
+                db.create_book({"title": "Vật lí 10", "subject": "Vật Lí", "grade": "10", "total_copies": 2})
+                db.record_scan({"ocr_text": "Toán 10 tập 1", "bin": "1R", "via": "Fast-Rule", "ocr_conf": 0.95})
+
+                app = dashboard_server.create_app(db=db)
+                client = app.test_client()
+
+                r_csv = client.get("/api/export/slims.csv")
+                self.assertEqual(r_csv.status_code, 200)
+                self.assertIn("Vật lí 10", r_csv.data.decode("utf-8-sig"))
+                self.assertIn("00013695", r_csv.data.decode("utf-8-sig"))
+
+                r_xlsx = client.get("/api/export/slims.xlsx")
+                self.assertEqual(r_xlsx.status_code, 200)
+                wb = openpyxl.load_workbook(io.BytesIO(r_xlsx.data))
+                self.assertEqual(wb.sheetnames, ["Bien_Muc_SLiMS", "Danh_Sach_DKCB"])
+
+                r_inv = client.get("/api/export/slims_invoice.xlsx")
+                self.assertEqual(r_inv.status_code, 200)
+                wb_inv = openpyxl.load_workbook(io.BytesIO(r_inv.data))
+                self.assertEqual(wb_inv["Bien_Muc_SLiMS"].max_row, 53)
+                self.assertEqual(wb_inv["Danh_Sach_DKCB"].max_row, 1154)
+
+                r_13 = client.get("/api/slims/standard_13_bins")
+                self.assertEqual(r_13.status_code, 200)
+                j_13 = r_13.get_json()
+                self.assertTrue(j_13["ok"])
+                self.assertEqual(len(j_13["bins"]), 13)
+            finally:
+                db.close()
+
+    def test_standard_13_bins_and_single_slims_record(self):
+        self.assertEqual(len(sx.STANDARD_13_BINS), 13)
+        codes = [b["code"] for b in sx.STANDARD_13_BINS]
+        self.assertEqual(len(set(codes)), 13)
+
+        b_sgk = sx.classify_standard_13_bins("Đại số 10")
+        self.assertEqual(b_sgk["code"], "N11")
+        self.assertEqual(b_sgk["ddc"], "510")
+
+        b_stk = sx.classify_standard_13_bins("Sách bài tập Toán 11")
+        self.assertEqual(b_stk["code"], "N12")
+
+        b_tn = sx.classify_standard_13_bins("Truyện tranh thiếu nhi Doraemon")
+        self.assertEqual(b_tn["code"], "N13")
+
+        b_it = sx.classify_standard_13_bins("Lập trình Python cơ bản")
+        self.assertEqual(b_it["code"], "N01")
+        self.assertEqual(b_it["ddc"], "005")
+
+        rec = sx.build_single_slims_record(
+            {"title": "Đại số 10", "author": "Trần Văn Hạo", "publisher": "Giáo Dục", "publish_year": "2006", "page_count": "176", "size_cm": "24", "ddc": "512", "price_vnd": 6500},
+            dkcb_code="GK00001",
+            so_so_dktq="01/NH05-06",
+            copy_count=9,
+        )
+        self.assertEqual(list(rec.keys()), sx.SLIMS_BIBLIO_HEADERS)
+        self.assertEqual(rec["Mã ĐKCB"], "GK00001")
+        self.assertEqual(rec["Mã P.Loại"], "512")
+        self.assertEqual(rec["Số bản"], 9)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,33 @@
+{
+  "port": "COM3",
+  "cam_idx": 0,
+  "active_mode": "mode1",
+  "ai_engine": "hybrid",
+  "roi_mode": "auto",
+  "capture_delay_ms": 180,
+  "conveyor_speed": 68,
+  "servo1_close": 25,
+  "servo1_open": 125,
+  "servo2_close": 20,
+  "servo2_open": 85,
+  "web_lookup": true,
+  "gemini_api_key": "",
+  "gemini_model": "gemini-flash-lite-latest",
+  "gemini_timeout": 10.0,
+  "google_books_api_key": "",
+  "admin_pin": "",
+  "drive_sync_enabled": false,
+  "drive_webhook_url": "",
+  "drive_webhook_token": "",
+  "drive_idle_delay_sec": 10,
+  "drive_delete_local": true,
+  "custom_rules": {
+    "bin1_name": "NXB Giáo Dục",
+    "bin1_desc": "Sách của Nhà xuất bản Giáo dục Việt Nam (NXB GDVN, Giáo dục)",
+    "bin2_name": "NXB Kim Đồng & Trẻ",
+    "bin2_desc": "Truyện tranh, ấn phẩm của NXB Kim Đồng, NXB Trẻ, First News",
+    "bin3_name": "NXB Khác",
+    "bin3_desc": "Sách của các nhà xuất bản khác hoặc không rõ NXB",
+    "extra_prompt": "Dựa vào tên nhà xuất bản hoặc ký hiệu trên bìa để phân loại."
+  }
+}

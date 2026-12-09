@@ -1,0 +1,97 @@
+# -*- coding: utf-8 -*-
+"""Khởi chạy Web Dashboard trong tiến trình riêng biệt để giảm tranh chấp GIL với Desktop UI/Serial."""
+
+import atexit
+import logging
+import multiprocessing
+import os
+import socket
+
+
+def _is_port_open(host: str, port: int, timeout: float = 0.15) -> bool:
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    try:
+        with socket.create_connection((probe_host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _run_dashboard_worker(host: str, port: int, data_dir: str, templates_dir: str = ""):
+    """Worker chạy trong tiến trình con (spawn-safe trên Windows)."""
+    if data_dir:
+        os.environ["BOOKSORT_DATA_DIR"] = data_dir
+        try:
+            os.chdir(data_dir)
+        except OSError:
+            pass
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+
+    import dashboard_server as dash
+    from werkzeug.serving import make_server
+
+    if templates_dir and os.path.isdir(templates_dir):
+        dash.TEMPLATES_DIR = templates_dir
+    app = dash.create_app()
+    srv = make_server(host, int(port), app, threaded=True)
+    srv.serve_forever()
+
+
+class DashboardProcessManager:
+    """Quản lý vòng đời tiến trình con cho Web Dashboard."""
+
+    def __init__(self, worker_fn=None):
+        self._proc = None
+        self._worker_fn = worker_fn or _run_dashboard_worker
+        self._atexit_registered = False
+
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.is_alive()
+
+    def start(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8080,
+        data_dir: str = "",
+        templates_dir: str = "",
+        in_process: bool = False,
+    ) -> str:
+        url = f"http://{host}:{port}"
+        if _is_port_open(host, port):
+            return url
+
+        if in_process or os.environ.get("BOOKSORT_DASHBOARD_INPROCESS") == "1":
+            import dashboard_server as dash
+            dash.ensure_dashboard_running(host=host, port=port, open_browser=False)
+            return url
+
+        if self.is_running():
+            return url
+
+        ctx = multiprocessing.get_context("spawn")
+        self._proc = ctx.Process(
+            target=self._worker_fn,
+            args=(host, int(port), data_dir, templates_dir),
+            daemon=True,
+            name="BookSortDashboard",
+        )
+        self._proc.start()
+        if not self._atexit_registered:
+            atexit.register(self.stop)
+            self._atexit_registered = True
+        return url
+
+    def stop(self, timeout: float = 2.0):
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=timeout)
+                if proc.is_alive() and hasattr(proc, "kill"):
+                    proc.kill()
+                    proc.join(timeout=1.0)
+        except Exception:
+            pass

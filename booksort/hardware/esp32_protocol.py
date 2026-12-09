@@ -1,0 +1,71 @@
+# -*- coding: utf-8 -*-
+"""Hàm thuần phân tích giao thức Serial giữa PC và ESP32-S3."""
+
+SERIAL_CRITICAL_CMDS = frozenset({
+    "1R", "2R", "PASS", "M1R", "M2R", "MPASS", "CANCEL", "PENDING",
+    "REJECT_REV", "CONV_OFF", "CONV_PAUSE", "CONV_ON", "ESTOP", "RESET", "CLEAR_QUEUE",
+})
+
+_CRITICAL_PREFIXES = (
+    "REJECT_REV:", "SET_LIMITS:", "SET_DELAYS:", "S1_DELAY:",
+    "S2_DELAY:", "SPEED:", "SWEEP_HOLD:", "REJECT_MS:",
+)
+
+
+def is_critical_serial_cmd(cmd: str) -> bool:
+    c = str(cmd or "").strip()
+    return c in SERIAL_CRITICAL_CMDS or c.startswith(_CRITICAL_PREFIXES)
+
+
+def parse_esp_status_line(line: str) -> dict:
+    """Phân tích chuỗi trạng thái `SENSORS:0,0,0|POL:HIGH|CONV:OFF|SPD:68|...` thành dict."""
+    result = {}
+    for part in str(line or "").strip().split("|"):
+        if ":" not in part:
+            continue
+        k, v = part.split(":", 1)
+        k = k.strip().upper()
+        v = v.strip()
+        if k == "SENSORS":
+            bits = [x.strip() for x in v.split(",")]
+            result["sensors"] = bits
+        elif k in ("SPD", "SWEEP", "S1_DELAY", "S2_DELAY", "REJECT_MS"):
+            try:
+                result[k.lower()] = int(v)
+            except ValueError:
+                result[k.lower()] = v
+        else:
+            result[k.lower()] = v
+    return result
+
+
+def classify_esp_line_event(clean: str) -> tuple:
+    """Phân loại 1 dòng log/sự kiện từ ESP32 thành (event_type, payload)."""
+    msg = str(clean or "").strip()
+    if msg in ("S", "TRIG", "TRIGGER"):
+        return ("trigger", {"raw": msg})
+    if msg in ("SWEEP_1R", "SWEEP:1R"):
+        return ("sweep", {"bin": "1R"})
+    if msg in ("SWEEP_2R", "SWEEP:2R"):
+        return ("sweep", {"bin": "2R"})
+    if msg == "PASS_S1:2R":
+        return ("pass_s1", {"next": "2R"})
+    if msg == "PASS_S1:PASS":
+        return ("pass_s1", {"next": "PASS"})
+    if msg in ("DONE_1R", "DONE_2R", "DONE_PASS"):
+        return ("done", {"bin": msg.replace("DONE_", "")})
+    if msg == "REJECT_START":
+        return ("reject_start", {})
+    if msg == "DONE_REJECT":
+        return ("done_reject", {})
+    if msg.startswith("REJECT_STOP_HOLD:"):
+        return ("reject_hold", {"reason": msg.split(":", 1)[1]})
+    if msg.startswith("WARN:"):
+        return ("warn", {"code": msg.split(":", 1)[1]})
+    if msg.startswith("STATE:"):
+        return ("state", {"state": msg.split(":", 1)[1]})
+    if msg.startswith("SENSORS:"):
+        return ("status", parse_esp_status_line(msg))
+    if msg.startswith("UNKNOWN_CMD:"):
+        return ("unknown_cmd", {"cmd": msg.split(":", 1)[1].strip()})
+    return ("other", {"raw": msg})

@@ -1,0 +1,106 @@
+﻿run,image,expected_subject,expected_grade,subject,grade,status,correct,ms,text
+1,20261127_160139_002.jpg,Vật Lí,10,Vật Lí,10,complete,1,117.89,98 biab bue ya ba8 148 vật lí 10 was
+1,20261127_160143_003.jpg,GDKT & PL,11,,,timeout,0,454.59,
+1,20261127_160146_004.jpg,Tiếng Anh,12,Tiếng Anh,Khác,uncertain,0,320.68,gon r 锦 tiếng anh
+1,20261127_161750_036.jpg,Vật Lí,10,Vật Lí,Khác,uncertain,0,190.66,vật lí
+1,20261127_171419_002.jpg,Công Nghệ,10,Khác & Truyện,Khác,uncertain,0,185.12,
+1,20261127_171446_014.jpg,Toán,11,Khác & Truyện,Khác,uncertain,0,273.8,bo wao pus ya pao tae toánw r
+1,20261127_171706_023.jpg,Vật Lí,10,Khác & Truyện,Khác,uncertain,0,138.81,vatlo
+1,20261127_175408_016.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,103.06,uven de hoe tap cóngnghe 10 thuet ke va công nghệ n ha cia a
+1,20261128_052601_002.jpg,Hóa Học,12,Hóa Học,12,complete,1,66.31,mrsernpth hóa học 12
+1,20261128_052647_009.jpg,Toán,11,Toán,11,complete,1,369.41,as h toán 11
+1,20261128_052759_011.jpg,Ngữ Văn,10,Ngữ Văn,10,complete,1,55.78,egzmne ngü vän 10
+1,20261128_052801_012.jpg,Lịch Sử,11,Lịch Sử,11,complete,1,268.02,lịch sử 11 福
+1,20261128_052804_013.jpg,Toán,11,Toán,Khác,uncertain,0,159.59,bom rc toán
+1,20261128_052806_014.jpg,Toán,12,Toán,12,complete,1,168.25,toán lớp 12
+1,20261128_052812_016.jpg,Hóa Học,12,Hóa Học,12,complete,1,54.69,kan hóa học 12
+1,20261128_052814_017.jpg,Vật Lí,10,Vật Lí,10,complete,1,54.78,vật lí 10 wuas
+1,20261128_052820_019.jpg,Công Nghệ,10,Khác & Truyện,Khác,uncertain,0,161.16,ngh
+1,20261128_071607_001.jpg,GDKT & PL,11,,,timeout,0,454.29,
+1,20261128_071611_002.jpg,Sinh Học,12,Sinh Học,12,complete,1,164.81,bo gao duc vs dag tao sinh học 12 icorsg 92
+1,20261128_071612_003.jpg,Lịch Sử,11,Lịch Sử,11,complete,1,367.34,bbuulu 西 11 lịch sử aad
+1,20261128_071618_005.jpg,Địa Lí,10,Địa Lí,10,complete,1,68.93,919591 dialí 10
+1,20261128_075015_002.jpg,Vật Lí,11,Vật Lí,11,complete,1,82.1,vật lí 11 四四四网
+1,20261128_075017_003.jpg,Hóa Học,11,Hóa Học,11,complete,1,65.44,40 gm bue l bao a hóa học 11 e so h
+1,20261128_075020_004.jpg,GDQP & AN,11,GDQP & AN,11,complete,1,115.94,quocphong giáo dục va anninh 11 11
+1,20261128_075021_005.jpg,Tiếng Anh,12,,,timeout,0,452.3,
+1,20261128_081453_007.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,117.84,o o dve h dao tr côngnghe chuyen dé hoc tap 10 tihet ke va cong none
+1,20261128_081552_016.jpg,Vật Lí,10,Khác & Truyện,Khác,uncertain,0,97.88,
+1,20261128_081554_017.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,173.28,buug công nghệ ehuven be hge tap thei re va cong nohe lớp 10
+1,20261128_081803_027.jpg,GDQP & AN,11,GDQP & AN,11,complete,1,71.99,giáo dục quocphong vaanninh 11
+1,20261128_081911_036.jpg,Toán,12,Toán,12,complete,1,63.74,a0 c di scac toán 12
+1,20261128_082049_039.jpg,Vật Lí,11,Vật Lí,11,complete,1,51.03,g d igo vâtlí11
+1,20261128_082051_040.jpg,Vật Lí,10,Vật Lí,10,complete,1,77.26,emoon vật lí 10 4000
+1,20261128_082110_041.jpg,Hóa Học,11,Hóa Học,11,complete,1,36.51,hóa học 11
+1,20261128_082116_042.jpg,Hóa Học,12,Hóa Học,12,complete,1,70.5,hóa học 12
+1,20261128_082231_048.jpg,Vật Lí,11,Vật Lí,11,complete,1,49.87,vật lí 11
+2,20261127_160139_002.jpg,Vật Lí,10,Vật Lí,10,complete,1,115.89,98 biab bue ya ba8 148 vật lí 10 was
+2,20261127_160143_003.jpg,GDKT & PL,11,,,timeout,0,445.83,
+2,20261127_160146_004.jpg,Tiếng Anh,12,Tiếng Anh,Khác,uncertain,0,397.62,gon r 锦 tiếng anh
+2,20261127_161750_036.jpg,Vật Lí,10,Vật Lí,Khác,uncertain,0,184.69,vật lí
+2,20261127_171419_002.jpg,Công Nghệ,10,Khác & Truyện,Khác,uncertain,0,133.99,
+2,20261127_171446_014.jpg,Toán,11,Khác & Truyện,Khác,uncertain,0,272.18,bo wao pus ya pao tae toánw r
+2,20261127_171706_023.jpg,Vật Lí,10,Khác & Truyện,Khác,uncertain,0,142.76,vatlo
+2,20261127_175408_016.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,140.6,uven de hoe tap cóngnghe 10 thuet ke va công nghệ n ha cia a
+2,20261128_052601_002.jpg,Hóa Học,12,Hóa Học,12,complete,1,106.89,mrsernpth hóa học 12
+2,20261128_052647_009.jpg,Toán,11,Toán,11,complete,1,392.08,as h toán 11
+2,20261128_052759_011.jpg,Ngữ Văn,10,Ngữ Văn,10,complete,1,54.54,egzmne ngü vän 10
+2,20261128_052801_012.jpg,Lịch Sử,11,Lịch Sử,11,complete,1,192.16,lịch sử 11 福
+2,20261128_052804_013.jpg,Toán,11,Toán,Khác,uncertain,0,163.77,bom rc toán
+2,20261128_052806_014.jpg,Toán,12,Toán,12,complete,1,175.43,toán lớp 12
+2,20261128_052812_016.jpg,Hóa Học,12,Hóa Học,12,complete,1,56.14,kan hóa học 12
+2,20261128_052814_017.jpg,Vật Lí,10,Vật Lí,10,complete,1,60.22,vật lí 10 wuas
+2,20261128_052820_019.jpg,Công Nghệ,10,Khác & Truyện,Khác,uncertain,0,214.82,ngh
+2,20261128_071607_001.jpg,GDKT & PL,11,,,timeout,0,435.41,
+2,20261128_071611_002.jpg,Sinh Học,12,Sinh Học,12,complete,1,124.14,bo gao duc vs dag tao sinh học 12 icorsg 92
+2,20261128_071612_003.jpg,Lịch Sử,11,Lịch Sử,11,complete,1,374.01,bbuulu 西 11 lịch sử aad
+2,20261128_071618_005.jpg,Địa Lí,10,Địa Lí,10,complete,1,71.77,919591 dialí 10
+2,20261128_075015_002.jpg,Vật Lí,11,Vật Lí,11,complete,1,124.61,vật lí 11 四四四网
+2,20261128_075017_003.jpg,Hóa Học,11,Hóa Học,11,complete,1,95.85,40 gm bue l bao a hóa học 11 e so h
+2,20261128_075020_004.jpg,GDQP & AN,11,GDQP & AN,11,complete,1,120.89,quocphong giáo dục va anninh 11 11
+2,20261128_075021_005.jpg,Tiếng Anh,12,,,timeout,0,426.65,
+2,20261128_081453_007.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,97.97,o o dve h dao tr côngnghe chuyen dé hoc tap 10 tihet ke va cong none
+2,20261128_081552_016.jpg,Vật Lí,10,Khác & Truyện,Khác,uncertain,0,95.17,
+2,20261128_081554_017.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,172.8,buug công nghệ ehuven be hge tap thei re va cong nohe lớp 10
+2,20261128_081803_027.jpg,GDQP & AN,11,GDQP & AN,11,complete,1,72.23,giáo dục quocphong vaanninh 11
+2,20261128_081911_036.jpg,Toán,12,Toán,12,complete,1,64.35,a0 c di scac toán 12
+2,20261128_082049_039.jpg,Vật Lí,11,Vật Lí,11,complete,1,83.63,g d igo vâtlí11
+2,20261128_082051_040.jpg,Vật Lí,10,Vật Lí,10,complete,1,108.4,emoon vật lí 10 4000
+2,20261128_082110_041.jpg,Hóa Học,11,Hóa Học,11,complete,1,48.16,hóa học 11
+2,20261128_082116_042.jpg,Hóa Học,12,Hóa Học,12,complete,1,53.04,hóa học 12
+2,20261128_082231_048.jpg,Vật Lí,11,Vật Lí,11,complete,1,49.32,vật lí 11
+3,20261127_160139_002.jpg,Vật Lí,10,Vật Lí,10,complete,1,108.89,98 biab bue ya ba8 148 vật lí 10 was
+3,20261127_160143_003.jpg,GDKT & PL,11,,,timeout,0,454.1,
+3,20261127_160146_004.jpg,Tiếng Anh,12,Tiếng Anh,Khác,uncertain,0,329.79,gon r 锦 tiếng anh
+3,20261127_161750_036.jpg,Vật Lí,10,Vật Lí,Khác,uncertain,0,244.93,vật lí
+3,20261127_171419_002.jpg,Công Nghệ,10,Khác & Truyện,Khác,uncertain,0,138.36,
+3,20261127_171446_014.jpg,Toán,11,Khác & Truyện,Khác,uncertain,0,260.19,bo wao pus ya pao tae toánw r
+3,20261127_171706_023.jpg,Vật Lí,10,Khác & Truyện,Khác,uncertain,0,140.0,vatlo
+3,20261127_175408_016.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,105.76,uven de hoe tap cóngnghe 10 thuet ke va công nghệ n ha cia a
+3,20261128_052601_002.jpg,Hóa Học,12,Hóa Học,12,complete,1,71.78,mrsernpth hóa học 12
+3,20261128_052647_009.jpg,Toán,11,,,timeout,0,400.24,
+3,20261128_052759_011.jpg,Ngữ Văn,10,Ngữ Văn,10,complete,1,76.66,egzmne ngü vän 10
+3,20261128_052801_012.jpg,Lịch Sử,11,Lịch Sử,11,complete,1,197.71,lịch sử 11 福
+3,20261128_052804_013.jpg,Toán,11,Toán,Khác,uncertain,0,156.67,bom rc toán
+3,20261128_052806_014.jpg,Toán,12,Toán,12,complete,1,172.97,toán lớp 12
+3,20261128_052812_016.jpg,Hóa Học,12,Hóa Học,12,complete,1,55.13,kan hóa học 12
+3,20261128_052814_017.jpg,Vật Lí,10,Vật Lí,10,complete,1,56.94,vật lí 10 wuas
+3,20261128_052820_019.jpg,Công Nghệ,10,Khác & Truyện,Khác,uncertain,0,155.47,ngh
+3,20261128_071607_001.jpg,GDKT & PL,11,,,timeout,0,490.9,
+3,20261128_071611_002.jpg,Sinh Học,12,Sinh Học,12,complete,1,122.21,bo gao duc vs dag tao sinh học 12 icorsg 92
+3,20261128_071612_003.jpg,Lịch Sử,11,Lịch Sử,11,complete,1,369.96,bbuulu 西 11 lịch sử aad
+3,20261128_071618_005.jpg,Địa Lí,10,Địa Lí,10,complete,1,68.68,919591 dialí 10
+3,20261128_075015_002.jpg,Vật Lí,11,Vật Lí,11,complete,1,83.26,vật lí 11 四四四网
+3,20261128_075017_003.jpg,Hóa Học,11,Hóa Học,11,complete,1,69.04,40 gm bue l bao a hóa học 11 e so h
+3,20261128_075020_004.jpg,GDQP & AN,11,GDQP & AN,11,complete,1,111.55,quocphong giáo dục va anninh 11 11
+3,20261128_075021_005.jpg,Tiếng Anh,12,,,timeout,0,457.77,
+3,20261128_081453_007.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,102.97,o o dve h dao tr côngnghe chuyen dé hoc tap 10 tihet ke va cong none
+3,20261128_081552_016.jpg,Vật Lí,10,Khác & Truyện,Khác,uncertain,0,96.06,
+3,20261128_081554_017.jpg,Công Nghệ,10,Công Nghệ,10,complete,1,169.92,buug công nghệ ehuven be hge tap thei re va cong nohe lớp 10
+3,20261128_081803_027.jpg,GDQP & AN,11,GDQP & AN,11,complete,1,72.16,giáo dục quocphong vaanninh 11
+3,20261128_081911_036.jpg,Toán,12,Toán,12,complete,1,60.85,a0 c di scac toán 12
+3,20261128_082049_039.jpg,Vật Lí,11,Vật Lí,11,complete,1,50.78,g d igo vâtlí11
+3,20261128_082051_040.jpg,Vật Lí,10,Vật Lí,10,complete,1,77.31,emoon vật lí 10 4000
+3,20261128_082110_041.jpg,Hóa Học,11,Hóa Học,11,complete,1,36.39,hóa học 11
+3,20261128_082116_042.jpg,Hóa Học,12,Hóa Học,12,complete,1,52.61,hóa học 12
+3,20261128_082231_048.jpg,Vật Lí,11,Vật Lí,11,complete,1,48.34,vật lí 11

@@ -1,0 +1,21 @@
+﻿idx,source,expected_title,predicted_title,author,publisher,shelf_location,similarity,latency_ms,via,error,status
+1,Tiki,Advanced Grammar in Use Book with Answers  Edition: A Self-Study Reference and Practice Book for Advanced Learners of English,Advanced Grammar in Use,Martin Hewings,Cambridge,Kệ B3 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,5459,Gemini (gemini-flash-lite-latest),,PASS
+2,Tiki,500 Bài Toán Chọn Lọc Lớp 10 (Dùng Chung Cho Các Bộ Sách Giáo Khoa Hiện Hành),500 bài toán chọn lọc 10,Hàn Liên Hải,Nhà xuất bản Đại học Quốc gia Hà Nội,Kệ A1 · Tầng 1 · Ô 1 (Khu A · SGK),0.923,2406,Gemini (gemini-flash-lite-latest),,PASS
+3,Tiki,SÁCH - English grammar in use (tái bản) - HA,English Grammar In Use,Raymond Murphy,NHÀ XUẤT BẢN ĐÀ NẴNG,Kệ B3 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,1618,Gemini (gemini-flash-lite-latest),,PASS
+4,Tiki,English Grammar in Use Book w Ans,English Grammar in Use,Raymond Murphy,Cambridge,Kệ B3 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,2916,Gemini (gemini-flash-lite-latest),,PASS
+5,Tiki,Nhà Giả Kim - Nhã Nam,Nhà giả kim,Paulo Coelho,Nhà xuất bản Văn học,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,3402,OpenRouter (google/gemini-3.1-flash-lite),,PASS
+6,Tiki,Sách Đắc Nhân Tâm (Bìa Cứng) (Tái Bản),Đắc nhân tâm,Dale Carnegie,Nhà xuất bản Tổng hợp Thành phố Hồ Chí Minh,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,2205,Gemini (gemini-flash-lite-latest),,PASS
+7,Tiki,Nhà giả kim (TB 2020) -  Bản Quyền,Nhà giả kim,Paulo Coelho,,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,6471,OpenRouter (google/gemini-3.1-flash-lite),,PASS
+8,Tiki,Sách - Nhà giả kim (TB 2020) (tặng kèm bookmark thiết kế),Nhà giả kim,Paulo Coelho,,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,10596,Gemini (gemini-flash-lite-latest),,PASS
+9,HanhTrangSo,Giáo dục quốc phòng 12,Giáo dục quốc phòng - an ninh 12,,Nhà xuất bản Giáo dục Việt Nam,Kệ B4 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,4441,Gemini (gemini-flash-lite-latest),,PASS
+10,HanhTrangSo,Địa lí 11,Địa lí 11,Lê Thông,Nhà xuất bản Giáo dục Việt Nam,Kệ B4 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,10284,Gemini (gemini-flash-lite-latest),,PASS
+11,HanhTrangSo,Lịch Sử 10,Lịch sử 10,Vũ Minh Giang,Nhà xuất bản Giáo dục Việt Nam,Kệ B3 · Tầng 2 · Ô 1 (Khu B · Tham khảo),1.0,2318,Gemini (gemini-flash-lite-latest),,PASS
+12,HanhTrangSo,Lịch sử 11,Lịch sử 11,Vũ Minh Giang,Nhà xuất bản Giáo dục Việt Nam,Kệ B3 · Tầng 2 · Ô 1 (Khu B · Tham khảo),1.0,10265,Gemini (gemini-flash-lite-latest),,PASS
+13,HanhTrangSo,truyện,,,,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),0.0,6426,Gemini (gemini-flash-lite-latest),,FAIL
+14,HanhTrangSo,Lịch sử và Địa lí 6,Lịch sử và Địa lí 6,Vũ Minh Giang,Nhà xuất bản Giáo dục Việt Nam,Kệ B3 · Tầng 2 · Ô 1 (Khu B · Tham khảo),1.0,5681,Gemini (gemini-flash-lite-latest),,PASS
+15,HanhTrangSo,Toán 3 - Tập một (CTST),Toán 3,Trần Nam Dũng,Nhà xuất bản Giáo dục Việt Nam,Kệ B2 · Tầng 2 · Ô 1 (Khu B · Tham khảo),1.0,4762,OpenRouter (google/gemini-3.1-flash-lite),,PASS
+16,OpenLibrary,Physics for scientists and engineers,Physics for Scientists and Engineers,Serway,,Kệ B2 · Tầng 2 · Ô 1 (Khu B · Tham khảo),1.0,6021,Gemini (gemini-flash-lite-latest),,PASS
+17,OpenLibrary,Harry Potter and the Chamber of Secrets,Harry Potter and the Chamber of Secrets,J.K. Rowling,,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,4533,Gemini (gemini-flash-lite-latest),,PASS
+18,OpenLibrary,Harry Potter (series) 1-7,HARRY POTTER THE COMPLETE COLLECTION,J.K. ROWLING,,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,4111,Gemini (gemini-flash-lite-latest),,PASS
+19,OpenLibrary,Harry Potter and the Half-Blood Prince,Harry Potter and the Half-Blood Prince,J.K.Rowling,Bloomsbury,Kệ B1 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,2515,Gemini (gemini-flash-lite-latest),,PASS
+20,OpenLibrary,Conceptual physics,Conceptual Physics,Paul G. Hewitt,,Kệ B4 · Tầng 1 · Ô 1 (Khu B · Tham khảo),1.0,11411,Gemini (gemini-flash-lite-latest),,PASS

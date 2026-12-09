@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+booksort_launcher.py - Điểm khởi chạy hợp nhất cho ứng dụng Windows BookSort AI (BookSortAI.exe).
+
+Khi người dùng bấm đúp vào biểu tượng BookSort AI trên Desktop:
+  1. Tự động định vị thư mục dữ liệu bền vững (booksort_library.db, config.json, scans/, backups/).
+  2. Tự động khởi chạy nền máy chủ Web Database SQLite WAL tại cổng 8080:
+     - Bản Quản Trị / Thủ Thư: http://127.0.0.1:8080/admin
+     - Bản Công Khai Bạn Đọc:  http://127.0.0.1:8080/public
+  3. Mở giao diện Desktop BookSort AI (CustomTkinter + Camera + EasyOCR + Gemini + ESP32).
+"""
+
+import multiprocessing
+import os
+import sys
+
+
+def _resolve_data_dir() -> str:
+    """Ưu tiên thư mục hiện tại (Working Directory của Shortcut) nếu chứa config.json hoặc booksort_library.db."""
+    env_dir = os.environ.get("BOOKSORT_DATA_DIR", "").strip()
+    if env_dir and os.path.isdir(env_dir):
+        return os.path.abspath(env_dir)
+    cwd = os.getcwd()
+    if os.path.isfile(os.path.join(cwd, "booksort_library.db")) or os.path.isfile(os.path.join(cwd, "config.json")):
+        return os.path.abspath(cwd)
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        # Nếu nằm trong dist/BookSortAI/ -> kiểm tra thư mục dự án cha 2 cấp
+        parent2 = os.path.abspath(os.path.join(exe_dir, "..", ".."))
+        if os.path.isfile(os.path.join(parent2, "booksort_library.db")) or os.path.isfile(os.path.join(parent2, "config.json")):
+            return parent2
+        return exe_dir
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_bundle_dir() -> str:
+    if getattr(sys, "frozen", False):
+        return getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable)))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def main():
+    multiprocessing.freeze_support()
+
+    data_dir = _resolve_data_dir()
+    bundle_dir = _resolve_bundle_dir()
+    os.environ["BOOKSORT_DATA_DIR"] = data_dir
+    os.chdir(data_dir)
+
+    # Nhập các module cốt lõi sau khi đã đặt BOOKSORT_DATA_DIR
+    import customtkinter as ctk
+    import dashboard_server as dash
+    import library_db as ldb
+    import ui_modern as ui
+
+    # Đảm bảo Flask tìm đúng thư mục web_templates bên trong gói đóng gói
+    bundled_tpl = os.path.join(bundle_dir, "web_templates")
+    if os.path.isdir(bundled_tpl):
+        dash.TEMPLATES_DIR = bundled_tpl
+
+    # Đảm bảo SQLite WAL dùng đúng thư mục dữ liệu bền vững
+    db = ldb.get_db(os.path.join(data_dir, "booksort_library.db"))
+    try:
+        db.sync_legacy_files()
+    except Exception:
+        pass
+
+    # Tự động khởi chạy nền Web Database Server ở tiến trình riêng (giải phóng GIL cho Camera/ESP32)
+    # Cần chạy chung tiến trình thì đặt BOOKSORT_DASHBOARD_INPROCESS=1; cần LAN thì đặt BOOKSORT_DASHBOARD_HOST=0.0.0.0
+    dash_mgr = None
+    try:
+        from booksort.runtime.process_manager import DashboardProcessManager
+        dash_host = (os.environ.get("BOOKSORT_DASHBOARD_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+        dash_mgr = DashboardProcessManager()
+        dash_mgr.start(
+            host=dash_host,
+            port=8080,
+            data_dir=data_dir,
+            templates_dir=bundled_tpl if os.path.isdir(bundled_tpl) else "",
+        )
+    except Exception:
+        try:
+            dash_host = (os.environ.get("BOOKSORT_DASHBOARD_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+            dash.ensure_dashboard_running(host=dash_host, port=8080, open_browser=False)
+        except Exception:
+            pass
+
+    # Khởi chạy sẵn Phone Cam Server nội bộ (0% GPU) để sẵn sàng kết nối điện thoại bất cứ lúc nào
+    try:
+        import phone_cam_server as pcs
+        pcs.ensure_phone_cam_running()
+    except Exception:
+        pass
+
+    # Mở giao diện Desktop BookSort AI kèm icon ứng dụng
+    root = ctk.CTk()
+    ico_candidates = [
+        os.path.join(bundle_dir, "booksort_app.ico"),
+        os.path.join(data_dir, "booksort_app.ico"),
+    ]
+    for ico in ico_candidates:
+        if os.path.isfile(ico):
+            try:
+                root.iconbitmap(ico)
+                break
+            except Exception:
+                pass
+
+    try:
+        ui.ModernBookSortApp(root)
+        root.mainloop()
+    finally:
+        if dash_mgr is not None:
+            dash_mgr.stop()
+
+
+if __name__ == "__main__":
+    main()

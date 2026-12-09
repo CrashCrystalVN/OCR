@@ -1,0 +1,4 @@
+model,provider,concurrency,n,title_ok,author_ok,pub_ok,year_ok,cat_ok,full_pass,avg_ms,p50_ms,p95_ms,wall_s,throughput_bpm,batch_usd,session_usd,total_usage_usd,budget_stopped
+google/gemini-2.5-flash-lite,openrouter,4,20,19,19,15,18,20,15,5704,4764,11948,30.09,39.9,0.0,1e-05,1.31809,False
+google/gemini-3.1-flash-lite,openrouter,4,20,19,19,17,18,20,17,3299,2926,7968,19.49,61.6,0.02903,0.02904,1.34712,False
+qwen/qwen3-vl-30b-a3b-instruct,openrouter,4,20,5,5,4,5,5,4,8012,10543,13055,45.11,26.6,0.00864,0.03768,1.35576,False

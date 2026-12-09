@@ -1,0 +1,802 @@
+[
+  {
+    "id": 1,
+    "file": "pub_000_rot_0.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_0",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Fantastic Beasts and Where to Find Them; Fantastic Beasts; Grin"
+  },
+  {
+    "id": 2,
+    "file": "pub_001_rot_p15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Mindfulness Colouring Book;"
+  },
+  {
+    "id": 3,
+    "file": "pub_002_rot_m15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Fantastic Beasts: The Crimes of Grindelwald - The Original Scre"
+  },
+  {
+    "id": 4,
+    "file": "pub_003_rot_p30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Moleskine Large Watercolour Album And Notebook; FSC Certified P"
+  },
+  {
+    "id": 5,
+    "file": "pub_004_rot_m30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Complete MAUS; Holocaust;"
+  },
+  {
+    "id": 6,
+    "file": "pub_005_rot_90.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_90",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Humans of New York; New York City; color photos; outsized perso"
+  },
+  {
+    "id": 7,
+    "file": "pub_006_rot_180.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_180",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Ways of Seeing;"
+  },
+  {
+    "id": 8,
+    "file": "pub_007_rot_270.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_270",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Millie Marotta's Animal Kingdom; grizzly bear; jellyfish; line "
+  },
+  {
+    "id": 9,
+    "file": "pub_008_perspective.jpg",
+    "source": "public_book_covers",
+    "condition": "perspective",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Hare with Amber Eyes; ivory carvings;"
+  },
+  {
+    "id": 10,
+    "file": "pub_009_glare_blur.jpg",
+    "source": "public_book_covers",
+    "condition": "glare_blur",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Moleskine Large Sketchbook Black; FSC Certified Paper; Hard Cov"
+  },
+  {
+    "id": 11,
+    "file": "pub_010_rot_0.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_0",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Just Kids; Just Kids; lifelong friendship;"
+  },
+  {
+    "id": 12,
+    "file": "pub_011_rot_p15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Born to Run; Born to Run; Bruce; E Street Band; autobiography; "
+  },
+  {
+    "id": 13,
+    "file": "pub_012_rot_m15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Music Theory in Practice, Grade 1; music notation; specimen exa"
+  },
+  {
+    "id": 14,
+    "file": "pub_013_rot_p30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Harry Potter - A History of Magic; British Library; Elixir of L"
+  },
+  {
+    "id": 15,
+    "file": "pub_014_rot_m30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Scar Tissue; Anthony Kiedis; Red Hot Chili Peppers;"
+  },
+  {
+    "id": 16,
+    "file": "pub_015_rot_90.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_90",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for How to Draw Anything; effective drawing; grid composition; shad"
+  },
+  {
+    "id": 17,
+    "file": "pub_016_rot_180.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_180",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Artist's Way;"
+  },
+  {
+    "id": 18,
+    "file": "pub_017_rot_270.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_270",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Chanel; Chanel style; black dress; camellia;"
+  },
+  {
+    "id": 19,
+    "file": "pub_018_perspective.jpg",
+    "source": "public_book_covers",
+    "condition": "perspective",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Coco Chanel; Coco Chanel;"
+  },
+  {
+    "id": 20,
+    "file": "pub_019_glare_blur.jpg",
+    "source": "public_book_covers",
+    "condition": "glare_blur",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for John Thompson's Easiest Piano Course; music notation; piano key"
+  },
+  {
+    "id": 21,
+    "file": "pub_020_rot_0.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_0",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Fantastic Beasts and Where to Find Them; Fantastic Beasts; Harr"
+  },
+  {
+    "id": 22,
+    "file": "pub_021_rot_p15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for My Booky Wook;"
+  },
+  {
+    "id": 23,
+    "file": "pub_022_rot_m15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Moab Is My Washpot; intellect;"
+  },
+  {
+    "id": 24,
+    "file": "pub_023_rot_p30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Moleskine Pocket Watercolour Notebook; FSC Certified Paper; Int"
+  },
+  {
+    "id": 25,
+    "file": "pub_024_rot_m30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Darth Vader and Son; Death Star; baby shower gifts; expectant f"
+  },
+  {
+    "id": 26,
+    "file": "pub_025_rot_90.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_90",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Music Theory in Practice, Grade 2; music notation; specimen exa"
+  },
+  {
+    "id": 27,
+    "file": "pub_026_rot_180.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_180",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Harry Potter: Collectible Quidditch Set; Bl; Collectible Quiddi"
+  },
+  {
+    "id": 28,
+    "file": "pub_027_rot_270.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_270",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Millie Marotta's Tropical Wonderland; butterflies; rainbow boa;"
+  },
+  {
+    "id": 29,
+    "file": "pub_028_perspective.jpg",
+    "source": "public_book_covers",
+    "condition": "perspective",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Fun with Dinosaur Stencils; Mesozoic monsters; Triceratops; Tyr"
+  },
+  {
+    "id": 30,
+    "file": "pub_029_glare_blur.jpg",
+    "source": "public_book_covers",
+    "condition": "glare_blur",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Hooked; Hook Model; Hooked; customer habits; managers;"
+  },
+  {
+    "id": 31,
+    "file": "pub_030_rot_0.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_0",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Legend of Zelda; Dark Horse Books; Donkey Kong; concept art"
+  },
+  {
+    "id": 32,
+    "file": "pub_031_rot_p15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Ocean at the End of the Lane; women;"
+  },
+  {
+    "id": 33,
+    "file": "pub_032_rot_m15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Music Theory in Practice, Grade 3; music notation; specimen exa"
+  },
+  {
+    "id": 34,
+    "file": "pub_033_rot_p30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Music Theory in Practice, Grade 5; music notation; specimen exa"
+  },
+  {
+    "id": 35,
+    "file": "pub_034_rot_m30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Piano Adventures; Faber Piano Adventures; Grand Staff; Musician"
+  },
+  {
+    "id": 36,
+    "file": "pub_035_rot_90.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_90",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Lost Ocean; Enchanted Forest; Lost Ocean; Secret Garden; colour"
+  },
+  {
+    "id": 37,
+    "file": "pub_036_rot_180.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_180",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Happiest Refugee;"
+  },
+  {
+    "id": 38,
+    "file": "pub_037_rot_270.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_270",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Show Your Work!; Internet life; digital age;"
+  },
+  {
+    "id": 39,
+    "file": "pub_038_perspective.jpg",
+    "source": "public_book_covers",
+    "condition": "perspective",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Life; Brian Jones; Honky Tonk Women; Keith Richards; Mick Jagge"
+  },
+  {
+    "id": 40,
+    "file": "pub_039_glare_blur.jpg",
+    "source": "public_book_covers",
+    "condition": "glare_blur",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Daisy Jones and The Six; Camila; Daisy Jones; Dunne brothers; F"
+  },
+  {
+    "id": 41,
+    "file": "pub_040_rot_0.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_0",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Design of Everyday Things; cognitive psychology; constraint"
+  },
+  {
+    "id": 42,
+    "file": "pub_041_rot_p15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Hidden Life of Trees; research;"
+  },
+  {
+    "id": 43,
+    "file": "pub_042_rot_m15.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m15",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Me Talk Pretty One Day; David Sedaris;"
+  },
+  {
+    "id": 44,
+    "file": "pub_043_rot_p30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_p30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Homebody; Homebody;"
+  },
+  {
+    "id": 45,
+    "file": "pub_044_rot_m30.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_m30",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Release Your Anger: Midnight Edition: An Adult Coloring Book wi"
+  },
+  {
+    "id": 46,
+    "file": "pub_045_rot_90.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_90",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for The Kinfolk Home; Kinfolk Home; Kinfolk Table; The; community; "
+  },
+  {
+    "id": 47,
+    "file": "pub_046_rot_180.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_180",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Is it Just Me?; Hart; adolescence; adulthood; bank crisis; chil"
+  },
+  {
+    "id": 48,
+    "file": "pub_047_rot_270.jpg",
+    "source": "public_book_covers",
+    "condition": "rot_270",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Creative Haven Creative Cats Coloring Book; flowers; hearts; pa"
+  },
+  {
+    "id": 49,
+    "file": "pub_048_perspective.jpg",
+    "source": "public_book_covers",
+    "condition": "perspective",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for An Idiot Abroad;"
+  },
+  {
+    "id": 50,
+    "file": "pub_049_glare_blur.jpg",
+    "source": "public_book_covers",
+    "condition": "glare_blur",
+    "expected_bin": "PASS",
+    "expected_label": "A book cover for Music Theory in Practice, Grade 4; music notation; specimen exa"
+  },
+  {
+    "id": 51,
+    "file": "real_050_rot_0.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_0",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (thực tế)"
+  },
+  {
+    "id": 52,
+    "file": "real_051_rot_p15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_p15",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (thực tế)"
+  },
+  {
+    "id": 53,
+    "file": "real_052_rot_m15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_m15",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (thực tế)"
+  },
+  {
+    "id": 54,
+    "file": "real_053_rot_90.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_90",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (thực tế)"
+  },
+  {
+    "id": 55,
+    "file": "real_054_rot_180.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_180",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (thực tế)"
+  },
+  {
+    "id": 56,
+    "file": "real_055_rot_0.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_0",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (thực tế)"
+  },
+  {
+    "id": 57,
+    "file": "real_056_rot_p15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_p15",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (thực tế)"
+  },
+  {
+    "id": 58,
+    "file": "real_057_rot_m15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_m15",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (thực tế)"
+  },
+  {
+    "id": 59,
+    "file": "real_058_rot_90.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_90",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (thực tế)"
+  },
+  {
+    "id": 60,
+    "file": "real_059_rot_180.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_180",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (thực tế)"
+  },
+  {
+    "id": 61,
+    "file": "real_060_rot_0.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_0",
+    "expected_bin": "1R",
+    "expected_label": "Ngữ văn 10 (thực tế)"
+  },
+  {
+    "id": 62,
+    "file": "real_061_rot_p15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_p15",
+    "expected_bin": "1R",
+    "expected_label": "Ngữ văn 10 (thực tế)"
+  },
+  {
+    "id": 63,
+    "file": "real_062_rot_m15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_m15",
+    "expected_bin": "1R",
+    "expected_label": "Ngữ văn 10 (thực tế)"
+  },
+  {
+    "id": 64,
+    "file": "real_063_rot_90.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_90",
+    "expected_bin": "1R",
+    "expected_label": "Ngữ văn 10 (thực tế)"
+  },
+  {
+    "id": 65,
+    "file": "real_064_rot_180.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_180",
+    "expected_bin": "1R",
+    "expected_label": "Ngữ văn 10 (thực tế)"
+  },
+  {
+    "id": 66,
+    "file": "real_065_rot_0.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_0",
+    "expected_bin": "PASS",
+    "expected_label": "Atlat Địa lí VN (thực tế)"
+  },
+  {
+    "id": 67,
+    "file": "real_066_rot_p15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "Atlat Địa lí VN (thực tế)"
+  },
+  {
+    "id": 68,
+    "file": "real_067_rot_m15.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_m15",
+    "expected_bin": "PASS",
+    "expected_label": "Atlat Địa lí VN (thực tế)"
+  },
+  {
+    "id": 69,
+    "file": "real_068_rot_90.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_90",
+    "expected_bin": "PASS",
+    "expected_label": "Atlat Địa lí VN (thực tế)"
+  },
+  {
+    "id": 70,
+    "file": "real_069_rot_180.jpg",
+    "source": "real_conveyor_scan",
+    "condition": "rot_180",
+    "expected_bin": "PASS",
+    "expected_label": "Atlat Địa lí VN (thực tế)"
+  },
+  {
+    "id": 71,
+    "file": "vn_070_rot_0.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_0",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (Kết nối tri thức)"
+  },
+  {
+    "id": 72,
+    "file": "vn_071_rot_p15.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_p15",
+    "expected_bin": "1R",
+    "expected_label": "Vật lí 10 (Chân trời sáng tạo)"
+  },
+  {
+    "id": 73,
+    "file": "vn_072_rot_m15.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_m15",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (Cánh diều)"
+  },
+  {
+    "id": 74,
+    "file": "vn_073_rot_p30.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_p30",
+    "expected_bin": "2R",
+    "expected_label": "Toán 11 (Kết nối tri thức)"
+  },
+  {
+    "id": 75,
+    "file": "vn_074_rot_m30.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_m30",
+    "expected_bin": "2R",
+    "expected_label": "Vật lí 11 (Cánh diều)"
+  },
+  {
+    "id": 76,
+    "file": "vn_075_rot_90.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_90",
+    "expected_bin": "2R",
+    "expected_label": "Hóa học 11 (Chân trời sáng tạo)"
+  },
+  {
+    "id": 77,
+    "file": "vn_076_rot_180.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_180",
+    "expected_bin": "2R",
+    "expected_label": "Ngữ văn 11 (Kết nối tri thức)"
+  },
+  {
+    "id": 78,
+    "file": "vn_077_rot_270.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_270",
+    "expected_bin": "2R",
+    "expected_label": "Lịch sử 11 (Cánh diều)"
+  },
+  {
+    "id": 79,
+    "file": "vn_078_perspective.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "perspective",
+    "expected_bin": "2R",
+    "expected_label": "Tiếng Anh 11 (Global Success)"
+  },
+  {
+    "id": 80,
+    "file": "vn_079_glare_blur.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "glare_blur",
+    "expected_bin": "PASS",
+    "expected_label": "Toán 12 (Kết nối tri thức)"
+  },
+  {
+    "id": 81,
+    "file": "vn_080_rot_0.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_0",
+    "expected_bin": "PASS",
+    "expected_label": "Ngữ văn 12 (Chân trời sáng tạo)"
+  },
+  {
+    "id": 82,
+    "file": "vn_081_rot_p15.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "Sinh học 12 (Cánh diều)"
+  },
+  {
+    "id": 83,
+    "file": "vn_082_rot_m15.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_m15",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (Kết nối tri thức)"
+  },
+  {
+    "id": 84,
+    "file": "vn_083_rot_p30.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_p30",
+    "expected_bin": "1R",
+    "expected_label": "Vật lí 10 (Chân trời sáng tạo)"
+  },
+  {
+    "id": 85,
+    "file": "vn_084_rot_m30.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_m30",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (Cánh diều)"
+  },
+  {
+    "id": 86,
+    "file": "vn_085_rot_90.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_90",
+    "expected_bin": "2R",
+    "expected_label": "Toán 11 (Kết nối tri thức)"
+  },
+  {
+    "id": 87,
+    "file": "vn_086_rot_180.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_180",
+    "expected_bin": "2R",
+    "expected_label": "Vật lí 11 (Cánh diều)"
+  },
+  {
+    "id": 88,
+    "file": "vn_087_rot_270.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_270",
+    "expected_bin": "2R",
+    "expected_label": "Hóa học 11 (Chân trời sáng tạo)"
+  },
+  {
+    "id": 89,
+    "file": "vn_088_perspective.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "perspective",
+    "expected_bin": "2R",
+    "expected_label": "Ngữ văn 11 (Kết nối tri thức)"
+  },
+  {
+    "id": 90,
+    "file": "vn_089_glare_blur.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "glare_blur",
+    "expected_bin": "2R",
+    "expected_label": "Lịch sử 11 (Cánh diều)"
+  },
+  {
+    "id": 91,
+    "file": "vn_090_rot_0.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_0",
+    "expected_bin": "2R",
+    "expected_label": "Tiếng Anh 11 (Global Success)"
+  },
+  {
+    "id": 92,
+    "file": "vn_091_rot_p15.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_p15",
+    "expected_bin": "PASS",
+    "expected_label": "Toán 12 (Kết nối tri thức)"
+  },
+  {
+    "id": 93,
+    "file": "vn_092_rot_m15.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_m15",
+    "expected_bin": "PASS",
+    "expected_label": "Ngữ văn 12 (Chân trời sáng tạo)"
+  },
+  {
+    "id": 94,
+    "file": "vn_093_rot_p30.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_p30",
+    "expected_bin": "PASS",
+    "expected_label": "Sinh học 12 (Cánh diều)"
+  },
+  {
+    "id": 95,
+    "file": "vn_094_rot_m30.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_m30",
+    "expected_bin": "1R",
+    "expected_label": "Toán 10 (Kết nối tri thức)"
+  },
+  {
+    "id": 96,
+    "file": "vn_095_rot_90.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_90",
+    "expected_bin": "1R",
+    "expected_label": "Vật lí 10 (Chân trời sáng tạo)"
+  },
+  {
+    "id": 97,
+    "file": "vn_096_rot_180.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_180",
+    "expected_bin": "1R",
+    "expected_label": "Hóa học 10 (Cánh diều)"
+  },
+  {
+    "id": 98,
+    "file": "vn_097_rot_270.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "rot_270",
+    "expected_bin": "2R",
+    "expected_label": "Toán 11 (Kết nối tri thức)"
+  },
+  {
+    "id": 99,
+    "file": "vn_098_perspective.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "perspective",
+    "expected_bin": "2R",
+    "expected_label": "Vật lí 11 (Cánh diều)"
+  },
+  {
+    "id": 100,
+    "file": "vn_099_glare_blur.jpg",
+    "source": "vn_textbook_multiangle",
+    "condition": "glare_blur",
+    "expected_bin": "2R",
+    "expected_label": "Hóa học 11 (Chân trời sáng tạo)"
+  }
+]

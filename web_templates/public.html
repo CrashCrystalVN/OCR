@@ -1,0 +1,1462 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Thư Viện Số BookSort — Cổng Tra Cứu Sách Công Khai</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Merriweather:wght@700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root, [data-theme="light"] {
+  --bg: #F8F7F3;
+  --surface: #EFECE4;
+  --card: #FFFFFF;
+  --ink: #151E29;
+  --ink-2: #3A4759;
+  --muted: #64748B;
+  --border: #E2DDD2;
+  --primary: #1B365D;
+  --primary-hover: #254A7C;
+  --primary-soft: #EAF1F9;
+  --accent: #B86223;
+  --accent-soft: #FDF1E7;
+  --success: #187553;
+  --success-soft: #E5F5EE;
+  --danger: #C53030;
+  --danger-soft: #FDECEC;
+  --shadow-sm: 0 1px 4px rgba(21, 30, 41, 0.05), 0 2px 10px rgba(21, 30, 41, 0.03);
+  --shadow-md: 0 10px 28px rgba(21, 30, 41, 0.09);
+  --shadow-lg: 0 22px 52px rgba(21, 30, 41, 0.18);
+  --radius: 14px;
+}
+[data-theme="dark"] {
+  --bg: #0B111C;
+  --surface: #141D2D;
+  --card: #192336;
+  --ink: #F4F7FB;
+  --ink-2: #CBD5E1;
+  --muted: #94A3B8;
+  --border: #27344A;
+  --primary: #60A5FA;
+  --primary-hover: #93C5FD;
+  --primary-soft: rgba(96, 165, 250, 0.15);
+  --accent: #F59E0B;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --success: #34D399;
+  --success-soft: rgba(52, 211, 153, 0.16);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 24px 54px rgba(0, 0, 0, 0.65);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.55;
+  min-height: 100vh;
+}
+.serif { font-family: 'Merriweather', Georgia, serif; }
+.mono { font-family: 'JetBrains Mono', monospace; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* COMPACT STICKY TOPBAR */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  padding: 10px 24px;
+}
+.topbar-inner {
+  max-width: 1400px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-decoration: none;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+.brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--primary), #2C5282);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: 0.4px;
+}
+.brand-name { font-size: 15.5px; font-weight: 800; color: var(--primary); line-height: 1.15; }
+.brand-tag { font-size: 11.5px; color: var(--muted); }
+
+.nav-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.8px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.btn:hover { background: var(--surface); }
+.btn-sm { min-height: 30px; padding: 4px 10px; font-size: 12px; border-radius: 8px; }
+.btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.btn-success { background: var(--success); color: #fff; border-color: var(--success); }
+.btn-success:hover { filter: brightness(1.08); }
+.count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--ink-2);
+}
+.pill.ok { background: var(--success-soft); color: var(--success); }
+.pill.info { background: var(--primary-soft); color: var(--primary); }
+.pill.accent { background: var(--accent-soft); color: var(--accent); }
+
+/* MAIN CONTAINER */
+.page-wrap {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 18px 24px 64px;
+}
+
+/* SEARCH & DISCOVERY HERO BANNER */
+.hero-search {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 20px 22px 16px;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 16px;
+}
+.hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.hero-title { font-size: 20px; font-weight: 900; color: var(--ink); }
+.hero-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.stat-chip strong { color: var(--primary); font-weight: 800; }
+
+.search-wrap { position: relative; width: 100%; margin-bottom: 12px; }
+.search-box {
+  width: 100%;
+  height: 46px;
+  padding: 0 44px 0 18px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14.5px;
+  transition: border-color .15s, box-shadow .15s, background .15s;
+}
+.search-box:focus {
+  outline: none;
+  background: var(--card);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.search-clear {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+.search-clear.show { display: inline-flex; }
+
+/* QUICK FILTER CONTROLS */
+.quick-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.grade-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.grade-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .14s;
+}
+.grade-pill:hover { border-color: var(--primary); color: var(--primary); }
+.grade-pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.grade-pill.avail-on { background: var(--success); border-color: var(--success); color: #fff; }
+
+.sort-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.compact-select {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* HORIZONTAL SUBJECT FILTER BAR */
+.subject-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  padding: 4px 2px 10px;
+  margin-bottom: 10px;
+  scrollbar-width: thin;
+}
+.subj-btn {
+  flex-shrink: 0;
+  padding: 7px 13px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.8px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .14s;
+  white-space: nowrap;
+}
+.subj-btn:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.subj-btn.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+/* INLINE SUGGESTIONS & DID YOU MEAN */
+.inline-suggest-bar {
+  display: none;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--primary);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+.inline-suggest-bar.open { display: block; }
+.suggest-hdr {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.suggest-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.suggest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.8px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .14s;
+}
+.suggest-chip:hover { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+
+.did-you-mean {
+  display: none;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(194, 109, 45, 0.25);
+  font-size: 13px;
+  color: var(--ink);
+}
+.did-you-mean.show { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dym-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--card);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.dym-chip:hover { background: var(--accent); color: #fff; }
+
+/* ACTIVE FILTER ROW */
+.catalog-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.catalog-hdr h2 { font-size: 18px; font-weight: 800; color: var(--ink); }
+
+/* FULL-WIDTH BOOK GRID */
+.book-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  gap: 18px;
+  margin-bottom: 28px;
+}
+.book-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
+}
+.book-card:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--primary);
+}
+.cover-stage {
+  position: relative;
+  height: 230px;
+  background: radial-gradient(circle at 50% 35%, var(--card), var(--surface));
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid var(--border);
+}
+.cover-frame {
+  height: 100%;
+  aspect-ratio: 3 / 4;
+  max-width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.18);
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cover-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.cover-fallback {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  background: linear-gradient(155deg, #1E3A8A, #1D4ED8 55%, #0F172A);
+  color: #fff;
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  text-align: center;
+  border-top: 5px solid #F59E0B;
+}
+.avail-badge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.avail-badge.ok { background: var(--success); color: #fff; }
+.avail-badge.out { background: var(--danger); color: #fff; }
+.price-badge {
+  position: absolute;
+  bottom: 9px;
+  right: 9px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(21, 30, 41, 0.85);
+  color: #fff;
+}
+
+.card-body { padding: 14px 15px; display: flex; flex-direction: column; flex: 1; }
+.card-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 7px; }
+.card-title { font-size: 15px; font-weight: 800; color: var(--ink); line-height: 1.32; margin-bottom: 3px; }
+.card-sub { font-size: 12px; color: var(--muted); margin-bottom: 7px; }
+.card-desc {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex: 1;
+  margin-bottom: 12px;
+}
+.card-foot {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.8px;
+}
+
+/* INVENTORY TABLE */
+.inv-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  box-shadow: var(--shadow-sm);
+}
+.inv-card summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.inv-card summary::-webkit-details-marker { display: none; }
+.tbl-wrap { overflow-x: auto; margin-top: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th {
+  text-align: left;
+  padding: 9px 11px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border);
+}
+td { padding: 9px 11px; border-bottom: 1px solid var(--border); }
+tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
+
+/* MODALS */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(4px);
+  z-index: 90;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.modal-backdrop.open { display: flex; }
+.modal-box {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  max-width: 920px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 24px;
+  box-shadow: var(--shadow-lg);
+}
+.modal-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 18px;
+}
+.dossier-grid { display: grid; grid-template-columns: 250px 1fr; gap: 24px; }
+.dossier-cover {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  height: 330px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-in;
+}
+.dossier-cover img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+.meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 9px; margin-bottom: 14px; }
+.meta-item { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; }
+.meta-k { font-size: 10.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; }
+.meta-v { font-size: 13.2px; font-weight: 700; color: var(--ink); margin-top: 2px; }
+.summary-box {
+  background: var(--primary-soft);
+  border-left: 4px solid var(--primary);
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-size: 13.8px;
+  line-height: 1.68;
+  color: var(--ink);
+  margin: 8px 0 14px;
+}
+.chip-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 7px 0 14px; }
+.topic-chip {
+  padding: 5px 11px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.2px;
+  font-weight: 600;
+}
+.hl-chip {
+  padding: 5px 11px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.2px;
+  font-weight: 600;
+}
+.borrow-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--success-soft);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+/* READING LIST ITEMS */
+.rl-list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 18px; }
+.rl-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.rl-thumb {
+  width: 44px;
+  height: 58px;
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--muted);
+}
+.rl-thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+#pub-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 200;
+  background: #151E29;
+  color: #F8FAFC;
+  padding: 10px 15px;
+  border-radius: 10px;
+  border-left: 4px solid #187553;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .page-wrap { padding: 14px 14px 48px; }
+  .hero-search { padding: 16px; }
+  .dossier-grid { grid-template-columns: 1fr; }
+  .dossier-cover { height: 240px; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/public">
+      <span class="brand-mark" aria-hidden="true">BS</span>
+      <div>
+        <div class="brand-name">Thư Viện Số BookSort</div>
+        <div class="brand-tag">Cổng Tra Cứu Sách Công Khai</div>
+      </div>
+    </a>
+
+    <div class="nav-right">
+      <button class="btn" id="btn-reading-list" type="button" onclick="openReadingListModal()">
+        <span>Danh sách mượn</span>
+        <span class="count-badge" id="rl-count">0</span>
+      </button>
+      <button class="btn" type="button" onclick="toggleTheme()" title="Đổi giao diện Sáng / Tối">Sáng / Tối</button>
+      <a class="btn btn-primary" href="/admin" title="Dành cho Thủ thư, Người kiểm duyệt & Developer">Cổng Quản Trị</a>
+    </div>
+  </div>
+</header>
+
+<main class="page-wrap">
+  <!-- SEARCH & QUICK FILTER HERO -->
+  <section class="hero-search" aria-label="Tìm kiếm và lọc sách">
+    <div class="hero-top">
+      <h1 class="serif hero-title">Tìm sách trong thư viện</h1>
+      <div class="hero-stats">
+        <span class="stat-chip"><strong id="st-titles">0</strong> đầu sách</span>
+        <span class="stat-chip"><strong id="st-avail" style="color:var(--success)">0</strong> sẵn mượn</span>
+        <span class="stat-chip" id="st-copies-pill">0 bản sách</span>
+      </div>
+    </div>
+
+    <div class="search-wrap">
+      <input class="search-box" id="pub-q" autocomplete="off"
+             placeholder="Nhập tên sách, tác giả, nhà xuất bản hoặc chủ đề (hỗ trợ gõ sai chính tả)..."
+             oninput="onSearchInput()" />
+      <button class="search-clear" id="btn-clear-q" aria-label="Xóa từ khóa" onclick="clearSearch()">✕</button>
+    </div>
+
+    <div class="quick-controls">
+      <div class="grade-pills" id="grade-pills" aria-label="Lọc nhanh theo khối lớp">
+        <button type="button" class="grade-pill active" data-grade="" onclick="selectGrade('')">Tất cả khối</button>
+        <button type="button" class="grade-pill" data-grade="10" onclick="selectGrade('10')">Lớp 10</button>
+        <button type="button" class="grade-pill" data-grade="11" onclick="selectGrade('11')">Lớp 11</button>
+        <button type="button" class="grade-pill" data-grade="12" onclick="selectGrade('12')">Lớp 12</button>
+        <button type="button" class="grade-pill" data-grade="Khác" onclick="selectGrade('Khác')">Tham khảo</button>
+        <button type="button" class="grade-pill" id="btn-avail-pill" onclick="toggleAvailOnly()">Chỉ sách còn sẵn</button>
+      </div>
+
+      <div class="sort-wrap">
+        <select class="compact-select" id="pub-grade" onchange="onGradeSelectChange()" style="display:none" aria-label="Khối lớp">
+          <option value="">Tất cả khối lớp</option>
+          <option value="10">Khối Lớp 10</option>
+          <option value="11">Khối Lớp 11</option>
+          <option value="12">Khối Lớp 12</option>
+          <option value="Khác">Ngoại văn / Tham khảo</option>
+        </select>
+        <select class="compact-select" id="pub-avail" onchange="loadCatalog()" style="display:none" aria-label="Tình trạng">
+          <option value="">Tất cả tình trạng</option>
+          <option value="1">Chỉ sách còn sẵn để mượn</option>
+        </select>
+        <select class="compact-select" id="pub-sort" onchange="renderBookGrid()" aria-label="Sắp xếp">
+          <option value="default">Sắp xếp: Mặc định</option>
+          <option value="avail">Sẵn mượn nhiều nhất</option>
+          <option value="title">Tên sách A - Z</option>
+          <option value="price_asc">Giá bìa tăng dần</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <!-- HORIZONTAL SUBJECT PILLS -->
+  <nav class="subject-bar" id="subject-list" aria-label="Lọc theo môn học"></nav>
+
+  <!-- INLINE SUGGESTIONS & TYPO CORRECTION -->
+  <div class="inline-suggest-bar" id="inline-suggest-bar"></div>
+  <div class="did-you-mean" id="dym-bar"></div>
+
+  <!-- RESULTS HEADER -->
+  <div class="catalog-hdr">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <h2 class="serif" id="grid-heading">Khám phá Kệ sách Thư viện</h2>
+      <span class="pill info" id="result-count-pill">Đang tải...</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-sm" id="btn-reset-filters" style="display:none" onclick="resetAllFilters()">Xóa bộ lọc</button>
+      <a class="btn btn-sm" href="#inv-section">Bảng 14 Môn × 3 Khối</a>
+    </div>
+  </div>
+
+  <!-- FULL-WIDTH BOOK GRID -->
+  <section class="book-grid" id="book-grid" aria-label="Danh sách sách"></section>
+
+  <!-- COLLAPSIBLE INVENTORY MATRIX -->
+  <details class="inv-card" id="inv-section" open>
+    <summary>
+      <div>
+        <strong style="font-size:15px">Số lượng sách theo 14 Môn học × 3 Khối lớp</strong>
+        <div style="font-size:12px;color:var(--muted)">Bấm vào môn học bất kỳ trong bảng để lọc nhanh danh sách sách phía trên</div>
+      </div>
+      <span class="pill info">Thu gọn / Mở rộng</span>
+    </summary>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Môn học / Nhóm</th><th>Lớp 10</th><th>Lớp 11</th><th>Lớp 12</th><th>Khác</th><th>Tổng</th></tr>
+        </thead>
+        <tbody id="pub-inv-tbody"></tbody>
+      </table>
+    </div>
+  </details>
+</main>
+
+<!-- READER BOOK DETAIL MODAL -->
+<div class="modal-backdrop" id="reader-modal" role="dialog" aria-modal="true" aria-labelledby="rm-title">
+  <div class="modal-box">
+    <div class="modal-hdr">
+      <div>
+        <span class="pill info" id="rm-shelf-pill">Vị trí kệ</span>
+        <h2 class="serif" id="rm-title" style="font-size:21px;margin-top:6px">Tên sách</h2>
+        <div id="rm-subtitle" style="font-size:13px;color:var(--accent);font-weight:600;margin-top:2px"></div>
+        <div id="rm-author" style="font-size:13.5px;color:var(--muted);margin-top:3px"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-primary" id="rm-save-btn" type="button" onclick="toggleCurrentModalSave()">+ Lưu vào danh sách mượn</button>
+        <button class="btn" type="button" onclick="closeReaderModal()">✕</button>
+      </div>
+    </div>
+
+    <div class="dossier-grid">
+      <div>
+        <div class="dossier-cover" id="rm-cover-box" onclick="zoomCover()" title="Bấm để phóng to ảnh bìa"></div>
+        <div id="rm-cover-toggle" style="display:none;gap:6px;margin-top:8px;justify-content:center">
+          <button type="button" class="btn btn-sm btn-primary" id="btn-rm-cov-real" onclick="setModalCoverMode('real')">Ảnh thực tế</button>
+          <button type="button" class="btn btn-sm" id="btn-rm-cov-pdf" onclick="setModalCoverMode('pdf')">Bìa PDF chuẩn</button>
+        </div>
+        <div id="rm-cover-caption" style="font-size:11.5px;color:var(--muted);text-align:center;margin-top:5px"></div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px" id="rm-badges"></div>
+      </div>
+      <div>
+        <div class="meta-grid" id="rm-meta-grid"></div>
+
+        <div id="rm-hl-wrap" style="display:none">
+          <div style="font-size:11.5px;font-weight:800;color:var(--muted);text-transform:uppercase">Thông tin nổi bật trích từ bìa sách</div>
+          <div class="chip-list" id="rm-highlights"></div>
+        </div>
+
+        <div style="font-size:11.5px;font-weight:800;color:var(--muted);text-transform:uppercase">Tóm tắt nội dung cụ thể</div>
+        <div class="summary-box" id="rm-summary"></div>
+
+        <div id="rm-topics-wrap" style="display:none">
+          <div style="font-size:11.5px;font-weight:800;color:var(--muted);text-transform:uppercase">Các chủ đề / chương / tuyến nội dung chính</div>
+          <div class="chip-list" id="rm-topics"></div>
+        </div>
+
+        <div class="borrow-box" id="rm-borrow-guide"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- READING / BORROWING LIST MODAL -->
+<div class="modal-backdrop" id="reading-list-modal" role="dialog" aria-modal="true" aria-labelledby="rl-heading">
+  <div class="modal-box" style="max-width:640px">
+    <div class="modal-hdr">
+      <div>
+        <h2 class="serif" id="rl-heading" style="font-size:20px">Danh sách Sách Dự kiến Mượn</h2>
+        <div id="rl-summary-text" style="font-size:12.5px;color:var(--muted);margin-top:3px">Lưu lại các cuốn sách bạn cần để mang tới quầy Thủ thư</div>
+      </div>
+      <button class="btn" type="button" onclick="closeReadingListModal()">✕</button>
+    </div>
+    <div class="rl-list" id="rl-items"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-sm" type="button" onclick="clearReadingList()">Xóa tất cả</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn" type="button" onclick="closeReadingListModal()">Đóng</button>
+        <button class="btn btn-primary" type="button" onclick="copyReadingList()">Sao chép danh sách</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ZOOM IMAGE -->
+<div class="modal-backdrop" id="zoom-modal" onclick="this.classList.remove('open')">
+  <img id="zoom-img" src="" alt="Ảnh bìa phóng to" style="max-width:92vw;max-height:88vh;border-radius:12px;border:2px solid #fff" />
+</div>
+
+<div id="pub-toast" role="status" aria-live="polite"></div>
+
+<script>
+const SUBJECTS = [
+  '', 'Ngữ Văn', 'Toán', 'Tiếng Anh', 'Vật Lí', 'Hóa Học', 'Sinh Học',
+  'Lịch Sử', 'Địa Lí', 'GDKT & PL', 'Tin Học', 'Công Nghệ',
+  'HĐTN & HN', 'GDQP & AN', 'Khác & Truyện'
+];
+const RL_KEY = 'booksort_reading_list';
+let activeSubject = '';
+let activeGrade = '';
+let availOnly = false;
+let catalogItems = [];
+let displayedItems = [];
+let currentModalBook = null;
+let searchTimer = null;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+function fmtPrice(v, orig = '', src = '') {
+  const n = Number(v);
+  if (!v || isNaN(n) || n <= 0) return orig || 'Chưa cập nhật giá';
+  let out = n.toLocaleString('vi-VN') + ' đ';
+  if (orig) out += ` (${orig})`;
+  else if (src === 'catalog_ref') out += ' (Tham khảo)';
+  return out;
+}
+function showPubToast(msg) {
+  const el = document.getElementById('pub-toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = 'none'; }, 2600);
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute('data-theme') || 'light';
+  const next = cur === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('booksort_theme', next);
+}
+(function initTheme() {
+  const saved = localStorage.getItem('booksort_theme');
+  if (saved === 'dark' || saved === 'light') document.documentElement.setAttribute('data-theme', saved);
+})();
+
+/* READING LIST (LOCAL STORAGE) */
+function getReadingList() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RL_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) { return []; }
+}
+function saveReadingList(list) {
+  localStorage.setItem(RL_KEY, JSON.stringify(list));
+  updateReadingListBadge();
+}
+function bookKey(b) {
+  return String(b.id || (b.title + '|' + (b.grade || '')));
+}
+function isBookSaved(b) {
+  const k = bookKey(b);
+  return getReadingList().some(x => x.key === k);
+}
+function updateReadingListBadge() {
+  const n = getReadingList().length;
+  const el = document.getElementById('rl-count');
+  if (el) el.textContent = n;
+}
+function toggleSaveBook(b) {
+  if (!b) return;
+  const list = getReadingList();
+  const k = bookKey(b);
+  const idx = list.findIndex(x => x.key === k);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    saveReadingList(list);
+    showPubToast(`Đã bỏ "${b.title}" khỏi danh sách mượn`);
+  } else {
+    list.push({
+      key: k,
+      title: b.title || '',
+      subject: b.subject || '',
+      grade: b.grade || '',
+      shelf_name: b.shelf_name || '',
+      available_copies: Number(b.available_copies || 0),
+      real_image_url: b.real_image_url || '',
+      pdf_cover_url: b.pdf_cover_url || '',
+      image_url: b.real_image_url || b.pdf_cover_url || b.image_url || ''
+    });
+    saveReadingList(list);
+    showPubToast(`Đã lưu "${b.title}" vào danh sách mượn`);
+  }
+  renderBookGrid();
+  if (currentModalBook && bookKey(currentModalBook) === k) syncModalSaveBtn(currentModalBook);
+}
+function syncModalSaveBtn(b) {
+  const btn = document.getElementById('rm-save-btn');
+  if (!btn || !b) return;
+  const saved = isBookSaved(b);
+  btn.textContent = saved ? 'Đã lưu trong danh sách' : '+ Lưu vào danh sách mượn';
+  btn.classList.toggle('btn-success', saved);
+  btn.classList.toggle('btn-primary', !saved);
+}
+function toggleCurrentModalSave() {
+  if (currentModalBook) toggleSaveBook(currentModalBook);
+}
+function openReadingListModal() {
+  renderReadingListModal();
+  document.getElementById('reading-list-modal').classList.add('open');
+}
+function closeReadingListModal() {
+  document.getElementById('reading-list-modal').classList.remove('open');
+}
+function renderReadingListModal() {
+  const list = getReadingList();
+  const box = document.getElementById('rl-items');
+  const sum = document.getElementById('rl-summary-text');
+  sum.textContent = list.length
+    ? `Bạn đã lưu ${list.length} đầu sách. Mang danh sách này tới quầy Thủ thư để mượn nhanh.`
+    : 'Chưa có cuốn sách nào được lưu.';
+  if (!list.length) {
+    box.innerHTML = '<div style="text-align:center;padding:28px;color:var(--muted);background:var(--bg);border-radius:10px">Hãy bấm "+ Lưu mượn" trên thẻ sách bất kỳ để thêm vào đây.</div>';
+    return;
+  }
+  box.innerHTML = list.map((it, i) => {
+    const thumbUrl = it.real_image_url || it.pdf_cover_url || it.image_url || '';
+    return `
+    <div class="rl-item">
+      <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1">
+        <div class="rl-thumb">
+          ${thumbUrl ? `<img src="${esc(thumbUrl)}" alt="${esc(it.title)}" />` : '<span>Sách</span>'}
+        </div>
+        <div style="min-width:0">
+          <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(it.title)}</div>
+          <div style="font-size:12px;color:var(--muted)">${esc(it.shelf_name || it.subject)} • ${it.available_copies > 0 ? 'Còn ' + it.available_copies + ' bản' : 'Tạm hết'}</div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-sm" data-rl-remove="${i}">Xóa</button>
+    </div>`;
+  }).join('');
+}
+function clearReadingList() {
+  saveReadingList([]);
+  renderReadingListModal();
+  renderBookGrid();
+  if (currentModalBook) syncModalSaveBtn(currentModalBook);
+}
+async function copyReadingList() {
+  const list = getReadingList();
+  if (!list.length) { showPubToast('Danh sách đang trống'); return; }
+  const txt = list.map((it, i) => `${i + 1}. ${it.title} (${it.shelf_name || it.subject})`).join('\n');
+  try {
+    await navigator.clipboard.writeText(txt);
+    showPubToast('Đã sao chép danh sách sách vào bộ nhớ tạm');
+  } catch (_) {
+    showPubToast('Không thể sao chép tự động trên trình duyệt này');
+  }
+}
+
+/* FILTERS & SEARCH */
+function renderSubjectList() {
+  document.getElementById('subject-list').innerHTML = SUBJECTS.map(s => {
+    const label = s || 'Tất cả môn học';
+    return `<button type="button" class="subj-btn ${s === activeSubject ? 'active' : ''}" data-subject="${esc(s)}">${esc(label)}</button>`;
+  }).join('');
+}
+function updateFilterUI() {
+  document.querySelectorAll('#grade-pills .grade-pill[data-grade]').forEach(btn => {
+    btn.classList.toggle('active', (btn.dataset.grade || '') === activeGrade);
+  });
+  const avBtn = document.getElementById('btn-avail-pill');
+  if (avBtn) avBtn.classList.toggle('avail-on', availOnly);
+  const q = document.getElementById('pub-q').value.trim();
+  const hasFilter = Boolean(q || activeSubject || activeGrade || availOnly);
+  const resetBtn = document.getElementById('btn-reset-filters');
+  if (resetBtn) resetBtn.style.display = hasFilter ? 'inline-flex' : 'none';
+}
+function selectSubject(subj) {
+  activeSubject = subj;
+  renderSubjectList();
+  document.getElementById('grid-heading').textContent = subj ? `Chuyên mục: ${subj}` : 'Khám phá Kệ sách Thư viện';
+  updateFilterUI();
+  loadCatalog();
+}
+function selectGrade(g) {
+  activeGrade = g;
+  document.getElementById('pub-grade').value = g;
+  updateFilterUI();
+  loadCatalog();
+}
+function onGradeSelectChange() {
+  activeGrade = document.getElementById('pub-grade').value;
+  updateFilterUI();
+  loadCatalog();
+}
+function toggleAvailOnly() {
+  availOnly = !availOnly;
+  document.getElementById('pub-avail').value = availOnly ? '1' : '';
+  updateFilterUI();
+  loadCatalog();
+}
+function resetAllFilters() {
+  activeSubject = '';
+  activeGrade = '';
+  availOnly = false;
+  document.getElementById('pub-q').value = '';
+  document.getElementById('pub-grade').value = '';
+  document.getElementById('pub-avail').value = '';
+  document.getElementById('btn-clear-q').classList.remove('show');
+  document.getElementById('inline-suggest-bar').classList.remove('open');
+  document.getElementById('grid-heading').textContent = 'Khám phá Kệ sách Thư viện';
+  renderSubjectList();
+  updateFilterUI();
+  loadCatalog();
+}
+
+function clearSearch() {
+  document.getElementById('pub-q').value = '';
+  document.getElementById('btn-clear-q').classList.remove('show');
+  document.getElementById('inline-suggest-bar').classList.remove('open');
+  updateFilterUI();
+  loadCatalog();
+}
+function applySuggestion(title) {
+  document.getElementById('pub-q').value = title;
+  document.getElementById('btn-clear-q').classList.add('show');
+  document.getElementById('inline-suggest-bar').classList.remove('open');
+  updateFilterUI();
+  loadCatalog();
+}
+function onSearchInput() {
+  const val = document.getElementById('pub-q').value.trim();
+  document.getElementById('btn-clear-q').classList.toggle('show', val.length > 0);
+  updateFilterUI();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    loadCatalog();
+    fetchSuggestions(val);
+  }, 160);
+}
+
+async function fetchSuggestions(q) {
+  const bar = document.getElementById('inline-suggest-bar');
+  if (!q || q.length < 2) { bar.classList.remove('open'); return; }
+  try {
+    const r = await fetch('/api/public/suggest?q=' + encodeURIComponent(q), {cache: 'no-store'});
+    const d = await r.json();
+    const items = d.items || [];
+    if (!items.length) { bar.classList.remove('open'); return; }
+    bar.innerHTML = `<div class="suggest-hdr">Đề xuất khớp nhất (bấm chọn nhanh)</div><div class="suggest-chips">` +
+      items.map(it => `
+        <button type="button" class="suggest-chip" data-title="${esc(it.title)}">
+          <span>${esc(it.title)}</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:500">${esc(it.publisher)}</span>
+          <span class="pill ${it.available_copies > 0 ? 'ok' : 'accent'}">${it.available_copies > 0 ? 'Còn ' + it.available_copies : 'Hết'}</span>
+        </button>`).join('') + `</div>`;
+    bar.classList.add('open');
+  } catch (e) { bar.classList.remove('open'); }
+}
+
+async function loadCatalog() {
+  const q = document.getElementById('pub-q').value.trim();
+  const params = new URLSearchParams({
+    q,
+    subject: activeSubject,
+    grade: document.getElementById('pub-grade').value,
+    available: document.getElementById('pub-avail').value,
+  });
+  try {
+    const r = await fetch('/api/public/catalog?' + params.toString(), {cache: 'no-store'});
+    const d = await r.json();
+    catalogItems = d.items || [];
+
+    document.getElementById('st-titles').textContent = d.stats.total_titles;
+    document.getElementById('st-avail').textContent = d.stats.available_copies;
+    document.getElementById('st-copies-pill').textContent = `${d.stats.total_copies} bản sách`;
+    document.getElementById('result-count-pill').textContent = `${catalogItems.length} đầu sách phù hợp`;
+
+    const dym = document.getElementById('dym-bar');
+    const sugs = d.suggestions || [];
+    if (q && sugs.length) {
+      dym.innerHTML = `<span>Có phải bạn muốn tìm:</span>` + sugs.map(t =>
+        `<button type="button" class="dym-chip" data-title="${esc(t)}">${esc(t)}</button>`
+      ).join('');
+      dym.classList.add('show');
+    } else {
+      dym.classList.remove('show');
+    }
+
+    renderBookGrid();
+    renderPublicInventory(d.inventory || []);
+  } catch (e) {
+    document.getElementById('result-count-pill').textContent = 'Lỗi kết nối máy chủ';
+  }
+}
+
+function sortCatalogItems(items, sortMode) {
+  const arr = items.slice();
+  if (sortMode === 'avail') {
+    arr.sort((a, b) => Number(b.available_copies || 0) - Number(a.available_copies || 0));
+  } else if (sortMode === 'title') {
+    arr.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'vi'));
+  } else if (sortMode === 'price_asc') {
+    arr.sort((a, b) => (Number(a.price_vnd || 999999999)) - (Number(b.price_vnd || 999999999)));
+  }
+  return arr;
+}
+
+const COVER_LOOKUP_CACHE = new Map();
+
+function renderBookGrid() {
+  const grid = document.getElementById('book-grid');
+  const sortMode = (document.getElementById('pub-sort') && document.getElementById('pub-sort').value) || 'default';
+  displayedItems = sortCatalogItems(catalogItems, sortMode);
+
+  if (!displayedItems.length) {
+    grid.innerHTML = `<div class="inv-card" style="grid-column:1/-1;text-align:center;padding:38px;color:var(--muted)">
+      <div style="margin-bottom:10px">Không tìm thấy cuốn sách nào phù hợp với bộ lọc hiện tại.</div>
+      <button type="button" class="btn btn-primary" onclick="resetAllFilters()">Xem tất cả sách</button>
+    </div>`;
+    return;
+  }
+
+  function buildStyledFallback(b) {
+    const tLow = String(b.title || '').toLowerCase();
+    const sLow = String(b.subject || '').toLowerCase();
+    let badge = 'SÁCH GIÁO KHOA';
+    let bg = 'linear-gradient(155deg, #1E3A8A, #1D4ED8 55%, #0F172A)';
+    let top = '#F59E0B';
+    if (tLow.includes('chuyên đề') || tLow.includes('chuyen de')) {
+      badge = 'CHUYÊN ĐỀ HỌC TẬP';
+      bg = 'linear-gradient(155deg, #0F766E, #1E3A8A 65%, #0F172A)';
+      top = '#2DD4BF';
+    } else if (tLow.includes('bài tập') || tLow.includes('bai tap') || /\bsbt\b/.test(tLow)) {
+      badge = 'SÁCH BÀI TẬP';
+      bg = 'linear-gradient(155deg, #B45309, #1E293B 75%)';
+      top = '#FBBF24';
+    } else if (sLow.includes('truyện') || tLow.includes('truyện') || tLow.includes('tập truyện') || b.grade === 'Khác') {
+      badge = 'TRUYỆN & VĂN HỌC';
+      bg = 'linear-gradient(155deg, #4C1D95, #312E81 60%, #1E1B4B)';
+      top = '#C084FC';
+    }
+    const gradeTxt = b.grade && b.grade !== 'Khác' ? ' • Lớp ' + esc(b.grade) : '';
+    return `<div class="cover-fallback" style="background:${bg};border-top-color:${top}">
+      <div style="font-size:10px;font-weight:700;opacity:.92;letter-spacing:.6px">${badge}</div>
+      <div style="font-weight:800;font-size:13.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(b.title)}</div>
+      <div style="font-size:10px;opacity:.78">${esc(b.subject)}${gradeTxt}</div>
+    </div>`;
+  }
+
+  async function hydrateMissingCovers(items) {
+    const queue = [];
+    items.forEach((b, idx) => {
+      if (b.pdf_cover_url) return;
+      const t = String(b.title || '').trim();
+      if (!t || t.length < 3 || t.toLowerCase() === 'khác & truyện') return;
+      queue.push({ b, idx });
+    });
+    const batch = queue.slice(0, 12);
+    if (!batch.length) return;
+
+    async function fetchOne(entry) {
+      const { b, idx } = entry;
+      const cacheKey = `${b.title}|${b.author || ''}|${b.isbn || ''}`;
+      let coverUrl = COVER_LOOKUP_CACHE.get(cacheKey);
+      if (coverUrl === undefined) {
+        try {
+          const qs = new URLSearchParams({
+            title: b.title || '',
+            author: (b.author && b.author !== 'Chưa cập nhật tác giả') ? b.author : '',
+            isbn: b.isbn || '',
+            scan_id: b.scan_id ? String(b.scan_id) : ''
+          });
+          const r = await fetch('/api/public/cover-lookup?' + qs.toString());
+          const d = await r.json();
+          coverUrl = (d && d.ok && d.cover_url) ? d.cover_url : '';
+        } catch (e) {
+          coverUrl = '';
+        }
+        COVER_LOOKUP_CACHE.set(cacheKey, coverUrl);
+      }
+      if (!coverUrl) return;
+      b.pdf_cover_url = coverUrl;
+      const card = grid.querySelector(`.book-card[data-book-idx="${idx}"] .cover-frame`);
+      if (card) {
+        const img = document.createElement('img');
+        img.src = coverUrl;
+        img.alt = `Bìa PDF ${b.title || ''}`;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.onerror = () => { card.innerHTML = buildStyledFallback(b); };
+        card.innerHTML = '';
+        card.appendChild(img);
+      }
+    }
+
+    const workers = [0, 1, 2].map(async () => {
+      while (batch.length) {
+        const next = batch.shift();
+        if (next) await fetchOne(next);
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  grid.innerHTML = displayedItems.map((b, idx) => {
+    const availOk = b.available_copies > 0;
+    const availHtml = availOk
+      ? `<span class="avail-badge ok">Còn ${b.available_copies} bản</span>`
+      : `<span class="avail-badge out">Đang mượn hết</span>`;
+    const priceHtml = b.price_vnd ? `<span class="price-badge">${esc(Number(b.price_vnd).toLocaleString('vi-VN'))} đ</span>` : '';
+    const pdfCover = b.pdf_cover_url || '';
+    const coverHtml = pdfCover
+      ? `<div class="cover-frame"><img src="${esc(pdfCover)}" alt="Bìa PDF ${esc(b.title)}" loading="lazy" decoding="async" /></div>`
+      : `<div class="cover-frame">${buildStyledFallback(b)}</div>`;
+    const sumText = b.summary || `Đầu sách "${b.title}" (${b.publisher}). Bấm để xem tóm tắt nội dung và vị trí kệ.`;
+    const saved = isBookSaved(b);
+    return `<article class="book-card" data-book-idx="${idx}">
+      <div class="cover-stage">
+        ${availHtml}
+        ${coverHtml}
+        ${priceHtml}
+      </div>
+      <div class="card-body">
+        <div class="card-tags">
+          <span class="pill info">${esc(b.subject)}${b.grade && b.grade !== 'Khác' ? ' • Lớp ' + esc(b.grade) : ''}</span>
+          ${b.shelf_location ? `<span class="pill">${esc(b.shelf_location)}</span>` : ''}
+          ${b.language && b.language !== 'vi' && b.language !== 'Tiếng Việt' ? `<span class="pill accent">${esc(b.language)}</span>` : ''}
+        </div>
+        <h3 class="card-title">${esc(b.title)}</h3>
+        <div class="card-sub">${esc(b.author)} • ${esc(b.publisher)}</div>
+        <p class="card-desc">${esc(sumText)}</p>
+        <div class="card-foot">
+          <button type="button" class="btn btn-sm ${saved ? 'btn-success' : ''}" data-save-idx="${idx}">${saved ? 'Đã lưu' : '+ Lưu mượn'}</button>
+          <strong style="color:var(--primary)">Chi tiết -></strong>
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+  hydrateMissingCovers(displayedItems);
+}
+
+function renderPublicInventory(rows) {
+  document.getElementById('pub-inv-tbody').innerHTML = rows.map(r => `
+    <tr class="clickable" data-subject="${esc(r.subject)}">
+      <td><strong>${esc(r.subject)}</strong></td>
+      <td class="mono">${r.g10}</td>
+      <td class="mono">${r.g11}</td>
+      <td class="mono">${r.g12}</td>
+      <td class="mono">${r.other}</td>
+      <td class="mono"><strong>${r.total}</strong></td>
+    </tr>`).join('');
+}
+
+function setModalCoverMode(mode) {
+  const b = currentModalBook;
+  if (!b) return;
+  const realUrl = b.real_image_url || '';
+  const pdfUrl = b.pdf_cover_url || '';
+  const useReal = (mode === 'real' && realUrl) || (!pdfUrl && realUrl);
+  const chosenUrl = useReal ? realUrl : (pdfUrl || realUrl);
+  const box = document.getElementById('rm-cover-box');
+  box.innerHTML = chosenUrl
+    ? `<img src="${esc(chosenUrl)}" alt="Bìa ${esc(b.title)}" loading="lazy" decoding="async" />`
+    : `<div class="cover-fallback" style="width:170px;height:226px"><div style="font-size:11px;opacity:.85">${esc(b.subject)}</div><div style="font-weight:800">${esc(b.title)}</div><div></div></div>`;
+  const capEl = document.getElementById('rm-cover-caption');
+  if (capEl) {
+    capEl.textContent = useReal
+      ? 'Ảnh chụp thực tế cuốn sách tại thư viện'
+      : (pdfUrl ? 'Bìa PDF chuẩn (chưa có ảnh chụp thực tế)' : 'Chưa có ảnh bìa');
+  }
+  const btnReal = document.getElementById('btn-rm-cov-real');
+  const btnPdf = document.getElementById('btn-rm-cov-pdf');
+  if (btnReal) btnReal.classList.toggle('btn-primary', useReal);
+  if (btnPdf) btnPdf.classList.toggle('btn-primary', !useReal);
+}
+
+function openReaderModal(idx) {
+  const b = displayedItems[idx];
+  if (!b) return;
+  currentModalBook = b;
+  syncModalSaveBtn(b);
+
+  document.getElementById('rm-shelf-pill').textContent = b.shelf_name;
+  document.getElementById('rm-title').textContent = b.title;
+  document.getElementById('rm-subtitle').textContent = b.subtitle || '';
+  document.getElementById('rm-author').textContent = `Tác giả: ${b.author}`;
+
+  const toggleBar = document.getElementById('rm-cover-toggle');
+  if (toggleBar) toggleBar.style.display = (b.real_image_url && b.pdf_cover_url) ? 'flex' : 'none';
+  setModalCoverMode(b.real_image_url ? 'real' : 'pdf');
+
+  const badges = [];
+  if (b.available_copies > 0) badges.push(`<span class="pill ok">Còn ${b.available_copies}/${b.total_copies} bản sẵn có</span>`);
+  else badges.push(`<span class="pill accent">Đang được mượn hết</span>`);
+  if (b.ppdvn_verified) badges.push(`<span class="pill info">Đã xác thực PPDVN</span>`);
+  if (b.language) badges.push(`<span class="pill">${esc(b.language)}</span>`);
+  document.getElementById('rm-badges').innerHTML = badges.join('');
+
+  const fields = [
+    ['Giá bìa', fmtPrice(b.price_vnd, b.original_price, b.price_source)],
+    ['Nhà xuất bản', b.publisher || 'Chưa cập nhật NXB'],
+    ['Mã ISBN', b.isbn || 'Chưa cập nhật'],
+    ['Năm xuất bản', b.publish_year || 'Chưa cập nhật'],
+    ['Số trang', b.page_count ? `${b.page_count} trang` : 'Chưa cập nhật'],
+    ['Chuyên mục / Khối', `${b.subject}${b.grade && b.grade !== 'Khác' ? ' (Lớp ' + b.grade + ')' : ''}`],
+    ['Thể loại', b.category || 'Sách thư viện'],
+    ['Đối tượng đọc', b.target_audience || 'Bạn đọc phổ thông'],
+    ['Tình trạng bìa', b.condition || 'Tốt'],
+  ];
+  document.getElementById('rm-meta-grid').innerHTML = fields.map(([k, v]) =>
+    `<div class="meta-item"><div class="meta-k">${esc(k)}</div><div class="meta-v">${esc(v)}</div></div>`
+  ).join('');
+
+  const hls = Array.isArray(b.cover_highlights) ? b.cover_highlights : [];
+  const hlw = document.getElementById('rm-hl-wrap');
+  if (hls.length) {
+    hlw.style.display = 'block';
+    document.getElementById('rm-highlights').innerHTML = hls.map(h => `<span class="hl-chip">${esc(h)}</span>`).join('');
+  } else {
+    hlw.style.display = 'none';
+  }
+
+  document.getElementById('rm-summary').textContent = b.summary
+    || `Chưa có tóm tắt chi tiết cho "${b.title}". Thủ thư có thể bấm "Phân tích & Tra cứu đầy đủ" ở Cổng Quản Trị để cập nhật tóm tắt cụ thể.`;
+
+  const topics = Array.isArray(b.key_topics) ? b.key_topics : [];
+  const tw = document.getElementById('rm-topics-wrap');
+  if (topics.length) {
+    tw.style.display = 'block';
+    document.getElementById('rm-topics').innerHTML = topics.map(t => `<span class="topic-chip">${esc(t)}</span>`).join('');
+  } else {
+    tw.style.display = 'none';
+  }
+
+  document.getElementById('rm-borrow-guide').innerHTML = b.available_copies > 0
+    ? `<strong>Vị trí mượn sách:</strong> Hiện còn <strong>${b.available_copies} bản</strong> tại <strong>${esc(b.shelf_name)}</strong>. Bạn đọc lấy sách tại kệ và đưa qua quầy Thủ thư để quét mã tạo phiếu mượn.`
+    : `<strong>Tạm hết sách trên kệ:</strong> Vui lòng liên hệ Thủ thư để đặt giữ sách khi có người trả.`;
+
+  document.getElementById('reader-modal').classList.add('open');
+}
+
+function closeReaderModal() { document.getElementById('reader-modal').classList.remove('open'); }
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeReaderModal();
+    closeReadingListModal();
+    document.getElementById('zoom-modal').classList.remove('open');
+  }
+});
+function zoomCover() {
+  const img = document.querySelector('#rm-cover-box img');
+  if (img && img.src) {
+    document.getElementById('zoom-img').src = img.src;
+    document.getElementById('zoom-modal').classList.add('open');
+  }
+}
+
+/* SAFE EVENT DELEGATION */
+document.getElementById('subject-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-subject]');
+  if (btn) selectSubject(btn.dataset.subject || '');
+});
+document.getElementById('inline-suggest-bar').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-title]');
+  if (btn) applySuggestion(btn.dataset.title || '');
+});
+document.getElementById('dym-bar').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-title]');
+  if (btn) applySuggestion(btn.dataset.title || '');
+});
+document.getElementById('book-grid').addEventListener('click', (e) => {
+  const saveBtn = e.target.closest('button[data-save-idx]');
+  if (saveBtn) {
+    e.stopPropagation();
+    const idx = Number(saveBtn.dataset.saveIdx);
+    if (!isNaN(idx) && displayedItems[idx]) toggleSaveBook(displayedItems[idx]);
+    return;
+  }
+  const card = e.target.closest('[data-book-idx]');
+  if (card) {
+    const idx = Number(card.dataset.bookIdx);
+    if (!isNaN(idx)) openReaderModal(idx);
+  }
+});
+document.getElementById('rl-items').addEventListener('click', (e) => {
+  const rm = e.target.closest('button[data-rl-remove]');
+  if (!rm) return;
+  const idx = Number(rm.dataset.rlRemove);
+  const list = getReadingList();
+  if (!isNaN(idx) && idx >= 0 && idx < list.length) {
+    list.splice(idx, 1);
+    saveReadingList(list);
+    renderReadingListModal();
+    renderBookGrid();
+  }
+});
+document.getElementById('pub-inv-tbody').addEventListener('click', (e) => {
+  const row = e.target.closest('tr[data-subject]');
+  if (!row) return;
+  selectSubject(row.dataset.subject || '');
+  window.scrollTo({top: 0, behavior: 'smooth'});
+});
+
+updateReadingListBadge();
+renderSubjectList();
+updateFilterUI();
+loadCatalog();
+</script>
+</body>
+</html>

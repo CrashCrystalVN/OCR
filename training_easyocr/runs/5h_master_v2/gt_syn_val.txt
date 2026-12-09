@@ -1,0 +1,240 @@
+syn_00000.png	12
+syn_00001.png	10
+syn_00002.png	11
+syn_00003.png	11
+syn_00004.png	12
+syn_00005.png	10
+syn_00006.png	11
+syn_00007.png	11
+syn_00008.png	12
+syn_00009.png	12
+syn_00010.png	10
+syn_00011.png	11
+syn_00012.png	10
+syn_00013.png	11
+syn_00014.png	11
+syn_00015.png	10
+syn_00016.png	10
+syn_00017.png	10
+syn_00018.png	10
+syn_00019.png	12
+syn_00020.png	11
+syn_00021.png	12
+syn_00022.png	11
+syn_00023.png	10
+syn_00024.png	11
+syn_00025.png	11
+syn_00026.png	12
+syn_00027.png	10
+syn_00028.png	10
+syn_00029.png	10
+syn_00030.png	11
+syn_00031.png	12
+syn_00032.png	11
+syn_00033.png	11
+syn_00034.png	12
+syn_00035.png	12
+syn_00036.png	10
+syn_00037.png	10
+syn_00038.png	11
+syn_00039.png	10
+syn_00040.png	11
+syn_00041.png	12
+syn_00042.png	10
+syn_00043.png	11
+syn_00044.png	11
+syn_00045.png	11
+syn_00046.png	11
+syn_00047.png	12
+syn_00048.png	12
+syn_00049.png	10
+syn_00050.png	12
+syn_00051.png	10
+syn_00052.png	10
+syn_00053.png	10
+syn_00054.png	12
+syn_00055.png	12
+syn_00056.png	11
+syn_00057.png	10
+syn_00058.png	10
+syn_00059.png	12
+syn_00060.png	12
+syn_00061.png	11
+syn_00062.png	10
+syn_00063.png	10
+syn_00064.png	11
+syn_00065.png	10
+syn_00066.png	11
+syn_00067.png	10
+syn_00068.png	12
+syn_00069.png	11
+syn_00070.png	11
+syn_00071.png	12
+syn_00072.png	12
+syn_00073.png	12
+syn_00074.png	12
+syn_00075.png	12
+syn_00076.png	11
+syn_00077.png	12
+syn_00078.png	12
+syn_00079.png	12
+syn_00080.png	Tiếng Anh 11
+syn_00081.png	Vật lí 11
+syn_00082.png	TIN HỌC 12
+syn_00083.png	NHÀ XUẤT BẢN
+syn_00084.png	TIN HỌC 10
+syn_00085.png	CÔNG NGHỆ 10
+syn_00086.png	VÀ PHÁP LUẬT
+syn_00087.png	VẬT LÍ
+syn_00088.png	GIÁO DỤC KINH TẾ
+syn_00089.png	HÓA HỌC
+syn_00090.png	TIN HỌC 11
+syn_00091.png	TOÁN 12
+syn_00092.png	Địa lí 11
+syn_00093.png	VẬT LÍ
+syn_00094.png	Tiếng Anh 11
+syn_00095.png	CHUYÊN ĐỀ HỌC TẬP
+syn_00096.png	Hóa học 11
+syn_00097.png	Toán 12
+syn_00098.png	CÁNH DIỀU
+syn_00099.png	HÓA HỌC 12
+syn_00100.png	LỊCH SỬ 10
+syn_00101.png	VẬT LÍ
+syn_00102.png	SINH HỌC 10
+syn_00103.png	NGỮ VĂN 10
+syn_00104.png	Toán 11
+syn_00105.png	Sinh học 10
+syn_00106.png	LỊCH SỬ
+syn_00107.png	SINH HỌC
+syn_00108.png	CÔNG NGHỆ 12
+syn_00109.png	TOÁN 10
+syn_00110.png	VÀ PHÁP LUẬT
+syn_00111.png	GIÁO DỤC KINH TẾ
+syn_00112.png	LỊCH SỬ
+syn_00113.png	CHUYÊN ĐỀ HỌC TẬP
+syn_00114.png	Ngữ văn 10
+syn_00115.png	GIÁO DỤC KINH TẾ
+syn_00116.png	HÓA HỌC 10
+syn_00117.png	Lịch sử 10
+syn_00118.png	ĐỊA LÍ 10
+syn_00119.png	Tiếng Anh 10
+syn_00120.png	CHUYÊN ĐỀ HỌC TẬP
+syn_00121.png	TOÁN 10
+syn_00122.png	HÓA HỌC 11
+syn_00123.png	SINH HỌC
+syn_00124.png	GIÁO DỤC QUỐC PHÒNG
+syn_00125.png	Tiếng Anh 11
+syn_00126.png	VẬT LÍ 11
+syn_00127.png	GIÁO DỤC VIỆT NAM
+syn_00128.png	Ngữ văn 10
+syn_00129.png	Hóa học 12
+syn_00130.png	HÓA HỌC 10
+syn_00131.png	CHUYÊN ĐỀ HỌC TẬP
+syn_00132.png	Tiếng Anh 10
+syn_00133.png	SINH HỌC 10
+syn_00134.png	TẬP MỘT
+syn_00135.png	TOÁN
+syn_00136.png	Tiếng Anh 11
+syn_00137.png	Ngữ văn 10
+syn_00138.png	CÔNG NGHỆ 11
+syn_00139.png	Lịch sử 12
+syn_00140.png	ĐỊA LÍ
+syn_00141.png	Hóa học 12
+syn_00142.png	TIN HỌC 12
+syn_00143.png	HOẠT ĐỘNG TRẢI NGHIỆM
+syn_00144.png	GIÁO DỤC KINH TẾ
+syn_00145.png	NGỮ VĂN 10
+syn_00146.png	CÔNG NGHỆ 10
+syn_00147.png	Toán 10
+syn_00148.png	LỊCH SỬ 11
+syn_00149.png	Toán 11
+syn_00150.png	CHÂN TRỜI SÁNG TẠO
+syn_00151.png	Ngữ văn 11
+syn_00152.png	TIẾNG ANH 12
+syn_00153.png	TOÁN 10
+syn_00154.png	Sinh học 10
+syn_00155.png	TOÁN 12
+syn_00156.png	Địa lí 10
+syn_00157.png	HÓA HỌC 10
+syn_00158.png	HÓA HỌC 12
+syn_00159.png	Toán 10
+syn_00160.png	Hóa học 12
+syn_00161.png	TIN HỌC 12
+syn_00162.png	Toán 10
+syn_00163.png	TOÁN
+syn_00164.png	NHÀ XUẤT BẢN
+syn_00165.png	Sinh học 10
+syn_00166.png	Địa lí 11
+syn_00167.png	CÁNH DIỀU
+syn_00168.png	Hóa học 11
+syn_00169.png	Sinh học 10
+syn_00170.png	Ngữ văn 11
+syn_00171.png	SINH HỌC 11
+syn_00172.png	Sinh học 12
+syn_00173.png	CÔNG NGHỆ 10
+syn_00174.png	GIÁO DỤC QUỐC PHÒNG
+syn_00175.png	VẬT LÍ
+syn_00176.png	VẬT LÍ 12
+syn_00177.png	GIÁO DỤC KINH TẾ
+syn_00178.png	LỊCH SỬ 12
+syn_00179.png	NGỮ VĂN 10
+syn_00180.png	Đi Tuổi Thơ
+syn_00181.png	Chí Phèo
+syn_00182.png	Tiểu Thuyết
+syn_00183.png	Rừng Xà Nu
+syn_00184.png	Vũ Trọng Phụng
+syn_00185.png	Lão Hạc
+syn_00186.png	Trên Cỏ Xanh
+syn_00187.png	NXB Trẻ
+syn_00188.png	Nhã Nam
+syn_00189.png	Hoàng Tử Bé
+syn_00190.png	Cà Phê Cùng Tony
+syn_00191.png	Số Đỏ
+syn_00192.png	Vợ Nhặt
+syn_00193.png	Chữ Người Tử Tù
+syn_00194.png	Tắt Đèn
+syn_00195.png	NXB Trẻ
+syn_00196.png	Cho Tôi Xin Một Vé
+syn_00197.png	Chữ Người Tử Tù
+syn_00198.png	NXB Trẻ
+syn_00199.png	Vũ Trọng Phụng
+syn_00200.png	Tập Truyện Ngắn
+syn_00201.png	Chữ Người Tử Tù
+syn_00202.png	Đất Rừng Phương Nam
+syn_00203.png	Cô Gái Đến Từ Hôm Qua
+syn_00204.png	Cà Phê Cùng Tony
+syn_00205.png	Đất Rừng Phương Nam
+syn_00206.png	Nam Cao
+syn_00207.png	Truyện Kiều
+syn_00208.png	Đất Rừng Phương Nam
+syn_00209.png	Cà Phê Cùng Tony
+syn_00210.png	Bồi Dưỡng Học Sinh Giỏi
+syn_00211.png	Tô Hoài
+syn_00212.png	Bồi Dưỡng Học Sinh Giỏi
+syn_00213.png	Cà Phê Cùng Tony
+syn_00214.png	Chiếc Thuyền Ngoài Xa
+syn_00215.png	Kính Vạn Hoa
+syn_00216.png	Lão Hạc
+syn_00217.png	Nam Cao
+syn_00218.png	Nhã Nam
+syn_00219.png	Tuổi Trẻ Đáng Giá
+syn_00220.png	Cho Tôi Xin Một Vé
+syn_00221.png	Lão Hạc
+syn_00222.png	NXB Trẻ
+syn_00223.png	Tôi Thấy Hoa Vàng
+syn_00224.png	Tiểu Thuyết
+syn_00225.png	Hai Đứa Trẻ
+syn_00226.png	Dế Mèn Phiêu Lưu Ký
+syn_00227.png	Đắc Nhân Tâm
+syn_00228.png	Nhà Giả Kim
+syn_00229.png	Rừng Xà Nu
+syn_00230.png	Tập Truyện Ngắn
+syn_00231.png	Tiểu Thuyết
+syn_00232.png	Hoàng Tử Bé
+syn_00233.png	Chiếc Thuyền Ngoài Xa
+syn_00234.png	Chí Phèo
+syn_00235.png	Truyện Kiều
+syn_00236.png	Vợ Nhặt
+syn_00237.png	Số Đỏ
+syn_00238.png	Mắt Biếc
+syn_00239.png	Dế Mèn Phiêu Lưu Ký

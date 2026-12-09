@@ -1,0 +1,8 @@
+{
+    "python.defaultInterpreterPath": "C:\\Users\\huy83\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "files.associations": {
+        "*.ino": "cpp"
+    },
+    "workbench.preferredDarkColorTheme": "Abyss"
+}

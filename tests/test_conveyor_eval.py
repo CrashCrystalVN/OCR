@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+import os
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import evaluate_conveyor_experiment as ev
+
+
+class TestConveyorExperimentEvaluator(unittest.TestCase):
+    def test_confusion_matrix_f1_and_error_split(self):
+        # Dữ liệu giả lập trong bộ nhớ chỉ phục vụ unit test toán học
+        rows = [
+            {"expected_bin": "1R", "pred_bin": "1R", "mechanical_ok": "1", "t_cmd_ms": "210"},
+            {"expected_bin": "1R", "pred_bin": "1R", "mechanical_ok": "0", "t_cmd_ms": "230"},  # lỗi cơ khí
+            {"expected_bin": "2R", "pred_bin": "2R", "mechanical_ok": "1", "t_cmd_ms": "250"},
+            {"expected_bin": "2R", "pred_bin": "PASS", "mechanical_ok": "1", "t_cmd_ms": "600"},  # lỗi AI
+            {"expected_bin": "PASS", "pred_bin": "PASS", "mechanical_ok": "1", "t_cmd_ms": "190"},
+        ]
+        res = ev.evaluate_rows(rows)
+        self.assertEqual(res["total"], 5)
+        self.assertEqual(res["cm"]["1R"]["1R"], 2)
+        self.assertEqual(res["cm"]["2R"]["PASS"], 1)
+        self.assertEqual(res["ai_accuracy"], 80.0)
+        self.assertEqual(res["ai_error_rate"], 20.0)
+        self.assertEqual(res["mech_success_rate"], 80.0)
+        self.assertEqual(res["mech_error_rate"], 20.0)
+        self.assertEqual(res["e2e_accuracy"], 60.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            out_png = os.path.join(td, "cm.png")
+            ev.save_confusion_matrix_png(res["cm"], out_png)
+            self.assertTrue(os.path.isfile(out_png))
+            self.assertGreater(os.path.getsize(out_png), 5000)
+
+    def test_realtime_constraint_math(self):
+        # 5 lần đo 100 cm mất 10.0 s => v = 10 cm/s => S1 (20 cm) = 2.0 s, S2 (50.5 cm) = 5.05 s
+        rt = ev.evaluate_realtime_constraint([10.0, 10.0, 10.0, 10.0, 10.0], distance_cm=100.0, capture_delay_ms=180, lat_p95_ms=700)
+        self.assertEqual(rt["v_cm_s"], 10.0)
+        self.assertEqual(rt["tmax_s1_s"], 2.0)
+        self.assertEqual(rt["tmax_s2_s"], 5.05)
+        self.assertTrue(rt["s1_margin_ok"])
+        self.assertTrue(rt["s2_margin_ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

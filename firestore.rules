@@ -1,0 +1,99 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — BookSort AI Smart Library (ocr-book-15529)
+// ===============================================================
+//
+// Architecture:
+//   - All writes are performed exclusively by the trusted local Python
+//     sync backend using Firebase Admin / OAuth server credentials
+//     (which bypass client-side Security Rules).
+//   - Public web clients (students & readers) have read-only access
+//     strictly to non-PII catalog and aggregate library statistics.
+//   - All internal operational and PII collections are completely
+//     locked down against client reads and writes.
+//
+// Collection: public_catalog/{docId}
+//   Publicly readable library book catalog (NO PII).
+//   Fields:
+//     - title: string (required) - Book title
+//     - author: string (optional) - Author name(s)
+//     - publisher: string (optional) - Publisher name
+//     - isbn: string (optional) - ISBN-10 / ISBN-13
+//     - price_vnd: number (optional) - Cover price in VND
+//     - summary: string (optional) - Book description / summary
+//     - subject: string (optional) - Subject classification
+//     - grade: string (optional) - Grade level
+//     - available_copies: int (optional) - Currently available copies
+//     - total_copies: int (optional) - Total copies in library
+//     - shelf_name: string (optional) - Physical shelf / bin label
+//     - image_data_url / cover: string (optional) - Cover image URL or data URI
+//
+// Collection: library_meta/{docId}
+//   Publicly readable aggregate library stats & Subject x Grade inventory
+//   summaries (e.g., library_meta/summary, library_meta/inventory). NO PII.
+//
+// Internal / PII Collections (ALL CLIENT ACCESS DENIED):
+//   - books/{docId}: Internal master book catalog records
+//   - scans/{docId}: Internal conveyor / OCR scan logs & images
+//   - loans/{docId}: Student borrowing records containing PII
+//       (borrower_name, borrower_class, borrower_code, loan dates)
+//   - learned_patterns/{docId}: Internal OCR classification training rules
+//   - system_events/{docId}: Internal hardware, ESP32, and DB audit logs
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -----------------------------------------------------------
+    // Public Read-Only Collections (Non-PII)
+    // -----------------------------------------------------------
+
+    // Public library book catalog for students and readers.
+    // Single-segment wildcard prevents unintended access to subcollections.
+    match /public_catalog/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Public aggregate library statistics and Subject x Grade inventory
+    // summaries (e.g., library_meta/summary, library_meta/inventory).
+    match /library_meta/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // -----------------------------------------------------------
+    // Internal Operational & PII Collections (Strictly Denied)
+    // -----------------------------------------------------------
+
+    match /books/{docId} {
+      allow read, write: if false;
+    }
+
+    match /scans/{docId} {
+      allow read, write: if false;
+    }
+
+    match /loans/{docId} {
+      allow read, write: if false;
+    }
+
+    match /learned_patterns/{docId} {
+      allow read, write: if false;
+    }
+
+    match /system_events/{docId} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------
+    // Default Catch-All Deny (All Other Collections & Subcollections)
+    // -----------------------------------------------------------
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
