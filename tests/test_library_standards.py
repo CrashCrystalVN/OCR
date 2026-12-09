@@ -216,7 +216,7 @@ class TestLibraryStandards(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_extract_primary_author_chief_editor_only(self):
+    def test_extract_primary_author_chief_editor_only_dup2(self):
         p1, c1 = lstd.extract_primary_author(
             "Nghiêm Viết Hải (Tổng Chủ biên), Đoàn Chí Kiên (Chủ biên), Ngô Gia Bắc, Hoàng Quốc Huy",
             "Hoàng Việt Hoàng; Nguyễn Đức Lộc",
@@ -328,7 +328,7 @@ class TestLibraryStandards(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_extract_primary_author_chief_editor_only(self):
+    def test_extract_primary_author_chief_editor_only_dup3(self):
         p1, c1 = lstd.extract_primary_author(
             "Nghiêm Viết Hải (Tổng Chủ biên), Đoàn Chí Kiên (Chủ biên), Ngô Gia Bắc, Hoàng Quốc Huy",
             "Hoàng Việt Hoàng; Nguyễn Đức Lộc",
@@ -345,7 +345,7 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertIn("Trần Văn A", c2)
         self.assertIn("Phạm C", c2)
 
-    def test_edition_mismatch_and_ai_author_fallback(self):
+    def test_edition_mismatch_and_ai_author_fallback_dup2(self):
         import numpy as np
         import library_digitization as ld
 
@@ -390,7 +390,7 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertIn("Bìa trước không in năm XB/giá bìa", res_front["edition_warning"])
         self.assertEqual(res_front["author"], "Nguyễn Thiện Minh")
 
-    def test_lookup_official_vn_price_mocked(self):
+    def test_lookup_official_vn_price_mocked_dup2(self):
         import book_lookup as bl
 
         class _MockResp:
@@ -444,7 +444,7 @@ class TestLibraryStandards(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_extract_primary_author_chief_editor_only(self):
+    def test_extract_primary_author_chief_editor_only_dup4(self):
         p1, c1 = lstd.extract_primary_author(
             "Nghiêm Viết Hải (Tổng Chủ biên), Đoàn Chí Kiên (Chủ biên), Ngô Gia Bắc, Hoàng Quốc Huy",
             "Hoàng Việt Hoàng; Nguyễn Đức Lộc",
@@ -546,7 +546,7 @@ class TestLibraryStandards(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_extract_primary_author_chief_editor_only(self):
+    def test_extract_primary_author_chief_editor_only_dup5(self):
         p1, c1 = lstd.extract_primary_author(
             "Nghiêm Viết Hải (Tổng Chủ biên), Đoàn Chí Kiên (Chủ biên), Ngô Gia Bắc, Hoàng Quốc Huy",
             "Hoàng Việt Hoàng; Nguyễn Đức Lộc",
@@ -563,7 +563,7 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertIn("Trần Văn A", c2)
         self.assertIn("Phạm C", c2)
 
-    def test_edition_mismatch_and_ai_author_fallback(self):
+    def test_edition_mismatch_and_ai_author_fallback_dup3(self):
         import numpy as np
         import library_digitization as ld
 
@@ -608,7 +608,7 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertIn("Bìa trước không in năm XB/giá bìa", res_front["edition_warning"])
         self.assertEqual(res_front["author"], "Nguyễn Thiện Minh")
 
-    def test_lookup_official_vn_price_mocked(self):
+    def test_lookup_official_vn_price_mocked_dup3(self):
         import book_lookup as bl
 
         class _MockResp:
@@ -662,7 +662,7 @@ class TestLibraryStandards(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_extract_primary_author_chief_editor_only(self):
+    def test_extract_primary_author_chief_editor_only_dup6(self):
         p1, c1 = lstd.extract_primary_author(
             "Nghiêm Viết Hải (Tổng Chủ biên), Đoàn Chí Kiên (Chủ biên), Ngô Gia Bắc, Hoàng Quốc Huy",
             "Hoàng Việt Hoàng; Nguyễn Đức Lộc",

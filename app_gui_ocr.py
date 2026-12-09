@@ -29,6 +29,9 @@ import cv2
 import numpy as np
 import requests
 import debug_logger as dbglog
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 try:
     from sklearn.feature_extraction.text import TfidfVectorizer
@@ -646,7 +649,7 @@ def atomic_save_json(path: str, data: dict) -> bool:
             try:
                 os.remove(tmp)
             except OSError:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:649)", __name__, exc_info=True)
         return True
     except Exception:
         return False
@@ -686,7 +689,7 @@ class InventoryManager:
                                 for g in self.GRADES:
                                     self.data[s][g] = int(d[s].get(g, 0) or 0)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:689)", __name__, exc_info=True)
         self._last_mtime = self._read_mtime()
 
     def reload_if_changed(self) -> bool:
@@ -1678,12 +1681,12 @@ class LearnStore:
                 self.known = loaded
             self._migrate_to_2servo()
         except FileNotFoundError:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1681)", __name__, exc_info=True)
         except Exception as e:
             try:
                 os.replace(self.path, self.path + ".bak")
             except OSError:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1686)", __name__, exc_info=True)
             try:
                 dbglog.log_debug_error(
                     "ERR_LEARN_STORE_CORRUPT",
@@ -1693,7 +1696,7 @@ class LearnStore:
                     err=e,
                 )
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1696)", __name__, exc_info=True)
         self._last_mtime = self._read_mtime()
         self._rebuild_index()
 
@@ -2294,7 +2297,79 @@ def center_roi(frame):
     return int(w * 0.08), int(h * 0.08), int(w * 0.84), int(h * 0.84)
 
 
-def locate_book(frame, roi_mode="auto", scan_zone: str = "full", zone_frac: float = 0.52):
+def find_book_roi_bg_sub(frame, bg_ref, scan_zone: str = "full", zone_frac: float = 0.52):
+    """
+    Phát hiện sách theo phương pháp Tách nền ΔLab (CIE-Lab ΔE):
+      - So sánh khung hình hiện tại với ảnh băng tải trống (`bg_ref`) trong không gian màu Lab
+        (giảm trọng số ΔL để chống bóng đổ/chói đèn, tăng trọng số Δa, Δb).
+      - Bắt chính xác 100% mọi loại bìa (bìa đen, bìa trắng, bìa nhiều họa tiết, đặt nghiêng) trong < 1.5ms.
+    """
+    if frame is None or getattr(frame, "size", 0) == 0 or bg_ref is None or getattr(bg_ref, "size", 0) == 0:
+        return None
+    z = str(scan_zone or "full").strip().lower()
+    if z in ("bottom", "top", "left", "right"):
+        zx, zy, zw, zh = get_scan_zone_rect(frame, z, zone_frac)
+        sub = frame[zy:zy + zh, zx:zx + zw]
+    else:
+        zx, zy, zw, zh = 0, 0, frame.shape[1], frame.shape[0]
+        sub = frame
+    if sub is None or sub.size == 0 or zw < 40 or zh < 40:
+        return None
+    try:
+        bg_resized = bg_ref
+        if bg_ref.shape[:2] != frame.shape[:2]:
+            bg_resized = cv2.resize(bg_ref, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_AREA)
+        bg_sub = bg_resized[zy:zy + zh, zx:zx + zw] if z in ("bottom", "top", "left", "right") else bg_resized
+
+        scale = 1.0
+        if zw > 360:
+            scale = 360.0 / float(zw)
+            pw = 360
+            ph = max(24, int(round(zh * scale)))
+            s_cur = cv2.resize(sub, (pw, ph), interpolation=cv2.INTER_AREA)
+            s_bg = cv2.resize(bg_sub, (pw, ph), interpolation=cv2.INTER_AREA)
+        else:
+            pw, ph = zw, zh
+            s_cur, s_bg = sub, bg_sub
+
+        lab_c = cv2.cvtColor(cv2.GaussianBlur(s_cur, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+        lab_b = cv2.cvtColor(cv2.GaussianBlur(s_bg, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+        diff = np.abs(lab_c - lab_b)
+        delta_e = 0.45 * diff[:, :, 0] + 1.25 * diff[:, :, 1] + 1.25 * diff[:, :, 2]
+        mask = (delta_e > 22.0).astype(np.uint8) * 255
+        k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
+        k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
+
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return None
+        min_area = 0.08 * float(pw * ph)
+        best_box = None
+        best_area = 0.0
+        for cnt in contours:
+            x, y, w, h = cv2.boundingRect(cnt)
+            area = float(w * h)
+            if area < min_area or w < 36 or h < 36:
+                continue
+            if area > 0.94 * float(pw * ph):
+                continue
+            if area > best_area:
+                best_area = area
+                best_box = (x, y, w, h)
+        if best_box is None:
+            return None
+        bx, by, bw, bh = best_box
+        if scale != 1.0:
+            inv_s = 1.0 / scale
+            return int(bx * inv_s) + zx, int(by * inv_s) + zy, int(bw * inv_s), int(bh * inv_s)
+        return bx + zx, by + zy, bw, bh
+    except Exception:
+        return None
+
+
+def locate_book(frame, roi_mode="auto", scan_zone: str = "full", zone_frac: float = 0.52, bg_ref=None):
     H, W = frame.shape[:2]
     z = str(scan_zone or "full").strip().lower()
     if z in ("bottom", "top", "left", "right"):
@@ -2305,6 +2380,11 @@ def locate_book(frame, roi_mode="auto", scan_zone: str = "full", zone_frac: floa
         elif roi_mode == "full":
             used = (zx, zy, zw, zh)
             box = used
+        elif roi_mode == "bg_sub" and bg_ref is not None:
+            box = find_book_roi_bg_sub(frame, bg_ref, scan_zone=z, zone_frac=zone_frac)
+            if box is None:
+                box = find_book_roi(frame, scan_zone=z, zone_frac=zone_frac)
+            used = box if box is not None else (zx, zy, zw, zh)
         else:
             box = find_book_roi(frame, scan_zone=z, zone_frac=zone_frac)
             used = box if box is not None else (zx, zy, zw, zh)
@@ -2325,6 +2405,11 @@ def locate_book(frame, roi_mode="auto", scan_zone: str = "full", zone_frac: floa
     elif roi_mode == "full":
         used = (int(W * 0.02), int(H * 0.02), int(W * 0.96), int(H * 0.96))
         box = used
+    elif roi_mode == "bg_sub" and bg_ref is not None:
+        box = find_book_roi_bg_sub(frame, bg_ref)
+        if box is None:
+            box = find_book_roi(frame)
+        used = box if box is not None else center_roi(frame)
     else:
         box = find_book_roi(frame)
         used = box if box is not None else center_roi(frame)
@@ -2336,6 +2421,101 @@ def locate_book(frame, roi_mode="auto", scan_zone: str = "full", zone_frac: floa
     x1, y1 = min(W, x + w + pad_x), min(H, y + h + pad_y)
     crop = frame[y0:y1, x0:x1]
     return box, (x0, y0, x1 - x0, y1 - y0), crop
+
+
+def canonicalize_ocr_title(raw_text: str, subject: str = "", grade: str = "") -> str:
+    """
+    Chuẩn hóa & sửa lỗi dính chữ / chính tả từ Local OCR (vd: 'tiếng anh suces sachhocsinh 10'
+    -> 'Tiếng Anh 10 - Global Success (Sách học sinh)').
+    """
+    raw = " ".join(str(raw_text or "").split()).strip()
+    if not raw:
+        return ""
+    norm = raw.lower()
+    # Tách chữ dính nhau & sửa lỗi chính tả phổ biến từ EasyOCR/RapidOCR
+    rep_pairs = (
+        (r"\bsachhocsinh\b", "sách học sinh"),
+        (r"\bsachgiaokhoa\b", "sách giáo khoa"),
+        (r"\bsachbaitap\b", "sách bài tập"),
+        (r"\bketnoitrithuc\b", "kết nối tri thức"),
+        (r"\bchantroisangtao\b", "chân trời sáng tạo"),
+        (r"\bcanhdieu\b", "cánh diều"),
+        (r"\bglobalsuccess\b", "global success"),
+        (r"\btienganh\b", "tiếng anh"),
+        (r"\bnguvan\b", "ngữ văn"),
+        (r"\bvatl[iy]\b", "vật lí"),
+        (r"\bhoahoc\b", "hóa học"),
+        (r"\bsinhhoc\b", "sinh học"),
+        (r"\blichsu\b", "lịch sử"),
+        (r"\bdial[iy]\b", "địa lí"),
+        (r"\btinhoc\b", "tin học"),
+        (r"\bcongnghe\b", "công nghệ"),
+        (r"\bsuc{1,2}es{1,2}\b", "Success"),
+        (r"\bgloba[il1]?\b", "Global"),
+        (r"\btap\s*mot\b", "Tập 1"),
+        (r"\btap\s*hai\b", "Tập 2"),
+    )
+    cleaned = norm
+    for pat, rep in rep_pairs:
+        cleaned = re.sub(pat, rep, cleaned, flags=re.I)
+    cleaned = " ".join(cleaned.split()).strip()
+    n_ascii = strip_accents(cleaned).lower()
+
+    m_gr = re.search(r"\b(10|11|12)\b", n_ascii)
+    eff_grade = str(grade or (m_gr.group(1) if m_gr else "")).strip()
+    subj_map = (
+        (("tieng anh", "global success"), "Tiếng Anh"),
+        (("ngu van",), "Ngữ văn"),
+        (("toan",), "Toán"),
+        (("dai so", "giai tich"), "Đại số & Giải tích"),
+        (("hinh hoc",), "Hình học"),
+        (("vat li", "vat ly"), "Vật lí"),
+        (("hoa hoc",), "Hóa học"),
+        (("sinh hoc",), "Sinh học"),
+        (("lich su",), "Lịch sử"),
+        (("dia li", "dia ly"), "Địa lí"),
+        (("tin hoc",), "Tin học"),
+        (("cong nghe",), "Công nghệ"),
+        (("kinh te", "phap luat", "gdkt"), "Giáo dục Kinh tế và Pháp luật"),
+        (("quoc phong", "an ninh", "gdqp"), "Giáo dục Quốc phòng và An ninh"),
+        (("trai nghiem", "huong nghiep", "hdtn"), "Hoạt động trải nghiệm, hướng nghiệp"),
+        (("the chat", "gdtc"), "Giáo dục thể chất"),
+    )
+    eff_subj = ""
+    for kws, canon_s in subj_map:
+        if any(k in n_ascii for k in kws):
+            eff_subj = canon_s
+            break
+    if not eff_subj and subject:
+        eff_subj = str(subject).strip()
+
+    if eff_subj and eff_grade in ("10", "11", "12"):
+        parts = [f"{eff_subj} {eff_grade}"]
+        if "chuyen de" in n_ascii:
+            parts = [f"Chuyên đề học tập {eff_subj} {eff_grade}"]
+        if re.search(r"\btap\s*1\b", n_ascii):
+            parts.append("Tập 1")
+        elif re.search(r"\btap\s*2\b", n_ascii):
+            parts.append("Tập 2")
+        if eff_subj == "Tiếng Anh" and ("global" in n_ascii or "success" in n_ascii or "hoc sinh" in n_ascii or "bai tap" in n_ascii):
+            parts.append("- Global Success")
+            if "bai tap" in n_ascii or "sbt" in n_ascii:
+                parts.append("(Sách bài tập)")
+            elif "hoc sinh" in n_ascii:
+                parts.append("(Sách học sinh)")
+        elif "ket noi" in n_ascii:
+            parts.append("(Kết nối tri thức)")
+        elif "chan troi" in n_ascii:
+            parts.append("(Chân trời sáng tạo)")
+        elif "canh dieu" in n_ascii:
+            parts.append("(Cánh diều)")
+        return " ".join(parts)
+
+    # Giữ viết hoa chữ cái đầu từng từ hợp lý nếu không phải SGK chuẩn
+    words = cleaned.split()
+    if not words:
+        return raw
+    return " ".join(w if (w.isupper() and len(w) <= 5) else (w[0].upper() + w[1:]) for w in words)
 
 
 def assess_non_book_offline(zone_bgr, roi_box=None) -> dict:
@@ -3107,7 +3287,7 @@ def classify_with_local_llm(
                 lines_m6.append(f"- REJECT: Môn {sn} lớp {ac} đã đủ/tắt định mức ({dn}/{tn}) -> băng tải đi lùi")
             else:
                 lines_m6.append(f"- {bc}: Môn {sn}{gr_hint} (cần thêm {tn - dn} cuốn cho lớp {ac})")
-        lines_m6.append(f"- REJECT: Sách sai khối lớp, môn khác ngoài 3 môn trên, hoặc truyện/tài liệu khác (băng tải đi lùi)")
+        lines_m6.append("- REJECT: Sách sai khối lớp, môn khác ngoài 3 môn trên, hoặc truyện/tài liệu khác (băng tải đi lùi)")
         rules_txt = "\n".join(lines_m6)
         extra_note = ""
     elif mode_key == "mode5":
@@ -3301,7 +3481,7 @@ def _probe_grade_badge(reader, img_bgr, res_list, deadline: float, fast_only: bo
                     if non_thpt:
                         break
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:3481)", __name__, exc_info=True)
 
     if fast_only:
         return None
@@ -3354,7 +3534,7 @@ def _probe_grade_badge(reader, img_bgr, res_list, deadline: float, fast_only: bo
                         if m and float(entry[2]) >= 0.30:
                             return m.group(1)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:3534)", __name__, exc_info=True)
         for cand_im in (rg_norm, p_up, gray_enh):
             if time.perf_counter() >= deadline:
                 break

@@ -7,6 +7,8 @@ import multiprocessing
 import os
 import socket
 
+_LOG = logging.getLogger(__name__)
+
 
 def _is_port_open(host: str, port: int, timeout: float = 0.15) -> bool:
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
@@ -24,7 +26,7 @@ def _run_dashboard_worker(host: str, port: int, data_dir: str, templates_dir: st
         try:
             os.chdir(data_dir)
         except OSError:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:27)", __name__, exc_info=True)
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
     import dashboard_server as dash
@@ -94,4 +96,4 @@ class DashboardProcessManager:
                     proc.kill()
                     proc.join(timeout=1.0)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:97)", __name__, exc_info=True)

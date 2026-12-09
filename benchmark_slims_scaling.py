@@ -40,6 +40,9 @@ from benchmark_slims_full_20 import (
     publisher_matches,
     title_matches,
 )
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 IMG_CACHE_DIR = os.path.join(BASE_DIR, "scratch_scaling_cache")
 os.makedirs(IMG_CACHE_DIR, exist_ok=True)
@@ -59,7 +62,7 @@ def get_openrouter_usage(or_key: str) -> tuple[float, float]:
             d = (r.json() or {}).get("data") or {}
             return float(d.get("total_usage") or 0.0), float(d.get("total_credits") or 0.0)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:62)", __name__, exc_info=True)
     return 0.0, 0.0
 
 
@@ -200,7 +203,7 @@ def _fetch_openlibrary_pool(rng: random.Random, target_count: int = 35) -> list[
                             "cid": str(cid),
                         })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:203)", __name__, exc_info=True)
     rng.shuffle(raw_cands)
     out: list[dict] = []
     seen: set[str] = set()
@@ -221,7 +224,7 @@ def _fetch_openlibrary_pool(rng: random.Random, target_count: int = 35) -> list[
                         it["expected_publishers"] = ed_pubs + [p for p in it["expected_publishers"] if p not in ed_pubs]
                         it["expected_publisher"] = ed_pubs[0]
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:224)", __name__, exc_info=True)
         it["img"] = im
         out.append(it)
         seen.add(nt)
@@ -279,7 +282,7 @@ def _fetch_google_books_vn_pool(rng: random.Random, gb_key: str, target_count: i
                             "vid": vid,
                         })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:282)", __name__, exc_info=True)
     rng.shuffle(raw_cands)
     out: list[dict] = []
     seen: set[str] = set()
@@ -559,7 +562,7 @@ def evaluate_batch(
         import shutil
         shutil.rmtree(tmp_cache_dir, ignore_errors=True)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:562)", __name__, exc_info=True)
     return summary
 
 

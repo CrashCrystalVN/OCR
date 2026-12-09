@@ -18,6 +18,8 @@ import threading
 import cv2
 import numpy as np
 
+_LOG = logging.getLogger(__name__)
+
 BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
 DEBUG_LOG_FILE = os.path.join(BASE_DIR, "debug_errors.log")
 
@@ -159,7 +161,7 @@ def get_debug_logger(log_path: str = None) -> logging.Logger:
                 handler.setFormatter(fmt)
                 logger.addHandler(handler)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:162)", __name__, exc_info=True)
         if log_path is None:
             _LOGGER = logger
         return logger
@@ -228,7 +230,7 @@ def _persist_to_db_event(level: str, category: str, code: str, message: str, det
         import library_db as ldb
         ldb.get_db().log_event(level, category, code, message, details)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:231)", __name__, exc_info=True)
 
 
 def report_structured_error(code: str, category: str, detail: str = "", persist_db: bool = True, **context) -> dict:

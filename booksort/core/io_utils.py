@@ -5,6 +5,9 @@ import json
 import os
 import threading
 import time
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 def atomic_write_json(
@@ -43,7 +46,7 @@ def atomic_write_json(
             try:
                 os.fsync(f.fileno())
             except OSError:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:46)", __name__, exc_info=True)
 
         attempts = max(1, int(retries))
         for attempt in range(attempts):
@@ -60,4 +63,4 @@ def atomic_write_json(
             try:
                 os.remove(tmp_path)
             except OSError:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:63)", __name__, exc_info=True)

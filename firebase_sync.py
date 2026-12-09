@@ -24,6 +24,9 @@ import urllib.parse
 import requests
 
 import library_db as ldb
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PROJECT_ID = "ocr-book-15529"
@@ -346,7 +349,7 @@ def _read_cached_cli_token() -> str:
             if t.get("access_token") and float(t.get("expires_at", 0)) > (time.time() * 1000 + 60000):
                 return str(t["access_token"])
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:349)", __name__, exc_info=True)
     return ""
 
 
@@ -386,7 +389,7 @@ def _get_firebase_cli_access_token(
                 shell=False,
             )
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:389)", __name__, exc_info=True)
     return _read_cached_cli_token()
 
 
@@ -519,7 +522,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
             try:
                 os.remove(admin_snap_path)
             except OSError:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:522)", __name__, exc_info=True)
         if os.path.isdir(admin_dir):
             shutil.rmtree(admin_dir, ignore_errors=True)
     else:
@@ -739,7 +742,7 @@ def export_judge_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = JUDGE_H
                 copied_images += 1
                 return
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:742)", __name__, exc_info=True)
         item["image_url"] = ""
 
     if isinstance(payload.get("latest_scan"), dict):
@@ -886,13 +889,13 @@ def schedule_judge_live_push(db: ldb.LibraryDB = None, min_interval_sec: float =
                         local_db = default_db
                     push_judge_live_to_firestore(local_db, allow_cli_refresh=True)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:889)", __name__, exc_info=True)
                 finally:
                     if opened_custom and local_db is not None:
                         try:
                             local_db.close()
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:895)", __name__, exc_info=True)
                     with _LIVE_PUSH_LOCK:
                         _LIVE_PUSH_LAST_MONO = time.monotonic()
         except Exception:

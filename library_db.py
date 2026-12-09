@@ -29,6 +29,9 @@ from contextlib import contextmanager
 import book_condition_compare as bcc
 from booksort.core.shelf_locator import resolve_shelf_location
 from booksort.core.telemetry import build_scan_telemetry, summarize_telemetry
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "booksort_library.db")
@@ -308,7 +311,7 @@ class LibraryDB:
                 try:
                     c.close()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:311)", __name__, exc_info=True)
             self._conns.clear()
             self._local.conn = None
 
@@ -471,7 +474,7 @@ class LibraryDB:
                 if fts_cnt == 0 and bk_cnt > 0:
                     self._rebuild_books_fts_conn(conn)
             except sqlite3.OperationalError:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:474)", __name__, exc_info=True)
 
     def _sync_book_fts_conn(self, conn, book_id: int):
         try:
@@ -490,7 +493,7 @@ class LibraryDB:
                     ),
                 )
         except sqlite3.OperationalError:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:493)", __name__, exc_info=True)
 
     def _rebuild_books_fts_conn(self, conn):
         try:
@@ -508,7 +511,7 @@ class LibraryDB:
                     ),
                 )
         except sqlite3.OperationalError:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:511)", __name__, exc_info=True)
 
     def rebuild_books_fts(self) -> int:
         with self.transaction() as conn:
@@ -901,7 +904,7 @@ class LibraryDB:
             try:
                 conn.execute("DELETE FROM books_fts WHERE book_id = ?", (int(book_id),))
             except sqlite3.OperationalError:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:904)", __name__, exc_info=True)
             conn.execute("DELETE FROM books WHERE id = ?", (int(book_id),))
         self.log_event("WARNING", "DB", "BOOK_DELETED", f"Xóa đầu sách #{book_id}: {existing['title']}")
         return True
@@ -1201,7 +1204,7 @@ class LibraryDB:
                         "PASS": f"Kệ Ngăn 3 — Lớp {c3}",
                     }
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1204)", __name__, exc_info=True)
         with self.transaction() as conn:
             book_rows = [dict(r) for r in conn.execute("SELECT * FROM books ORDER BY updated_at DESC, id DESC").fetchall()]
             scan_rows = [dict(r) for r in conn.execute("SELECT * FROM scans ORDER BY scanned_at DESC, id DESC LIMIT 150").fetchall()]
@@ -1656,7 +1659,7 @@ class LibraryDB:
                 json.dump(out, f, ensure_ascii=False, indent=2)
             os.replace(tmp, inv_path)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1659)", __name__, exc_info=True)
 
     def reset_inventory(self):
         """Đưa toàn bộ số lượng kiểm kê trong SQLite về 0 và đồng bộ lại inventory.json."""
@@ -1965,7 +1968,7 @@ class LibraryDB:
                 json.dump({"known": known}, f, ensure_ascii=False, indent=2)
             os.replace(tmp, learn_path)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1968)", __name__, exc_info=True)
 
     # ============================ LEGACY SYNC (IDEMPOTENT) ============================
     def _file_changed_since_sync(self, conn, file_key: str, path: str, force: bool = False) -> tuple:
@@ -2040,7 +2043,7 @@ class LibraryDB:
                             imported["scans"] += cur.rowcount
                         self._mark_file_synced(conn, "scan_log.csv", mtime, size, ts)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:2043)", __name__, exc_info=True)
 
         # 2. inventory.json -> inventory (chỉ cập nhật ô có giá trị > 0 khi DB đang 0)
         inv_path = os.path.join(self.base_dir, "inventory.json")
@@ -2075,7 +2078,7 @@ class LibraryDB:
                                         imported["inventory"] += 1
                             self._mark_file_synced(conn, "inventory.json", mtime, size, ts)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:2078)", __name__, exc_info=True)
 
         # 4. learned_books.json -> learned_patterns
         learn_path = os.path.join(self.base_dir, "learned_books.json")
@@ -2108,7 +2111,7 @@ class LibraryDB:
                             imported["learned"] += cur.rowcount
                         self._mark_file_synced(conn, "learned_books.json", mtime, size, ts)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:2111)", __name__, exc_info=True)
 
         # 5. debug_errors.log -> system_events (đồng bộ 60 dòng mới nhất chưa có)
         dbg_path = os.path.join(self.base_dir, "debug_errors.log")
@@ -2138,13 +2141,13 @@ class LibraryDB:
                             imported["events"] += 1
                         self._mark_file_synced(conn, "debug_errors.log", mtime, size, ts)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:2141)", __name__, exc_info=True)
 
         if imported["events"] > 0:
             try:
                 self.prune_old_events(keep_last=1000)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:2147)", __name__, exc_info=True)
 
         return imported
 
@@ -2234,5 +2237,5 @@ def close_shared_db():
             with db.transaction() as conn:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:2237)", __name__, exc_info=True)
         db.close()

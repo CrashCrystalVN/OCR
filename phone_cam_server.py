@@ -39,6 +39,8 @@ from cryptography.x509.oid import NameOID
 from flask import Flask, Response, jsonify, request
 from werkzeug.serving import make_server
 
+_LOG = logging.getLogger(__name__)
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CERT_DIR = os.path.join(os.environ.get("BOOKSORT_DATA_DIR") or BASE_DIR, "backups")
 DEFAULT_CERT_FILE = os.path.join(DEFAULT_CERT_DIR, "phone_cam_cert.pem")
@@ -57,14 +59,14 @@ def get_lan_ips() -> list:
         if primary and not primary.startswith("127."):
             ips.append(primary)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:60)", __name__, exc_info=True)
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
             if ip and not ip.startswith("127.") and ip not in ips:
                 ips.append(ip)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:67)", __name__, exc_info=True)
     return ips or ["127.0.0.1"]
 
 
@@ -86,7 +88,7 @@ def ensure_self_signed_cert(
             if cert_obj.not_valid_after_utc > now_utc + datetime.timedelta(days=7):
                 return cert_path, key_path
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:89)", __name__, exc_info=True)
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = issuer = x509.Name([
@@ -103,7 +105,7 @@ def ensure_self_signed_cert(
         try:
             san_entries.append(x509.IPAddress(ipaddress.ip_address(str(raw_ip).strip())))
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:106)", __name__, exc_info=True)
 
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (
@@ -790,11 +792,11 @@ def stop_phone_cam_servers():
                 try:
                     srv.shutdown()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:793)", __name__, exc_info=True)
                 try:
                     srv.server_close()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:797)", __name__, exc_info=True)
 
 
 class PhoneRelayCapture:

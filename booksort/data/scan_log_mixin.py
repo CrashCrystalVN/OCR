@@ -15,6 +15,9 @@ import book_condition_compare as bcc
 import gemini_vision as gv
 import library_db as ldb
 from booksort.core.shelf_locator import resolve_shelf_location
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 class ScanLoggingMixin:
@@ -37,7 +40,7 @@ class ScanLoggingMixin:
                 import firebase_sync as _fbs
                 _fbs.schedule_judge_live_push()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:40)", __name__, exc_info=True)
             judge_url = f"{url}/judge"
             webbrowser.open(judge_url)
             self.log_ai(f"[Dashboard] Đã mở Màn hình Ban Giám Khảo (chỉ xem) tại {judge_url}")
@@ -158,7 +161,7 @@ class ScanLoggingMixin:
                                 on_done=_on_bg_done,
                             )
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:161)", __name__, exc_info=True)
                 du = getattr(self, "drive_uploader", None)
                 if du is not None:
                     du.notify_scan_activity()
@@ -166,17 +169,17 @@ class ScanLoggingMixin:
                     import firebase_sync as _fbs
                     _fbs.schedule_judge_live_push(ldb.get_db())
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:169)", __name__, exc_info=True)
             except Exception as e:
                 try:
                     core.dbglog.log_debug_error("ERR_SCAN_DB_WRITE", "Ghi lượt quét vào SQLite thất bại", level="WARNING", err=e)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:174)", __name__, exc_info=True)
         except Exception as e:
             try:
                 core.dbglog.log_debug_error("ERR_SCAN_LOG_WRITE", "Ghi nhật ký quét CSV/ảnh thất bại", level="WARNING", err=e)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:179)", __name__, exc_info=True)
 
     def label_last(self, truth_code):
         if not self.last_scan:
@@ -198,12 +201,12 @@ class ScanLoggingMixin:
                     if tight_l is not None:
                         cb.add_cover(tight_l, self.last_scan["text"], conf=0.98)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:201)", __name__, exc_info=True)
             if code in ("1R", "2R", "PASS"):
                 try:
                     ldb.get_db().upsert_learned(self.last_scan["text"], code, source="user", mode_key=mk)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:206)", __name__, exc_info=True)
             threading.Thread(target=self._retrain_ml, daemon=True).start()
         self.log_ai(f"[OK] Đã xác nhận '{self.last_scan['text'][:40]}' -> {code}")
         self._refresh_stats()
@@ -242,6 +245,8 @@ class ScanLoggingMixin:
             total_all += tot
             self.inv_tree.insert("", "end", values=(subj, g10, g11, g12, g_other, tot))
         self.inv_total_lbl.configure(text=f"Tổng số sách đã kiểm kê: {total_all} cuốn")
+        if hasattr(self, "_render_refined_inventory_cards"):
+            self._render_refined_inventory_cards(total_all)
         m5_card = getattr(self, "_m5_ai_card", None)
         if m5_card is not None:
             if getattr(self, "active_mode", "mode1") == "mode5":
@@ -268,6 +273,6 @@ class ScanLoggingMixin:
             try:
                 ldb.get_db().reset_inventory()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:273)", __name__, exc_info=True)
             self._refresh_inventory()
 

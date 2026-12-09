@@ -20,6 +20,9 @@ import threading
 import statistics
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+import logging
+
+_LOG = logging.getLogger(__name__)
 try:
     import winsound
 except ImportError:
@@ -508,7 +511,7 @@ def play_pc_alarm_sound(kind: str = "siren", blocking: bool = False) -> bool:
             try:
                 winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:511)", __name__, exc_info=True)
 
     if blocking:
         _play()
@@ -587,11 +590,21 @@ class ModernBookSortApp(
         self.drive_webhook_token = str(self.config.get("drive_webhook_token") or "").strip()
         self.drive_idle_delay_sec = dsync.clamp_idle_delay(self.config.get("drive_idle_delay_sec", 10.0))
         self.drive_delete_local = bool(self.config.get("drive_delete_local", True))
+        self.web_ui_mode = "classic" if str(self.config.get("web_ui_mode") or "refined").strip().lower() == "classic" else "refined"
+        self.app_ui_mode = "classic" if str(self.config.get("app_ui_mode") or self.web_ui_mode or "refined").strip().lower() == "classic" else "refined"
+        self._refined_recent_items = []
         self._gemini_fail_streak = 0
         self._gemini_cooldown_until = 0.0
         self._gemini_fail_threshold = 2
         self._gemini_cooldown_sec = 60.0
         self.roi_mode = self.config.get("roi_mode", "auto")
+        self._bg_ref_path = os.path.join(core.BASE_DIR, "bg_reference.jpg")
+        self._bg_ref_frame = None
+        if os.path.isfile(self._bg_ref_path):
+            try:
+                self._bg_ref_frame = cv2.imdecode(np.fromfile(self._bg_ref_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            except Exception:
+                self._bg_ref_frame = None
         _sz = str(self.config.get("scan_zone", "bottom") or "bottom").strip().lower()
         self.scan_zone = _sz if _sz in ("bottom", "top", "left", "right", "full") else "bottom"
         try:
@@ -780,7 +793,7 @@ class ModernBookSortApp(
                 import firebase_sync as _fbs
                 _fbs.schedule_judge_live_push()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:793)", __name__, exc_info=True)
             du = getattr(self, "drive_uploader", None)
             if du is not None:
                 du.configure(
@@ -794,7 +807,7 @@ class ModernBookSortApp(
             try:
                 core.dbglog.log_debug_error("ERR_CFG_SAVE", "Lưu cấu hình thất bại", level="WARNING", err=e)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:807)", __name__, exc_info=True)
         finally:
             if ctx is not None:
                 ctx.release()
@@ -894,7 +907,7 @@ class ModernBookSortApp(
                                 if hasattr(self, "delay_slider"):
                                     self.delay_slider.set(nd)
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:907)", __name__, exc_info=True)
 
                     if "stop_to_capture" in ext_cfg:
                         try:
@@ -909,7 +922,7 @@ class ModernBookSortApp(
                                     else:
                                         sw.deselect()
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:922)", __name__, exc_info=True)
 
                     new_settle = ext_cfg.get("stop_settle_ms")
                     if new_settle is not None:
@@ -923,7 +936,7 @@ class ModernBookSortApp(
                                 if hasattr(self, "settle_slider"):
                                     self.settle_slider.set(min(400, max(60, ns)))
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:936)", __name__, exc_info=True)
 
                     new_prov = str(ext_cfg.get("cloud_provider") or "").strip().lower()
                     if new_prov in ("gemini", "openrouter") and new_prov != getattr(self, "cloud_provider", "gemini"):
@@ -935,7 +948,7 @@ class ModernBookSortApp(
                             if hasattr(self, "_refresh_ai_pill"):
                                 self._refresh_ai_pill()
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:948)", __name__, exc_info=True)
 
                     new_spd = ext_cfg.get("conveyor_speed")
                     if new_spd is not None:
@@ -945,7 +958,7 @@ class ModernBookSortApp(
                                 self.conveyor_speed = nsp
                                 cfg_changed = True
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:958)", __name__, exc_info=True)
 
                     if cfg_changed:
                         changed_any = True
@@ -966,7 +979,7 @@ class ModernBookSortApp(
                         if hasattr(self, "log_ai"):
                             self.log_ai(f"[Đồng bộ Web] Đã cập nhật cấu hình từ Web Dashboard: {self.active_mode.upper()} ({self.ai_engine})")
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:979)", __name__, exc_info=True)
 
         store = getattr(self, "store", None)
         if store is not None and hasattr(store, "reload_if_changed") and store.reload_if_changed():
@@ -979,7 +992,7 @@ class ModernBookSortApp(
                         cb.load_from_sqlite(os.path.join(core.BASE_DIR, "booksort_library.db"), base_dir=core.BASE_DIR)
                         cb.load_from_seed_manifest(os.path.join(core.BASE_DIR, "seed_covers", "manifest.json"), base_dir=core.BASE_DIR)
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:992)", __name__, exc_info=True)
                 threading.Thread(target=_reload_cb_web, daemon=True).start()
             if hasattr(self, "log_ai"):
                 self.log_ai("[Đồng bộ Web] Đã tải lại bộ nhớ tự học AI từ Web Dashboard")
@@ -1037,11 +1050,12 @@ class ModernBookSortApp(
                      text_color=C_TEXT).pack(anchor="w")
         sub_row = ctk.CTkFrame(brand, fg_color="transparent")
         sub_row.pack(fill="x", pady=(4, 0))
-        ctk.CTkLabel(sub_row, text="V2.7 • SLiMS", font=ctk.CTkFont("Segoe UI", 10, "bold"),
-                     fg_color="#252B48", text_color="#A5B4FC", corner_radius=8,
+        ctk.CTkLabel(sub_row, text="Thư viện Số", font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                     fg_color="#2B2316", text_color="#E7C06F", corner_radius=8,
                      padx=8, pady=2).pack(side="left")
-        ctk.CTkLabel(sub_row, text="ESP32-S3", font=ctk.CTkFont("Segoe UI", 10),
-                     text_color=C_MUTED, padx=6).pack(side="left")
+        self._esp_tag_lbl = ctk.CTkLabel(sub_row, text="ESP32-S3", font=ctk.CTkFont("Segoe UI", 10),
+                                         text_color=C_MUTED, padx=6)
+        self._esp_tag_lbl.pack(side="left")
 
         # Navigation Pills (chữ thuần gọn, không dùng icon trang trí)
         self.nav_btns = {}
@@ -1067,16 +1081,16 @@ class ModernBookSortApp(
         ctk.CTkButton(
             nav_wrap, text="Mở Dashboard", anchor="w", height=38, corner_radius=12,
             font=ctk.CTkFont("Segoe UI", 12, "bold"),
-            fg_color="#172033", hover_color="#1E3A5F", text_color="#7DD3FC",
-            border_width=1, border_color="#243B55",
+            fg_color="#211E1A", hover_color="#2D271F", text_color="#E7C06F",
+            border_width=1, border_color="#383024",
             command=self._open_dashboard
         ).pack(fill="x", pady=(12, 3))
 
         ctk.CTkButton(
             nav_wrap, text="Màn hình BGK", anchor="w", height=36, corner_radius=12,
             font=ctk.CTkFont("Segoe UI", 12, "bold"),
-            fg_color="#122826", hover_color="#1B433B", text_color="#6EE7B7",
-            border_width=1, border_color="#1E4B42",
+            fg_color="#16211B", hover_color="#1D2E24", text_color="#A7F3D0",
+            border_width=1, border_color="#23382C",
             command=self._open_judge_view
         ).pack(fill="x", pady=(2, 3))
 
@@ -1108,11 +1122,13 @@ class ModernBookSortApp(
         main_wrap.grid(row=0, column=1, sticky="nsew")
         main_wrap.grid_rowconfigure(1, weight=1)
         main_wrap.grid_columnconfigure(0, weight=1)
+        self._main_wrap = main_wrap
 
-        # Top Minimal Header Bar
+        # Top Minimal Header Bar (Classic)
         topbar = ctk.CTkFrame(main_wrap, height=58, fg_color=C_BG, corner_radius=0)
         topbar.grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 6))
         topbar.grid_propagate(False)
+        self.classic_topbar = topbar
 
         self.page_title_lbl = ctk.CTkLabel(topbar, text="Vận hành",
                                            font=ctk.CTkFont("Segoe UI", 18, "bold"), text_color=C_TEXT)
@@ -1157,7 +1173,83 @@ class ModernBookSortApp(
         )
         self.btn_conv_top.pack(side="right")
 
-        # Container chứa 4 trang
+        # Floating Editorial Top Header (Refined Studio - không dùng sidebar trái)
+        self.refined_header = ctk.CTkFrame(
+            main_wrap, height=66, fg_color=C_CARD, corner_radius=18,
+            border_width=1, border_color=C_BORDER,
+        )
+        self.refined_header.grid_propagate(False)
+
+        ref_brand = ctk.CTkFrame(self.refined_header, fg_color="transparent")
+        ref_brand.pack(side="left", padx=(20, 12), pady=10)
+        ctk.CTkLabel(
+            ref_brand, text="BookSort",
+            font=ctk.CTkFont("Georgia", 22, "bold"), text_color=C_TEXT,
+        ).pack(side="left")
+        ctk.CTkLabel(
+            ref_brand, text="THƯ VIỆN SỐ",
+            font=ctk.CTkFont("Segoe UI", 9, "bold"),
+            fg_color="#2B2316", text_color="#E7C06F", corner_radius=8,
+            padx=9, pady=3,
+        ).pack(side="left", padx=(10, 0))
+
+        # Pill Navigation giữa thanh tiêu đề
+        ref_nav_bar = ctk.CTkFrame(
+            self.refined_header, fg_color=C_SURFACE, corner_radius=14,
+            border_width=1, border_color=C_BORDER,
+        )
+        ref_nav_bar.pack(side="left", padx=12, pady=12)
+        self.refined_nav_btns = {}
+        for k_nav, lbl_nav in (
+            ("operate", "Trạm quét"),
+            ("slims", "Số hóa"),
+            ("inventory", "Tủ sách"),
+            ("hardware", "Thiết bị"),
+            ("ai", "Cài đặt"),
+        ):
+            nb = ctk.CTkButton(
+                ref_nav_bar, text=lbl_nav, height=34, width=88, corner_radius=10,
+                font=ctk.CTkFont("Segoe UI", 12, "bold"),
+                fg_color="transparent", hover_color=C_HOVER, text_color=C_MUTED,
+                command=lambda k=k_nav: self._switch_page(k),
+            )
+            nb.pack(side="left", padx=3, pady=3)
+            self.refined_nav_btns[k_nav] = nb
+
+        # Cụm thao tác bên phải (tinh gọn, không số liệu thô)
+        ref_right = ctk.CTkFrame(self.refined_header, fg_color="transparent")
+        ref_right.pack(side="right", padx=(8, 16), pady=12)
+
+        self.ref_btn_conv = ctk.CTkButton(
+            ref_right, text="Bắt đầu", height=36, width=106, corner_radius=18,
+            fg_color=C_EMERALD, hover_color=C_EMERALD_H, text_color="#FFFFFF",
+            font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self.toggle_conveyor,
+        )
+        self.ref_btn_conv.pack(side="right", padx=(8, 0))
+
+        self.ref_btn_scan = ctk.CTkButton(
+            ref_right, text="Quét ngay", height=36, width=104, corner_radius=18,
+            fg_color=C_INDIGO, hover_color=C_INDIGO_H, text_color="#FFFFFF",
+            font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self.manual_scan,
+        )
+        self.ref_btn_scan.pack(side="right", padx=(8, 0))
+
+        ctk.CTkButton(
+            ref_right, text="Web", height=34, width=64, corner_radius=17,
+            fg_color=C_SURFACE, hover_color=C_HOVER, text_color="#E7C06F",
+            border_width=1, border_color="#383024",
+            font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self._open_dashboard,
+        ).pack(side="right", padx=(8, 0))
+
+        self.ref_esp_pill = ctk.CTkLabel(
+            ref_right, text="Chưa nối",
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+            fg_color=C_SURFACE, text_color=C_MUTED, corner_radius=12,
+            padx=12, pady=5,
+        )
+        self.ref_esp_pill.pack(side="right")
+
+        # Container chứa các trang
         self.pages_container = ctk.CTkFrame(main_wrap, fg_color=C_BG, corner_radius=0)
         self.pages_container.grid(row=1, column=0, sticky="nsew", padx=18, pady=(4, 16))
         self.pages_container.grid_rowconfigure(0, weight=1)
@@ -1169,18 +1261,25 @@ class ModernBookSortApp(
         self._build_page_ai()
         self._build_page_inventory()
         self._build_page_slims()
+        self._apply_app_ui_mode()
 
     # ---------------- TRANG 1: VẬN HÀNH ----------------
     def _build_page_operate(self):
         page = ctk.CTkFrame(self.pages_container, fg_color="transparent")
         page.grid(row=0, column=0, sticky="nsew")
-        page.grid_columnconfigure(0, weight=3)
-        page.grid_columnconfigure(1, weight=2, minsize=368)
+        page.grid_columnconfigure(0, weight=1)
         page.grid_rowconfigure(0, weight=1)
         self.pages["operate"] = page
 
+        # Container chế độ Cổ điển (Đầy đủ số liệu)
+        self.operate_classic_view = ctk.CTkFrame(page, fg_color="transparent")
+        self.operate_classic_view.grid(row=0, column=0, sticky="nsew")
+        self.operate_classic_view.grid_columnconfigure(0, weight=3)
+        self.operate_classic_view.grid_columnconfigure(1, weight=2, minsize=368)
+        self.operate_classic_view.grid_rowconfigure(0, weight=1)
+
         # --- Cột trái: Camera Viewport + Tóm tắt chế độ + Nút điều hướng nhanh ---
-        left_col = ctk.CTkFrame(page, fg_color="transparent")
+        left_col = ctk.CTkFrame(self.operate_classic_view, fg_color="transparent")
         left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         left_col.grid_rowconfigure(0, weight=1)
         left_col.grid_columnconfigure(0, weight=1)
@@ -1321,7 +1420,7 @@ class ModernBookSortApp(
         self._refresh_mode_rule_bar()
 
         # --- Cột phải: Quyết định + KPI + Nhật ký Hoạt động ---
-        right_col = ctk.CTkFrame(page, fg_color="transparent")
+        right_col = ctk.CTkFrame(self.operate_classic_view, fg_color="transparent")
         right_col.grid(row=0, column=1, sticky="nsew")
         right_col.grid_rowconfigure(2, weight=1)
         right_col.grid_columnconfigure(0, weight=1)
@@ -1330,6 +1429,7 @@ class ModernBookSortApp(
         dec_card = ctk.CTkFrame(right_col, fg_color=C_CARD, corner_radius=16,
                                 border_width=1, border_color=C_BORDER)
         dec_card.grid(row=0, column=0, sticky="ew")
+        self._dec_card = dec_card
 
         dec_top = ctk.CTkFrame(dec_card, fg_color="transparent")
         dec_top.pack(fill="x", padx=14, pady=(12, 4))
@@ -1363,6 +1463,7 @@ class ModernBookSortApp(
         # Phản hồi nhanh Đúng / Sửa ngăn (co giãn đều không cắt chữ ở mọi kích thước)
         fb_row = ctk.CTkFrame(dec_card, fg_color="transparent")
         fb_row.pack(fill="x", padx=14, pady=(0, 12))
+        self._fb_row = fb_row
         fb_row.grid_columnconfigure((0, 1, 2, 3, 4), weight=1, uniform="fb")
         ctk.CTkButton(fb_row, text="Đúng", height=30, width=0, corner_radius=9,
                       fg_color="#1D3A2F", hover_color="#22543D", text_color="#6EE7B7",
@@ -1384,6 +1485,7 @@ class ModernBookSortApp(
         kpi_row = ctk.CTkFrame(right_col, fg_color="transparent")
         kpi_row.grid(row=1, column=0, sticky="ew", pady=10)
         kpi_row.grid_columnconfigure((0, 1, 2), weight=1)
+        self._kpi_row = kpi_row
 
         self.kpi_total = self._make_kpi(kpi_row, 0, "ĐÃ QUÉT", "0", C_SKY)
         self.kpi_acc   = self._make_kpi(kpi_row, 1, "CHÍNH XÁC", "--", C_EMERALD)
@@ -1393,6 +1495,7 @@ class ModernBookSortApp(
         log_card = ctk.CTkFrame(right_col, fg_color=C_CARD, corner_radius=16,
                                 border_width=1, border_color=C_BORDER)
         log_card.grid(row=2, column=0, sticky="nsew")
+        self._log_card = log_card
         log_card.grid_rowconfigure(2, weight=1)
         log_card.grid_columnconfigure(0, weight=1)
 
@@ -1450,6 +1553,149 @@ class ModernBookSortApp(
         self.log_box.grid_remove()
         self._render_log_box(force_scroll=True)
 
+        # ================= CHẾ ĐỘ STUDIO TINH GỌN (BỐ CỤC MỚI HOÀN TOÀN) =================
+        self.operate_refined_view = ctk.CTkFrame(page, fg_color="transparent")
+        self.operate_refined_view.grid_columnconfigure(0, weight=5)
+        self.operate_refined_view.grid_columnconfigure(1, weight=3, minsize=380)
+        self.operate_refined_view.grid_rowconfigure(0, weight=1)
+        self.operate_refined_view.grid_rowconfigure(1, weight=0)
+
+        # Cột trái Studio: Cinema Camera Stage + Điều khiển tay tối giản
+        stage_card = ctk.CTkFrame(
+            self.operate_refined_view, fg_color=C_CARD, corner_radius=22,
+            border_width=1, border_color="#352E24",
+        )
+        stage_card.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
+
+        stage_top = ctk.CTkFrame(stage_card, fg_color="transparent")
+        stage_top.pack(fill="x", padx=20, pady=(16, 8))
+        ctk.CTkLabel(
+            stage_top, text="KHUNG HÌNH TRỰC TIẾP",
+            font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color="#E7C06F",
+        ).pack(side="left")
+
+        ref_mode_vals = list(self._mode_key_to_label.values()) if hasattr(self, "_mode_key_to_label") else [m["name"] for m in core.MODES.values()]
+        self.ref_mode_menu = ctk.CTkOptionMenu(
+            stage_top, values=ref_mode_vals, width=268, height=32, corner_radius=12,
+            fg_color=C_SURFACE, button_color="#383024", button_hover_color=C_HOVER,
+            dropdown_fg_color=C_CARD, dropdown_hover_color=C_SURFACE,
+            font=ctk.CTkFont("Segoe UI", 11, "bold"), command=self._on_mode_changed,
+        )
+        self.ref_mode_menu.set(self._mode_key_to_label.get(self.active_mode, self.current_mode["name"]))
+        self.ref_mode_menu.pack(side="right")
+
+        self._ref_blank_img = ctk.CTkImage(
+            Image.new("RGB", (680, 382), "#0D0C0B"), size=(680, 382)
+        )
+        self.refined_cam_label = ctk.CTkLabel(
+            stage_card, text="", image=self._ref_blank_img, corner_radius=16,
+        )
+        self.refined_cam_label.pack(fill="both", expand=True, padx=18, pady=(4, 14))
+
+        # Thanh điều khiển ngăn thủ công (Tonal sang trọng, không chói)
+        dock_row = ctk.CTkFrame(stage_card, fg_color="transparent")
+        dock_row.pack(fill="x", padx=18, pady=(0, 16))
+        dock_row.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="refdock")
+        for idx_d, (lbl_d, cmd_d, fg_d, txt_d, bdr_d) in enumerate((
+            ("Ngăn 1", "M1R", "#16232D", "#7DD3FC", "#1F3647"),
+            ("Ngăn 2", "M2R", "#282112", "#FDE047", "#3F331B"),
+            ("Ngăn 3", "MPASS", "#14261C", "#86EFAC", "#1E3B2B"),
+            ("Trả lại", "REJECT_REV", "#2A161B", "#FDA4AF", "#422028"),
+        )):
+            ctk.CTkButton(
+                dock_row, text=lbl_d, height=40, corner_radius=12,
+                fg_color=fg_d, hover_color=C_HOVER, text_color=txt_d,
+                border_width=1, border_color=bdr_d,
+                font=ctk.CTkFont("Segoe UI", 12, "bold"),
+                command=lambda c=cmd_d: self.send_cmd(c),
+            ).grid(row=0, column=idx_d, sticky="ew", padx=(0 if idx_d == 0 else 5, 0 if idx_d == 3 else 5))
+
+        # Cột phải Studio: Thẻ Editorial Spotlight + Sách vừa nhận diện
+        spot_card = ctk.CTkFrame(
+            self.operate_refined_view, fg_color=C_CARD, corner_radius=22,
+            border_width=1, border_color=C_BORDER,
+        )
+        spot_card.grid(row=0, column=1, sticky="nsew")
+
+        ctk.CTkLabel(
+            spot_card, text="CUỐN SÁCH HIỆN TẠI",
+            font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color="#E7C06F",
+            anchor="w",
+        ).pack(fill="x", padx=22, pady=(20, 6))
+
+        self.ref_title_lbl = ctk.CTkLabel(
+            spot_card, text="Đặt sách lên băng tải để bắt đầu",
+            font=ctk.CTkFont("Georgia", 20, "bold"), text_color=C_TEXT,
+            anchor="w", justify="left", wraplength=340,
+        )
+        self.ref_title_lbl.pack(fill="x", padx=22, pady=(0, 12))
+
+        self.ref_bin_banner = ctk.CTkLabel(
+            spot_card, text="Sẵn sàng đón sách",
+            font=ctk.CTkFont("Segoe UI", 14, "bold"),
+            fg_color=C_SURFACE, text_color="#E7C06F",
+            corner_radius=12, height=44,
+        )
+        self.ref_bin_banner.pack(fill="x", padx=22, pady=(0, 8))
+
+        self.ref_note_lbl = ctk.CTkLabel(
+            spot_card, text="",
+            font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED,
+            anchor="w", justify="left", wraplength=340,
+        )
+        self.ref_note_lbl.pack(fill="x", padx=22, pady=(0, 12))
+
+        ref_fb = ctk.CTkFrame(spot_card, fg_color="transparent")
+        ref_fb.pack(fill="x", padx=22, pady=(0, 16))
+        ref_fb.grid_columnconfigure((0, 1, 2, 3, 4), weight=1, uniform="reffb")
+        ctk.CTkButton(
+            ref_fb, text="Đúng", height=32, width=0, corner_radius=10,
+            fg_color="#14261C", hover_color="#1E3B2B", text_color="#86EFAC",
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=lambda: self.label_last(None),
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        for i_fb, (c_fb, l_fb, tc_fb) in enumerate((
+            ("1R", "Ngăn 1", C_SKY), ("2R", "Ngăn 2", C_AMBER),
+            ("PASS", "Ngăn 3", C_EMERALD), ("REJECT", "Lùi", C_ROSE),
+        ), start=1):
+            ctk.CTkButton(
+                ref_fb, text=l_fb, height=32, width=0, corner_radius=10,
+                fg_color=C_SURFACE, hover_color=C_HOVER, text_color=tc_fb,
+                font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                command=lambda c=c_fb: self.label_last(c),
+            ).grid(row=0, column=i_fb, sticky="ew", padx=(3, 0 if i_fb == 4 else 3))
+
+        ctk.CTkFrame(spot_card, height=1, fg_color=C_BORDER).pack(fill="x", padx=22, pady=(0, 14))
+
+        ctk.CTkLabel(
+            spot_card, text="VỪA NHẬN DIỆN",
+            font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=C_MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=22, pady=(0, 8))
+
+        self._refined_recent_list = ctk.CTkFrame(spot_card, fg_color="transparent")
+        self._refined_recent_list.pack(fill="both", expand=True, padx=18, pady=(0, 16))
+        self._render_refined_recent_list()
+
+        # Thanh quy tắc mỏng bên dưới
+        ref_bottom = ctk.CTkFrame(
+            self.operate_refined_view, height=40, fg_color=C_CARD, corner_radius=12,
+            border_width=1, border_color=C_BORDER,
+        )
+        ref_bottom.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        ref_bottom.grid_propagate(False)
+        self.ref_rule_lbl = ctk.CTkLabel(
+            ref_bottom, text="Quy tắc: Lớp 10 -> Ngăn 1  |  Lớp 11 -> Ngăn 2  |  Lớp 12 -> Ngăn 3",
+            font=ctk.CTkFont("Segoe UI", 11), text_color=C_MUTED, anchor="w",
+        )
+        self.ref_rule_lbl.pack(side="left", fill="x", expand=True, padx=16)
+        ctk.CTkButton(
+            ref_bottom, text="Chuyển bản Số liệu", height=26, width=128, corner_radius=9,
+            fg_color=C_SURFACE, hover_color=C_HOVER, text_color=C_TEXT,
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=self._switch_to_classic_quick,
+        ).pack(side="right", padx=10)
+
     def _make_kpi(self, parent, col, title, value, color):
         tile = ctk.CTkFrame(parent, fg_color=C_CARD, corner_radius=14,
                             border_width=1, border_color=C_BORDER)
@@ -1506,11 +1752,22 @@ class ModernBookSortApp(
         r2b = ctk.CTkFrame(c1, fg_color="transparent")
         r2b.pack(fill="x", padx=14, pady=6)
         ctk.CTkLabel(r2b, text="Vùng ROI", width=76, anchor="w", text_color=C_MUTED).pack(side="left")
-        roi_map = {"auto": "Tự động bám sách", "center": "Trung tâm 84%", "full": "Toàn khung 96%"}
+        roi_map = {
+            "auto": "Tự động bám sách",
+            "bg_sub": "Tách nền ΔLab (Chính xác)",
+            "center": "Trung tâm 84%",
+            "full": "Toàn khung 96%",
+        }
         self.roi_menu = ctk.CTkOptionMenu(r2b, values=list(roi_map.values()), width=145, corner_radius=9,
                                           fg_color=C_SURFACE, command=self._on_roi_changed)
         self.roi_menu.set(roi_map.get(self.roi_mode, "Tự động bám sách"))
-        self.roi_menu.pack(side="left", fill="x", expand=True)
+        self.roi_menu.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ctk.CTkButton(
+            r2b, text="Chụp nền trống", width=106, height=28, corner_radius=9,
+            fg_color=C_INDIGO, hover_color=C_INDIGO_H, text_color="#FFFFFF",
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+            command=self._capture_bg_reference,
+        ).pack(side="right")
 
         self.roi_hint_lbl = ctk.CTkLabel(c1, text="", font=ctk.CTkFont("Segoe UI", 10),
                                          text_color=C_AMBER, anchor="w")
@@ -1970,7 +2227,23 @@ class ModernBookSortApp(
                                         progress_color=C_INDIGO, command=self._save_config)
         if self.config.get("web_lookup", True):
             self.web_switch.select()
-        self.web_switch.pack(anchor="w", padx=14, pady=(4, 12))
+        self.web_switch.pack(anchor="w", padx=14, pady=(4, 10))
+
+        ctk.CTkLabel(
+            c1, text="Chế độ giao diện (App & Web)",
+            font=ctk.CTkFont("Segoe UI", 12, "bold"), text_color=C_TEXT
+        ).pack(anchor="w", padx=14, pady=(2, 4))
+        self.web_ui_mode_seg = ctk.CTkSegmentedButton(
+            c1,
+            values=["Tinh gọn (Sang trọng)", "Đầy đủ (Số liệu)"],
+            height=30,
+            corner_radius=9,
+            selected_color=C_INDIGO,
+            selected_hover_color=C_INDIGO_H,
+            command=self._on_web_ui_mode_change,
+        )
+        self.web_ui_mode_seg.set("Đầy đủ (Số liệu)" if self.app_ui_mode == "classic" else "Tinh gọn (Sang trọng)")
+        self.web_ui_mode_seg.pack(fill="x", padx=14, pady=(0, 12))
 
         # Card 2: Dạy AI nhanh (Active Learning)
         c2 = self._make_card(page, "Dạy thêm mẫu cho Bộ nhớ AI", 0, 1)
@@ -2407,14 +2680,15 @@ class ModernBookSortApp(
 
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("Modern.Treeview", background="#111622", fieldbackground="#111622",
+        style.configure("Modern.Treeview", background=C_BG, fieldbackground=C_BG,
                         foreground=C_TEXT, rowheight=30, borderwidth=0, font=("Segoe UI", 10))
-        style.configure("Modern.Treeview.Heading", background=C_SURFACE, foreground="#A5B4FC",
+        style.configure("Modern.Treeview.Heading", background=C_SURFACE, foreground="#E7C06F",
                         relief="flat", font=("Segoe UI", 10, "bold"))
         style.map("Modern.Treeview", background=[("selected", C_INDIGO)])
 
-        tree_wrap = ctk.CTkFrame(page, fg_color="#111622", corner_radius=12)
+        tree_wrap = ctk.CTkFrame(page, fg_color=C_BG, corner_radius=12)
         tree_wrap.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+        self.inv_tree_wrap = tree_wrap
         inv_scroll = ttk.Scrollbar(tree_wrap, orient="vertical")
         self.inv_tree = ttk.Treeview(tree_wrap, columns=("subject", "g10", "g11", "g12", "g_other", "total"),
                                      show="headings", style="Modern.Treeview", yscrollcommand=inv_scroll.set)
@@ -2427,6 +2701,9 @@ class ModernBookSortApp(
         inv_scroll.pack(side="right", fill="y", padx=(0, 4), pady=6)
         self.inv_tree.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=6)
 
+        self.inv_refined_cards = ctk.CTkScrollableFrame(page, fg_color=C_BG, corner_radius=12)
+        self.inv_refined_cards.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+
     # ---------------- TRANG 5: SỐ HÓA & SLIMS ----------------
     def _build_page_slims(self):
         page = ctk.CTkFrame(self.pages_container, fg_color="transparent")
@@ -2435,6 +2712,9 @@ class ModernBookSortApp(
         page.grid_columnconfigure(1, weight=1)
         self.pages["slims"] = page
         self._last_slims_info = None
+        self._slims_inflight = 0
+        self._slims_batch_saved = 0
+        self._slims_batch_lock = threading.Lock()
 
         bar = ctk.CTkFrame(page, fg_color=C_CARD, corner_radius=12, border_width=1, border_color=C_BORDER)
         bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(8, 8))
@@ -2470,13 +2750,30 @@ class ModernBookSortApp(
                       fg_color="#1E3A8A", hover_color="#2563EB", font=ctk.CTkFont("Segoe UI", 11, "bold"),
                       command=self._slims_export_xlsx).pack(side="right")
 
+        b_row2 = ctk.CTkFrame(bar, fg_color="transparent")
+        b_row2.pack(fill="x", padx=12, pady=(0, 8))
+        self.slims_batch_auto_switch = ctk.CTkSwitch(
+            b_row2,
+            text="Quét liên tiếp (Tự lưu vào Kho — bấm Space liên tục hoặc chọn nhiều ảnh cùng lúc)",
+            progress_color=C_EMERALD,
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+        )
+        self.slims_batch_auto_switch.pack(side="left")
+        self.slims_queue_lbl = ctk.CTkLabel(
+            b_row2,
+            text="Hàng đợi: 0 đang xử lý  •  Đã tự lưu: 0 cuốn",
+            font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C_MUTED,
+        )
+        self.slims_queue_lbl.pack(side="right")
+
         # Cột trái: Phiếu biên mục SLiMS 37 trường + AACR2/ISBD + MARC21
         left = ctk.CTkFrame(page, fg_color=C_CARD, corner_radius=12, border_width=1, border_color=C_BORDER)
         left.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=(0, 12))
         left.grid_rowconfigure(4, weight=1)
         left.grid_columnconfigure(0, weight=1)
 
-        slims_cam_card = ctk.CTkFrame(left, fg_color="#0B0E14", corner_radius=10, border_width=1, border_color=C_BORDER)
+        slims_cam_card = ctk.CTkFrame(left, fg_color=C_BG, corner_radius=10, border_width=1, border_color=C_BORDER)
         slims_cam_card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
         sc_hdr = ctk.CTkFrame(slims_cam_card, fg_color="transparent")
         sc_hdr.pack(fill="x", padx=10, pady=(6, 2))
@@ -2500,7 +2797,7 @@ class ModernBookSortApp(
         self.slims_badge_lbl.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
 
         # Khung sửa nhanh các trường trọng yếu trước khi Lưu vào Kho
-        edit_card = ctk.CTkFrame(left, fg_color="#111622", corner_radius=8, border_width=1, border_color=C_BORDER)
+        edit_card = ctk.CTkFrame(left, fg_color=C_SURFACE, corner_radius=8, border_width=1, border_color=C_BORDER)
         edit_card.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 6))
         edit_card.grid_columnconfigure((1, 3), weight=1)
         self.slims_edit_vars = {}
@@ -2523,7 +2820,7 @@ class ModernBookSortApp(
             self.slims_edit_vars[fk] = ent_q
 
         self.slims_detail_box = ctk.CTkTextbox(left, font=ctk.CTkFont("Consolas", 11),
-                                               fg_color="#0F1420", text_color=C_TEXT, corner_radius=8)
+                                               fg_color=C_BG, text_color=C_TEXT, corner_radius=8)
         self.slims_detail_box.grid(row=4, column=0, sticky="nsew", padx=12, pady=(0, 12))
         self.slims_detail_box.configure(state="disabled")
 
@@ -2553,9 +2850,12 @@ class ModernBookSortApp(
         self.slims_year_lbl.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
 
         self.slims_19_box = ctk.CTkTextbox(right, font=ctk.CTkFont("Consolas", 11),
-                                           fg_color="#0F1420", text_color=C_TEXT, corner_radius=8)
+                                           fg_color=C_BG, text_color=C_TEXT, corner_radius=8)
         self.slims_19_box.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
         self.slims_19_box.configure(state="disabled")
+
+        self.slims_19_cards = ctk.CTkScrollableFrame(right, fg_color=C_BG, corner_radius=10)
+        self.slims_19_cards.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
 
     def _slims_scan_camera(self):
         frame, _ = self._get_frame()
@@ -2575,21 +2875,36 @@ class ModernBookSortApp(
         self._run_slims_scan_async(frame.copy(), source_label="Bổ sung Camera", merge_with_last=True)
 
     def _slims_scan_file(self):
-        p = filedialog.askopenfilename(
-            title="Chọn ảnh bìa sách hoặc trang lưu chiểu CIP",
+        paths = filedialog.askopenfilenames(
+            title="Chọn 1 hoặc nhiều ảnh bìa sách / trang lưu chiểu CIP",
             filetypes=[("Ảnh sách", "*.jpg;*.jpeg;*.png;*.bmp;*.webp"), ("Tất cả", "*.*")],
         )
-        if not p:
+        if not paths:
             return
-        try:
-            data = np.fromfile(p, dtype=np.uint8)
-            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
-        except Exception:
-            img = None
-        if img is None:
-            messagebox.showerror("Quét SLiMS", f"Không đọc được file ảnh:\n{p}")
-            return
-        self._run_slims_scan_async(img, source_label=os.path.basename(p), merge_with_last=False)
+        multi = len(paths) > 1
+        if multi and hasattr(self, "slims_batch_auto_switch"):
+            try:
+                self.slims_batch_auto_switch.select()
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi (%s:2886)", __name__, exc_info=True)
+        bad = []
+        for p in paths:
+            try:
+                data = np.fromfile(p, dtype=np.uint8)
+                img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            except Exception:
+                img = None
+            if img is None:
+                bad.append(os.path.basename(p))
+                continue
+            self._run_slims_scan_async(
+                img,
+                source_label=os.path.basename(p),
+                merge_with_last=False,
+                auto_save=multi or bool(getattr(self, "slims_batch_auto_switch", None) and self.slims_batch_auto_switch.get()),
+            )
+        if bad:
+            messagebox.showwarning("Quét SLiMS", f"Không đọc được {len(bad)} file ảnh: {', '.join(bad[:5])}")
 
     def _slims_merge_file(self):
         if not isinstance(getattr(self, "_last_slims_info", None), dict):
@@ -2611,10 +2926,72 @@ class ModernBookSortApp(
             return
         self._run_slims_scan_async(img, source_label=f"Bổ sung: {os.path.basename(p)}", merge_with_last=True)
 
-    def _run_slims_scan_async(self, img_bgr, source_label: str = "", merge_with_last: bool = False):
-        self.slims_badge_lbl.configure(text=f"Đang phân tích ({source_label}) qua Cloud Vision & CIP/Barcode...", text_color=C_AMBER)
+    def _update_slims_queue_label(self):
+        lbl = getattr(self, "slims_queue_lbl", None)
+        if lbl is None:
+            return
+        with self._slims_batch_lock:
+            inf = self._slims_inflight
+            svd = self._slims_batch_saved
+        col = C_AMBER if inf > 0 else (C_EMERALD if svd > 0 else C_MUTED)
+        lbl.configure(text=f"Hàng đợi: {inf} đang xử lý  •  Đã tự lưu: {svd} cuốn", text_color=col)
+
+    def _save_slims_info_to_db(self, info: dict) -> dict | None:
+        if not isinstance(info, dict) or not info.get("title") or getattr(self, "lib_db", None) is None:
+            return None
+        import library_digitization as ld
+        import library_standards as lstd
+        import slims_exporter as sx
+        with self._slims_batch_lock:
+            alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
+        if isinstance(info.get("slims_record"), dict):
+            rec = info["slims_record"]
+            rec["Mã ĐKCB"] = alloc["dkcb_first"]
+            rec["Mã Đoạn"] = alloc["dkcb_range"]
+            rec["Nhan đề (Tên sách)"] = info["title"]
+            rec["Mã hóa tên sách"] = sx.make_title_cutter(info["title"])
+            rec["Tác giả chính"] = info.get("author", "")
+            rec["Đồng tác giả"] = info.get("co_authors", "")
+            rec["Mã hóa T.Giả"] = lstd.vn_cutter_code(info.get("author", ""), mode="author") if info.get("author") else ""
+            rec["Nhà XB"] = info.get("publisher", "")
+            rec["Năm XB"] = info.get("publish_year", "")
+            rec["Giá Bìa"] = int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else ""
+        payload = {
+            "isbn": info.get("isbn") or None,
+            "title": info["title"],
+            "author": info.get("author", ""),
+            "publisher": info.get("publisher", ""),
+            "publish_year": int(info["publish_year"]) if str(info.get("publish_year", "")).isdigit() else None,
+            "price_vnd": int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else None,
+            "page_count": int(info["page_count"]) if str(info.get("page_count", "")).isdigit() else None,
+            "shelf_location": info.get("shelf_location_detail") or info.get("shelf_location") or "",
+            "slims_json": info.get("slims_record") if isinstance(info.get("slims_record"), dict) else {},
+            "source": "desktop_slims_batch",
+        }
+        try:
+            saved = self.lib_db.create_book(payload)
+        except Exception:
+            payload["isbn"] = None
+            saved = self.lib_db.create_book(payload)
+        return saved
+
+    def _run_slims_scan_async(self, img_bgr, source_label: str = "", merge_with_last: bool = False, auto_save: bool | None = None):
+        eff_auto_save = (
+            bool(auto_save)
+            if auto_save is not None
+            else (not merge_with_last and bool(getattr(self, "slims_batch_auto_switch", None) and self.slims_batch_auto_switch.get()))
+        )
+        with self._slims_batch_lock:
+            self._slims_inflight += 1
+            cur_inf = self._slims_inflight
+        self._update_slims_queue_label()
+        self.slims_badge_lbl.configure(
+            text=f"Đang phân tích ({source_label}) [{cur_inf} cuốn trong hàng đợi]...",
+            text_color=C_AMBER,
+        )
 
         def _worker():
+            t0 = time.perf_counter()
             try:
                 import library_digitization as ld
                 import slims_exporter as sx
@@ -2627,9 +3004,9 @@ class ModernBookSortApp(
                 def _vision_cb(im):
                     if not has_cloud_key:
                         return None
-                    return gv.extract_slims_metadata(im, cfg=cfg, timeout=25.0)
+                    return gv.extract_slims_metadata(im, cfg=cfg, timeout=25.0, grounded_web=(not merge_with_last))
 
-                def _lookup_cb(q_str, title="", publisher="", isbn="", img_bgr=None, author=""):
+                def _lookup_cb(q_str, title="", publisher="", isbn="", img_bgr=None, author="", curriculum=""):
                     cache = blookup.get_default_cache()
                     q_clean = str(q_str or "").strip()
                     eff_title = str(title or "").strip()
@@ -2644,6 +3021,7 @@ class ModernBookSortApp(
                         timeout=4.0,
                         cache=cache,
                         author=str(author or "").strip(),
+                        curriculum=str(curriculum or "").strip(),
                     )
                     if web_res and web_res.get("found"):
                         return web_res
@@ -2662,6 +3040,11 @@ class ModernBookSortApp(
                         return None
                     return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=12.0)
 
+                def _on_partial_cb(p_info):
+                    if merge_with_last:
+                        return
+                    self.root.after(0, lambda p=p_info: self._render_slims_result(p, f"{source_label} · Pha 1 (đang bổ sung...)"))
+
                 info = ld.digitize_book_image(
                     img_bgr=img_bgr,
                     lookup_fn=_lookup_cb,
@@ -2673,6 +3056,8 @@ class ModernBookSortApp(
                     next_dkcb_seq=int(st.get("next_dkcb_seq") or 1),
                     copy_count=1,
                     web_enrich_fn=_web_enrich_cb if (has_cloud_key and not merge_with_last) else None,
+                    use_cover_cache=(not merge_with_last),
+                    on_partial=_on_partial_cb,
                 )
                 if merge_with_last and isinstance(getattr(self, "_last_slims_info", None), dict):
                     info = ld.merge_slims_scans(
@@ -2681,10 +3066,29 @@ class ModernBookSortApp(
                         so_so_dktq=str(st.get("so_so_dktq") or "01/NH26-27"),
                         copy_count=1,
                     )
-                self.root.after(0, lambda: self._render_slims_result(info, source_label))
+                saved_auto = None
+                if eff_auto_save and not merge_with_last and info.get("title"):
+                    saved_auto = self._save_slims_info_to_db(info)
+                    if saved_auto is not None:
+                        with self._slims_batch_lock:
+                            self._slims_batch_saved += 1
+                elap_s = round(time.perf_counter() - t0, 1)
+                lbl_out = f"{source_label} · {elap_s}s" + (" · ĐÃ TỰ LƯU" if saved_auto else "")
+
+                def _finish_ui():
+                    self._render_slims_result(info, lbl_out)
+                    if saved_auto is not None:
+                        self._refresh_slims_19_rows()
+                    self._update_slims_queue_label()
+
+                self.root.after(0, _finish_ui)
             except Exception as exc:
                 msg = str(exc)
                 self.root.after(0, lambda: self.slims_badge_lbl.configure(text=f"Lỗi phân tích: {msg}", text_color=C_ROSE))
+            finally:
+                with self._slims_batch_lock:
+                    self._slims_inflight = max(0, self._slims_inflight - 1)
+                self.root.after(0, self._update_slims_queue_label)
 
         try:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
@@ -2746,7 +3150,7 @@ class ModernBookSortApp(
             lines.append(f"[ĐỐI CHIẾU WEB] Khớp{mt_txt} ({wmi['source']}{sim_pct})")
             lines.append("")
         lines.extend([
-            f"=== PHIẾU MÔ TẢ CHUẨN ANH-MỸ (ISBD / AACR2) ===",
+            "=== PHIẾU MÔ TẢ CHUẨN ANH-MỸ (ISBD / AACR2) ===",
             info.get("isbd_card") or "(Chưa đủ thông tin tạo phiếu ISBD)",
             "",
             f"=== BIÊN MỤC SLiMS ({len(non_empty)}/37 TRƯỜNG ĐÃ ĐIỀN) ===",
@@ -2853,6 +3257,35 @@ class ModernBookSortApp(
             self.slims_19_box.delete("1.0", "end")
             self.slims_19_box.insert("1.0", "\n".join(lines))
             self.slims_19_box.configure(state="disabled")
+
+            cards_box = getattr(self, "slims_19_cards", None)
+            if cards_box is not None:
+                for ch in cards_box.winfo_children():
+                    ch.destroy()
+                non_zero = [r for r in rep.get("by_19_rows", []) if int(r.get("copies_count") or 0) > 0]
+                if not non_zero:
+                    ctk.CTkLabel(
+                        cards_box, text="Chưa có dữ liệu phân loại theo dãy.",
+                        font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED, anchor="w",
+                    ).pack(fill="x", padx=12, pady=16)
+                else:
+                    for r in non_zero:
+                        row_c = ctk.CTkFrame(cards_box, fg_color=C_SURFACE, corner_radius=10)
+                        row_c.pack(fill="x", padx=6, pady=4)
+                        ctk.CTkLabel(
+                            row_c, text=str(r.get("bbk_code") or r.get("row_id") or "-"),
+                            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                            fg_color="#2B2316", text_color="#E7C06F",
+                            corner_radius=8, width=44, height=24,
+                        ).pack(side="left", padx=(10, 8), pady=8)
+                        ctk.CTkLabel(
+                            row_c, text=str(r.get("name") or ""),
+                            font=ctk.CTkFont("Segoe UI", 12, "bold"), text_color=C_TEXT, anchor="w",
+                        ).pack(side="left", fill="x", expand=True, padx=(0, 8), pady=8)
+                        ctk.CTkLabel(
+                            row_c, text=f"{r.get('titles_count', 0)} đầu · {r.get('copies_count', 0)} bản",
+                            font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color="#E7C06F",
+                        ).pack(side="right", padx=(0, 12), pady=8)
         except Exception as exc:
             self.slims_year_lbl.configure(text=f"Lỗi tải thống kê: {exc}")
 
@@ -2905,7 +3338,7 @@ class ModernBookSortApp(
         try:
             os.startfile(p)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:3338)", __name__, exc_info=True)
         messagebox.showinfo("In Nhãn gáy PDF", f"Đã tạo file PDF nhãn gáy:\n{p}")
 
     # ============================ ĐIỀU HƯỚNG & SỰ KIỆN UI ============================
@@ -2920,6 +3353,12 @@ class ModernBookSortApp(
                 btn.configure(fg_color=C_SURFACE, text_color=C_TEXT)
             else:
                 btn.configure(fg_color="transparent", text_color=C_MUTED)
+        if hasattr(self, "refined_nav_btns"):
+            for k, btn in self.refined_nav_btns.items():
+                if k == key:
+                    btn.configure(fg_color=C_CARD, text_color="#E7C06F")
+                else:
+                    btn.configure(fg_color="transparent", text_color=C_MUTED)
         for k, page in self.pages.items():
             if k == key:
                 page.grid(row=0, column=0, sticky="nsew")
@@ -2933,6 +3372,13 @@ class ModernBookSortApp(
             else:
                 if self.btn_scan_top.winfo_ismapped():
                     self.btn_scan_top.pack_forget()
+        if hasattr(self, "ref_btn_scan") and hasattr(self, "ref_btn_conv"):
+            if key == "operate":
+                if not self.ref_btn_scan.winfo_ismapped():
+                    self.ref_btn_scan.pack(side="right", padx=(8, 0), after=self.ref_btn_conv)
+            else:
+                if self.ref_btn_scan.winfo_ismapped():
+                    self.ref_btn_scan.pack_forget()
         if key == "operate":
             self._last_preview_fid = -1
         elif key == "inventory":
@@ -2953,7 +3399,12 @@ class ModernBookSortApp(
         def _on_op():
             return getattr(self, "_active_page", "operate") == "operate"
 
-        self.root.bind("<space>", lambda e: None if (_is_typing(e, block_btn=True) or not _on_op()) else self.manual_scan())
+        self.root.bind(
+            "<space>",
+            lambda e: None if _is_typing(e, block_btn=True) else (
+                self.manual_scan() if _on_op() else (self._slims_scan_camera() if getattr(self, "_active_page", "") == "slims" else None)
+            ),
+        )
         self.root.bind("<Return>", lambda e: None if (_is_typing(e) or not _on_op()) else self.label_last(None))
         self.root.bind("1", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("M1R"))
         self.root.bind("2", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("M2R"))
@@ -3022,6 +3473,17 @@ class ModernBookSortApp(
                     self.active_mode = k
                     break
         self._update_bin_button_labels()
+        lbl_sync = self._mode_key_to_label.get(self.active_mode, self.current_mode["name"])
+        if hasattr(self, "mode_menu"):
+            try:
+                self.mode_menu.set(lbl_sync)
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi (%s:3478)", __name__, exc_info=True)
+        if hasattr(self, "ref_mode_menu"):
+            try:
+                self.ref_mode_menu.set(lbl_sync)
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi (%s:3483)", __name__, exc_info=True)
         if hasattr(self, "_refresh_mode5_ui"):
             self._refresh_mode5_ui()
         if hasattr(self, "_refresh_mode6_ui"):
@@ -3048,11 +3510,37 @@ class ModernBookSortApp(
         self.log_ai(f"Chuyển chế độ: {selected_name}")
 
     def _on_roi_changed(self, val):
-        rev = {"Tự động bám sách": "auto", "Trung tâm 84%": "center", "Toàn khung 96%": "full"}
+        rev = {
+            "Tự động bám sách": "auto",
+            "Tách nền ΔLab (Chính xác)": "bg_sub",
+            "Trung tâm 84%": "center",
+            "Toàn khung 96%": "full",
+        }
         self.roi_mode = rev.get(val, "auto")
         self.smooth_box = None
         self.tracking_active = False
         self._save_config()
+
+    def _capture_bg_reference(self):
+        frame, _ = self._get_frame()
+        if frame is None or getattr(frame, "size", 0) == 0:
+            messagebox.showwarning("Chụp nền trống", "Camera chưa sẵn sàng hoặc chưa có khung hình.")
+            return
+        try:
+            self._bg_ref_frame = frame.copy()
+            ok, buf = cv2.imencode(".jpg", self._bg_ref_frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            if ok:
+                with open(self._bg_ref_path, "wb") as f:
+                    f.write(buf.tobytes())
+            self.roi_mode = "bg_sub"
+            if hasattr(self, "roi_menu"):
+                self.roi_menu.set("Tách nền ΔLab (Chính xác)")
+            self.smooth_box = None
+            self.tracking_active = False
+            self._save_config()
+            self.log_ai("[ROI] Đã lưu ảnh nền băng tải trống & bật chế độ Tách nền ΔLab.")
+        except Exception as exc:
+            messagebox.showerror("Chụp nền trống", str(exc))
 
     def _on_scan_zone_changed(self, val):
         rev = {
@@ -3082,7 +3570,7 @@ class ModernBookSortApp(
             try:
                 root.after_cancel(old)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:3570)", __name__, exc_info=True)
         jobs[key] = root.after(delay_ms, lambda: (jobs.pop(key, None), fn()))
 
     def _on_delay_slider(self, val):
@@ -3143,7 +3631,7 @@ class ModernBookSortApp(
         try:
             self.roi_menu.configure(state="disabled" if is_cloud else "normal")
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:3631)", __name__, exc_info=True)
         if hasattr(self, "roi_hint_lbl"):
             self.roi_hint_lbl.configure(
                 text="Chế độ Cloud luôn chụp toàn Vùng Trạm 1 (bỏ qua Vùng ROI)" if is_cloud else ""
@@ -3370,6 +3858,175 @@ class ModernBookSortApp(
         except Exception:
             threading.Thread(target=_worker, daemon=True).start()
 
+    def _render_refined_recent_list(self):
+        box = getattr(self, "_refined_recent_list", None)
+        if box is None:
+            return
+        for ch in box.winfo_children():
+            ch.destroy()
+        items = list(getattr(self, "_refined_recent_items", []) or [])
+        if not items:
+            ctk.CTkLabel(
+                box,
+                text="Sẵn sàng đón cuốn sách đầu tiên...",
+                font=ctk.CTkFont("Segoe UI", 13),
+                text_color=C_MUTED,
+                anchor="w",
+            ).pack(fill="x", pady=12)
+            return
+        for title_txt, bin_lbl, col in items:
+            row = ctk.CTkFrame(box, fg_color=C_SURFACE, corner_radius=12)
+            row.pack(fill="x", pady=4)
+            ctk.CTkLabel(
+                row,
+                text=title_txt,
+                font=ctk.CTkFont("Segoe UI", 13, "bold"),
+                text_color=C_TEXT,
+                anchor="w",
+            ).pack(side="left", fill="x", expand=True, padx=(12, 8), pady=10)
+            ctk.CTkLabel(
+                row,
+                text=bin_lbl,
+                font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                fg_color=col,
+                text_color="#FFFFFF",
+                corner_radius=8,
+                padx=10,
+                pady=3,
+            ).pack(side="right", padx=(0, 10), pady=8)
+
+    def _push_refined_recent(self, s: dict):
+        if not isinstance(s, dict):
+            return
+        b = str(s.get("bin") or "").strip().upper()
+        if b == "EMPTY":
+            return
+        raw_t = str(s.get("text") or "").strip()
+        title_txt = (core.canonicalize_ocr_title(raw_t) if raw_t else "") or "(Không đọc thấy chữ)"
+        if len(title_txt) > 36:
+            title_txt = title_txt[:33] + "..."
+        if b == "REJECT":
+            bin_lbl, col = "Đi lùi", C_ROSE
+        elif b == "STOP":
+            bin_lbl, col = "Dừng", C_ROSE
+        else:
+            b_name = self.current_bins.get(b, (b or "Ngăn", ""))[0]
+            bin_lbl = str(b_name or b)
+            col = C_SKY if b == "1R" else (C_AMBER if b == "2R" else C_EMERALD)
+        items = list(getattr(self, "_refined_recent_items", []) or [])
+        items.insert(0, (title_txt, bin_lbl, col))
+        self._refined_recent_items = items[:5]
+        self._render_refined_recent_list()
+
+    def _render_refined_inventory_cards(self, total_all: int = 0):
+        box = getattr(self, "inv_refined_cards", None)
+        if box is None:
+            return
+        for ch in box.winfo_children():
+            ch.destroy()
+        non_zero = []
+        for subj, counts in sorted(self.inventory.data.items()):
+            g10 = int(counts.get("10", 0) or 0)
+            g11 = int(counts.get("11", 0) or 0)
+            g12 = int(counts.get("12", 0) or 0)
+            g_other = int(counts.get("Khác", 0) or 0)
+            tot = g10 + g11 + g12 + g_other
+            if tot > 0:
+                non_zero.append((subj, g10, g11, g12, g_other, tot))
+        if not non_zero:
+            ctk.CTkLabel(
+                box, text="Chưa có sách nào trong tủ sách. Khi bạn quét hoặc nhập sách, từng môn học sẽ hiện gọn tại đây.",
+                font=ctk.CTkFont("Segoe UI", 13), text_color=C_MUTED, anchor="w", wraplength=540, justify="left",
+            ).pack(fill="x", padx=16, pady=24)
+            return
+        for subj, g10, g11, g12, g_other, tot in non_zero:
+            card = ctk.CTkFrame(box, fg_color=C_SURFACE, corner_radius=12, border_width=1, border_color=C_BORDER)
+            card.pack(fill="x", padx=8, pady=5)
+            ctk.CTkLabel(
+                card, text=subj, font=ctk.CTkFont("Segoe UI", 13, "bold"),
+                text_color=C_TEXT, anchor="w",
+            ).pack(side="left", padx=(14, 10), pady=12)
+            ctk.CTkLabel(
+                card, text=f"{tot} cuốn", font=ctk.CTkFont("Segoe UI", 12, "bold"),
+                fg_color="#2B2316", text_color="#E7C06F", corner_radius=8, padx=10, pady=4,
+            ).pack(side="right", padx=(6, 12), pady=10)
+            parts = []
+            if g10: parts.append(f"Lớp 10: {g10}")
+            if g11: parts.append(f"Lớp 11: {g11}")
+            if g12: parts.append(f"Lớp 12: {g12}")
+            if g_other: parts.append(f"Khác: {g_other}")
+            if parts:
+                ctk.CTkLabel(
+                    card, text="  •  ".join(parts), font=ctk.CTkFont("Segoe UI", 11),
+                    text_color=C_MUTED,
+                ).pack(side="right", padx=6, pady=12)
+
+    def _switch_to_classic_quick(self):
+        if hasattr(self, "web_ui_mode_seg"):
+            try:
+                self.web_ui_mode_seg.set("Đầy đủ (Số liệu)")
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi (%s:3966)", __name__, exc_info=True)
+        self._on_web_ui_mode_change("Đầy đủ (Số liệu)")
+
+    def _apply_app_ui_mode(self):
+        is_classic = (getattr(self, "app_ui_mode", "refined") == "classic")
+        if is_classic:
+            if hasattr(self, "refined_header"):
+                self.refined_header.grid_remove()
+            if hasattr(self, "sidebar"):
+                self.sidebar.grid(row=0, column=0, sticky="nsew")
+            if hasattr(self, "classic_topbar"):
+                self.classic_topbar.grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 6))
+            if hasattr(self, "pages_container"):
+                self.pages_container.grid(row=1, column=0, sticky="nsew", padx=18, pady=(4, 16))
+            if hasattr(self, "operate_refined_view"):
+                self.operate_refined_view.grid_remove()
+            if hasattr(self, "operate_classic_view"):
+                self.operate_classic_view.grid(row=0, column=0, sticky="nsew")
+            if hasattr(self, "inv_refined_cards"):
+                self.inv_refined_cards.grid_remove()
+            if hasattr(self, "inv_tree_wrap"):
+                self.inv_tree_wrap.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+            if hasattr(self, "slims_19_cards"):
+                self.slims_19_cards.grid_remove()
+            if hasattr(self, "slims_19_box"):
+                self.slims_19_box.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        else:
+            if hasattr(self, "sidebar"):
+                self.sidebar.grid_remove()
+            if hasattr(self, "classic_topbar"):
+                self.classic_topbar.grid_remove()
+            if hasattr(self, "refined_header"):
+                self.refined_header.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 10))
+            if hasattr(self, "pages_container"):
+                self.pages_container.grid(row=1, column=0, sticky="nsew", padx=24, pady=(4, 20))
+            if hasattr(self, "operate_classic_view"):
+                self.operate_classic_view.grid_remove()
+            if hasattr(self, "operate_refined_view"):
+                self.operate_refined_view.grid(row=0, column=0, sticky="nsew")
+            if hasattr(self, "inv_tree_wrap"):
+                self.inv_tree_wrap.grid_remove()
+            if hasattr(self, "inv_refined_cards"):
+                self.inv_refined_cards.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+            if hasattr(self, "slims_19_box"):
+                self.slims_19_box.grid_remove()
+            if hasattr(self, "slims_19_cards"):
+                self.slims_19_cards.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        self._last_preview_fid = -1
+
+    def _on_web_ui_mode_change(self, val: str):
+        mode = "classic" if "Đầy đủ" in str(val or "") else "refined"
+        self.web_ui_mode = mode
+        self.app_ui_mode = mode
+        self._apply_app_ui_mode()
+        self._save_config()
+        label = "Đầy đủ (Số liệu)" if mode == "classic" else "Tinh gọn (Sang trọng)"
+        try:
+            self.log_ai(f"[Dashboard] Đã chuyển chế độ giao diện App & Web sang: {label}")
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi (%s:4025)", __name__, exc_info=True)
+
     def save_drive_settings(self):
         self._save_config()
         if not hasattr(self, "drive_detail_lbl"):
@@ -3485,7 +4142,7 @@ class ModernBookSortApp(
                 try:
                     ep_ent._entry.focus_set()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:4142)", __name__, exc_info=True)
 
     def _refresh_mode_rule_bar(self):
         bar = getattr(self, "mode_rule_bar", None)
@@ -3524,6 +4181,11 @@ class ModernBookSortApp(
         else:
             txt, act_txt = "", ""
         lbl.configure(text=txt)
+        if hasattr(self, "ref_rule_lbl"):
+            try:
+                self.ref_rule_lbl.configure(text=txt)
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi (%s:4185)", __name__, exc_info=True)
         if btn is not None:
             if act_txt:
                 btn.configure(text=act_txt)
@@ -3686,7 +4348,7 @@ class ModernBookSortApp(
                 try:
                     tree.selection_set(ac)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:4348)", __name__, exc_info=True)
 
         qb6 = getattr(self, "m6_quick_bar", None)
         btn_row = getattr(self, "_op_btn_row", None)
@@ -3853,7 +4515,7 @@ class ModernBookSortApp(
         try:
             ldb.get_db().upsert_learned(txt, code, source="user", mode_key=mk)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:4515)", __name__, exc_info=True)
         self.manual_entry.delete(0, "end")
         self.log_ai(f"[Dạy mẫu] Đã dạy mẫu ({mk.upper()}): '{txt}' -> {code}")
         threading.Thread(target=self._retrain_ml, daemon=True).start()
@@ -3887,7 +4549,7 @@ class ModernBookSortApp(
             try:
                 self._store_vision_cache(tight, code, clean_t, "Mẫu bìa đã nạp", 0.99)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:4549)", __name__, exc_info=True)
         store = getattr(self, "store", None)
         if store is not None and hasattr(store, "add"):
             store.add(clean_t, code, src="user", mode_key=mk)
@@ -3912,7 +4574,7 @@ class ModernBookSortApp(
                     "available_copies": 1,
                 })
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:4574)", __name__, exc_info=True)
         if hasattr(self, "_retrain_ml") and getattr(self, "ml", None) is not None and getattr(self, "store", None) is not None:
             threading.Thread(target=self._retrain_ml, daemon=True).start()
         return {"ok": True, "title": clean_t, "bin": code, "mode_key": mk, "image_path": rel_p, "visual_added": vis_ok}
@@ -3994,7 +4656,7 @@ class ModernBookSortApp(
             }.items():
                 tb.tag_config(tag_n, **kw)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:4656)", __name__, exc_info=True)
 
     def log_ai(self, msg):
         self.ui_q.put(("log", ("ai", f"{time.strftime('%H:%M:%S')}  {msg}")))
@@ -4008,11 +4670,11 @@ class ModernBookSortApp(
                     if os.path.exists(log_path) and os.path.getsize(log_path) >= _ESP_LOG_MAX_BYTES:
                         os.replace(log_path, log_path + ".1")
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:4670)", __name__, exc_info=True)
                 with open(log_path, "a", encoding="utf-8") as f:
                     f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}\n")
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:4674)", __name__, exc_info=True)
 
     def _on_log_tab_changed(self, val):
         alias = {
@@ -4070,7 +4732,7 @@ class ModernBookSortApp(
             self.root.clipboard_clear()
             self.root.clipboard_append(txt)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:4732)", __name__, exc_info=True)
 
     def _clear_log(self):
         buf = getattr(self, "_log_buf", None)
@@ -4088,11 +4750,11 @@ class ModernBookSortApp(
             try:
                 child.destroy()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:4750)", __name__, exc_info=True)
         try:
             cards_frame._parent_canvas.yview_moveto(0.0)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:4754)", __name__, exc_info=True)
 
         fonts = getattr(self, "_log_card_fonts", None)
         if not isinstance(fonts, dict):
@@ -4285,6 +4947,11 @@ class ModernBookSortApp(
                 elif kind == "esp_pill":
                     txt, col, connected = payload
                     self.pill_esp.configure(text=txt, text_color=col)
+                    if hasattr(self, "ref_esp_pill"):
+                        self.ref_esp_pill.configure(
+                            text="Sẵn sàng" if connected else "Chưa nối",
+                            text_color=C_EMERALD if connected else C_MUTED,
+                        )
                     self.btn_connect.configure(text="Ngắt kết nối" if connected else "Kết nối",
                                                fg_color=C_ROSE if connected else C_INDIGO)
                 elif kind == "ai_pill":
@@ -4326,6 +4993,12 @@ class ModernBookSortApp(
                         fg_color=C_ROSE if running else C_EMERALD,
                         hover_color=C_ROSE_H if running else C_EMERALD_H,
                     )
+                    if hasattr(self, "ref_btn_conv"):
+                        self.ref_btn_conv.configure(
+                            text="Dừng" if running else "Bắt đầu",
+                            fg_color=C_ROSE if running else C_EMERALD,
+                            hover_color=C_ROSE_H if running else C_EMERALD_H,
+                        )
                     if hasattr(self, "btn_hw_conv_on") and hasattr(self, "btn_hw_conv_off"):
                         self.btn_hw_conv_on.configure(border_width=2 if running else 0, border_color="#FFFFFF")
                         self.btn_hw_conv_off.configure(border_width=0 if running else 2, border_color="#FFFFFF")
@@ -4380,15 +5053,32 @@ class ModernBookSortApp(
                         b_col = C_SKY if s["bin"] == "1R" else (C_AMBER if s["bin"] == "2R" else C_EMERALD)
                         b_name = self.current_bins.get(s["bin"], (s["bin"], ""))[0]
                         self.bin_badge.configure(text=f"{b_name} [{s['bin']}]", fg_color=b_col, text_color="#FFFFFF")
-                    self.res_title_lbl.configure(text=s["text"] or "(Không đọc thấy chữ)")
+                    clean_title = core.canonicalize_ocr_title(s["text"]) if s.get("text") else ""
+                    self.res_title_lbl.configure(text=clean_title or "(Không đọc thấy chữ)")
                     note_lbl = getattr(self, "res_note_lbl", None)
+                    note_s = str(s.get("note") or "").strip()
                     if note_lbl is not None:
-                        note_s = str(s.get("note") or "").strip()
                         note_lbl.configure(text=note_s)
+                    if hasattr(self, "ref_title_lbl"):
+                        self.ref_title_lbl.configure(text=clean_title or "(Không đọc thấy chữ)")
+                    if hasattr(self, "ref_note_lbl"):
+                        self.ref_note_lbl.configure(text=note_s)
+                    if hasattr(self, "ref_bin_banner"):
+                        if s["bin"] == "REJECT":
+                            self.ref_bin_banner.configure(text="Trả lại (Đi lùi)", fg_color=C_ROSE, text_color="#FFFFFF")
+                        elif s["bin"] == "STOP":
+                            self.ref_bin_banner.configure(text="Dừng băng tải", fg_color=C_ROSE, text_color="#FFFFFF")
+                        elif s["bin"] == "EMPTY":
+                            self.ref_bin_banner.configure(text="Băng tải trống", fg_color=C_SURFACE, text_color=C_MUTED)
+                        else:
+                            b_col = C_SKY if s["bin"] == "1R" else (C_AMBER if s["bin"] == "2R" else C_EMERALD)
+                            b_name = self.current_bins.get(s["bin"], (s["bin"], ""))[0]
+                            self.ref_bin_banner.configure(text=str(b_name or s["bin"]), fg_color=b_col, text_color="#FFFFFF")
                     self.conf_bar.set(max(0.0, min(1.0, s["conf"])))
                     self.conf_bar.configure(progress_color=C_EMERALD if s["conf"] >= 0.7 else (C_AMBER if s["conf"] >= 0.4 else C_ROSE))
                     via_vn = _friendly_via_label(s.get("via", ""))
                     self.res_meta_lbl.configure(text=f"Tin cậy: {s['conf']:.0%}  •  {s['t_cmd']} ms  •  {via_vn}")
+                    self._push_refined_recent(s)
                 elif kind == "stats":
                     self._refresh_stats()
                 elif kind == "refresh_inv":
@@ -4423,7 +5113,7 @@ class ModernBookSortApp(
                     if self.ser is payload:
                         self.disconnect_serial()
         except queue.Empty:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:5113)", __name__, exc_info=True)
         if need_log_render:
             self._render_log_box()
 
@@ -4446,13 +5136,13 @@ class ModernBookSortApp(
                 try:
                     self.root.after_cancel(jid)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:5136)", __name__, exc_info=True)
                 setattr(self, job_attr, None)
         for jid in list(getattr(self, "_debounce_jobs", {}).values()):
             try:
                 self.root.after_cancel(jid)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:5142)", __name__, exc_info=True)
         lock = getattr(self, "_pending_timers_lock", None)
         timers = getattr(self, "_pending_timers", None)
         if lock is not None and timers is not None:
@@ -4461,7 +5151,7 @@ class ModernBookSortApp(
                     try:
                         tm.cancel()
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:5151)", __name__, exc_info=True)
                 timers.clear()
         self._save_config()
         bc = getattr(self, "book_cache", None)
@@ -4469,18 +5159,18 @@ class ModernBookSortApp(
             try:
                 bc.flush()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:5159)", __name__, exc_info=True)
         cp = getattr(self, "_cloud_pool", None)
         if cp is not None:
             try:
                 cp.shutdown(wait=False, cancel_futures=True)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:5165)", __name__, exc_info=True)
         try:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
             get_slims_bg_pool().shutdown(wait=False)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:5170)", __name__, exc_info=True)
         du = getattr(self, "drive_uploader", None)
         if du is not None:
             du.stop()
@@ -4490,22 +5180,22 @@ class ModernBookSortApp(
                 try:
                     q.put_nowait(None)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:5180)", __name__, exc_info=True)
         self.close_camera()
         self.disconnect_serial()
         try:
             import dashboard_server
             dashboard_server.stop_dashboard_server()
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:5187)", __name__, exc_info=True)
         try:
             phone_cam.stop_phone_cam_servers()
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:5191)", __name__, exc_info=True)
         try:
             ldb.close_shared_db()
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:5195)", __name__, exc_info=True)
         self.root.destroy()
 
 

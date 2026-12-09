@@ -26,6 +26,9 @@ from requests.adapters import HTTPAdapter
 
 import app_gui_ocr as core
 import debug_logger as dbglog
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 _GEMINI_SESSION = requests.Session()
 _GEMINI_ADAPTER = HTTPAdapter(pool_connections=4, pool_maxsize=8)
@@ -177,7 +180,7 @@ def load_app_config(config_path: str = None) -> dict:
             if isinstance(loaded, dict):
                 cfg.update(loaded)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:180)", __name__, exc_info=True)
     sec_path = secrets_file_for_config(path)
     if os.path.exists(sec_path):
         try:
@@ -188,7 +191,7 @@ def load_app_config(config_path: str = None) -> dict:
                     if sk in sec_loaded and str(sec_loaded.get(sk) or "").strip():
                         cfg[sk] = str(sec_loaded.get(sk)).strip()
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:191)", __name__, exc_info=True)
     for sk, env_name in _SECRET_ENV_MAP.items():
         env_v = str(os.environ.get(env_name) or "").strip()
         if env_v:
@@ -248,7 +251,7 @@ def save_app_config(config_path: str, updates: dict, allow_clear_secrets: bool =
             if isinstance(old_sec, dict):
                 sec_data.update(old_sec)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:251)", __name__, exc_info=True)
 
     for sk in SECRET_CONFIG_KEYS:
         if sk in merged:
@@ -278,7 +281,7 @@ def prewarm_gemini_connection() -> None:
     try:
         _GEMINI_SESSION.head("https://generativelanguage.googleapis.com/", timeout=4.0)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:281)", __name__, exc_info=True)
 
 
 def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> None:
@@ -286,7 +289,7 @@ def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> No
     try:
         _GEMINI_SESSION.head(OPENROUTER_MODELS_LIST_URL, timeout=4.0)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:289)", __name__, exc_info=True)
     try:
         key = (api_key or "").strip()
         mod = (model_name or "").strip()
@@ -340,7 +343,7 @@ def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> No
             }
             _GEMINI_SESSION.post(OPENROUTER_API_URL, headers=headers, json=payload, timeout=5.0)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:343)", __name__, exc_info=True)
 
 
 def extract_and_encode_roi(
@@ -944,7 +947,7 @@ def classify_image_with_gemini(
                                 raw_status = getattr(resp, "status_code", 500)
                                 status_code = int(raw_status) if raw_status is not None else 500
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:947)", __name__, exc_info=True)
 
         elapsed_ms = int((time.time() - t_call) * 1000)
         try:
@@ -1819,7 +1822,7 @@ def classify_image_with_openrouter(
                         raw_status = getattr(resp, "status_code", 500)
                         status_code = int(raw_status) if raw_status is not None else 500
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:1822)", __name__, exc_info=True)
 
         elapsed_ms = int((time.time() - t_call) * 1000)
         try:
@@ -1994,7 +1997,7 @@ def _probe_single_model(api_key: str, model_id: str, timeout: float, post_fn) ->
             if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
                 err_msg = f"HTTP {status}: {err_json['error'].get('message', err_msg)}"
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1997)", __name__, exc_info=True)
         return {"model": model_id, "ok": False, "status": status, "latency_ms": elapsed_ms, "error": err_msg}
     except requests.exceptions.Timeout:
         return {"model": model_id, "ok": False, "status": 408, "latency_ms": int((time.time() - t0) * 1000), "error": "Timeout"}
@@ -2091,10 +2094,11 @@ _SLIMS_EXTRACT_SYSTEM_PROMPT = (
     "- 'nam_xb','lan_xb','chi_tiet_lan_xb','isbn','so_trang','kho_co_cm': điền khi thấy RÕ trên ảnh; riêng 'nam_xb' nếu không in nhưng biết chắc năm xuất bản của ấn bản đó có thể điền 4 chữ số, không chắc để \"\".\n"
     "- 'noi_xb','ma_pl_ddc': điền nơi xuất bản (vd 'Hà Nội', 'TP. Hồ Chí Minh', 'New York') và mã phân loại DDC chuẩn (vd '510', '530', '004', '158', '895.922', '800', '959.7') phù hợp nội dung sách.\n"
     "- 'tac_gia_chinh': CHỈ ghi DUY NHẤT 1 tên người thấy RÕ trên ảnh (Tổng Chủ biên/Chủ biên/Tác giả, bỏ chức danh trong ngoặc); người khác ghi vào 'dong_tac_gia'.\n"
-    "- 'tac_gia_goi_y': Nếu bìa trước SGK không in tác giả nhưng chắc chắn nhận diện ĐÚNG 100% cả tên sách, lớp và bộ sách, điền 1 tên Tổng Chủ biên; nếu không chắc chắn 100% thì ĐỂ TRỐNG \"\".\n"
+    "- 'tac_gia_goi_y': Nếu bìa trước SGK không in tác giả nhưng chắc chắn nhận diện ĐÚNG 100% cả tên sách, lớp và đúng chương trình (CT 2006 vs CT 2018), điền 1 tên Tổng Chủ biên; nếu không chắc chắn 100% thì ĐỂ TRỐNG \"\". TUYỆT ĐỐI không gán tác giả bộ Kết nối tri thức cho SGK chương trình cũ (2006).\n"
+    "- 'chuong_trinh': Nếu là SGK Việt Nam, ghi 'ct2006' khi là SGK chương trình cũ (trước 2022: bìa 'BỘ GIÁO DỤC VÀ ĐÀO TẠO' kiểu cũ, KHÔNG có logo Kết nối tri thức / Chân trời sáng tạo / Cánh diều, hoặc các môn tách riêng như Đại số / Hình học / Giải tích / GDCD / Nâng cao / Cơ bản); ghi 'ct2018' khi thấy RÕ bộ Kết nối tri thức / Chân trời sáng tạo / Cánh diều / Global Success; sách không phải SGK để \"\".\n"
     "Trả về đúng 1 JSON:\n"
     '{"nhan_de":"","nhan_de_song_song":"","phu_de":"","tap":"","ten_tap":"",'
-    '"bo_sach":"","tac_gia_chinh":"","dong_tac_gia":"","tac_gia_goi_y":"","dong_tac_gia_goi_y":"",'
+    '"bo_sach":"","chuong_trinh":"","tac_gia_chinh":"","dong_tac_gia":"","tac_gia_goi_y":"","dong_tac_gia_goi_y":"",'
     '"dich_gia":"","tac_gia_ngoai":false,'
     '"lan_xb":"","chi_tiet_lan_xb":"","nam_xb":"","noi_xb":"","nha_xb":"",'
     '"so_trang":"","minh_hoa":"","kho_co_cm":"","tai_lieu_kem_theo":"",'
@@ -2109,6 +2113,7 @@ def extract_slims_metadata_with_openrouter(
     model_name: str = "",
     timeout: float = 25.0,
     post_fn=None,
+    grounded_web: bool = False,
 ) -> dict:
     """Trích xuất trực tiếp toàn bộ trường biên mục SLiMS từ ảnh bìa sách / trang lưu chiểu qua OpenRouter Vision."""
     t0 = time.time()
@@ -2147,7 +2152,6 @@ def extract_slims_metadata_with_openrouter(
         "temperature": 0.0,
         "max_tokens": 900,
         "reasoning": {"effort": "none"},
-        "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": _SLIMS_EXTRACT_SYSTEM_PROMPT},
             {
@@ -2159,6 +2163,10 @@ def extract_slims_metadata_with_openrouter(
             },
         ],
     }
+    if grounded_web:
+        payload["plugins"] = [{"id": "web", "max_results": 2}]
+    else:
+        payload["response_format"] = {"type": "json_object"}
     if provider_cfg:
         payload["provider"] = provider_cfg
 
@@ -2191,7 +2199,7 @@ def extract_slims_metadata_with_openrouter(
                 data = json.loads(m_j.group(0))
         if not isinstance(data, dict):
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter JSON lỗi", "error": "JSON không phải dict"}
-        return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"OpenRouter ({model})", "error": "", "raw_response": raw_text}
+        return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"OpenRouter ({model})" + (" +Web" if grounded_web else ""), "error": "", "raw_response": raw_text, "grounded_web": bool(grounded_web)}
     except Exception as e:
         return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "OpenRouter Lỗi", "error": str(e)}
 
@@ -2202,6 +2210,7 @@ def extract_slims_metadata_with_gemini(
     model_name: str = "",
     timeout: float = 25.0,
     post_fn=None,
+    grounded_web: bool = False,
 ) -> dict:
     """Trích xuất trực tiếp toàn bộ trường biên mục SLiMS từ ảnh bìa sách / trang lưu chiểu qua Google Gemini Vision."""
     t0 = time.time()
@@ -2224,6 +2233,10 @@ def extract_slims_metadata_with_gemini(
 
     b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
     url = GEMINI_API_URL_TEMPLATE.format(model=model)
+    gen_cfg = {
+        "temperature": 0.0,
+        "maxOutputTokens": 900,
+    }
     payload = {
         "systemInstruction": {"parts": [{"text": _SLIMS_EXTRACT_SYSTEM_PROMPT}]},
         "contents": [{
@@ -2232,12 +2245,12 @@ def extract_slims_metadata_with_gemini(
                 {"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}},
             ]
         }],
-        "generationConfig": {
-            "temperature": 0.0,
-            "maxOutputTokens": 900,
-            "responseMimeType": "application/json",
-        },
+        "generationConfig": gen_cfg,
     }
+    if grounded_web:
+        payload["tools"] = [{"google_search": {}}]
+    else:
+        gen_cfg["responseMimeType"] = "application/json"
     sender = post_fn or _GEMINI_SESSION.post
     try:
         resp = sender(f"{url}?key={key}", json=payload, timeout=float(timeout or 25.0))
@@ -2261,7 +2274,7 @@ def extract_slims_metadata_with_gemini(
                 data = json.loads(m_j.group(0))
         if not isinstance(data, dict):
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini JSON lỗi", "error": "JSON không phải dict"}
-        return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"Gemini ({model})", "error": "", "raw_response": raw_text}
+        return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"Gemini ({model})" + (" +Web" if grounded_web else ""), "error": "", "raw_response": raw_text, "grounded_web": bool(grounded_web)}
     except Exception as e:
         return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Lỗi", "error": str(e)}
 
@@ -2270,6 +2283,7 @@ def extract_slims_metadata(
     frame,
     cfg: dict | None = None,
     timeout: float = 25.0,
+    grounded_web: bool = False,
 ) -> dict:
     """Điều phối trích xuất SLiMS theo cloud_provider đang cấu hình và tự động dự phòng sang provider còn lại."""
     conf = cfg if isinstance(cfg, dict) else load_app_config()
@@ -2315,9 +2329,13 @@ def extract_slims_metadata(
     try:
         for kind, key, mod in attempts:
             if kind == "gemini":
-                res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout)
+                res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web)
+                if grounded_web and not res.get("ok"):
+                    res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=False)
             else:
-                res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout)
+                res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web)
+                if grounded_web and not res.get("ok"):
+                    res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=False)
             if res.get("ok") and isinstance(res.get("fields"), dict):
                 if fut_dec is not None:
                     try:
@@ -2337,7 +2355,7 @@ def extract_slims_metadata(
                                         else:
                                             flds["nhan_de"] = f"{v_title} {d_gr}".strip()
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:2355)", __name__, exc_info=True)
                 return res
             last_res = res
     finally:
@@ -2351,10 +2369,11 @@ _SLIMS_WEB_ENRICH_PROMPT = (
     "Hãy TRA CỨU WEB để tìm ĐÚNG cuốn sách và ĐÚNG ấn bản có bìa giống ảnh này (phân biệt rõ SGK Chương trình GDPT 2018 vs sách cũ, Tập 1 vs Tập 2, SGK vs Sách bài tập).\n"
     "Từ kết quả tìm kiếm thực tế, hãy nội suy và điền đầy đủ các trường còn thiếu (đặc biệt 'tac_gia_chinh', 'dong_tac_gia', 'nha_xb', 'noi_xb', 'nam_xb', 'so_trang', 'kho_co_cm', 'gia_bia', 'isbn', 'ma_pl_ddc').\n"
     "Quy tắc:\n"
+    "- NẾU thông tin đầu vào ghi 'Chương trình: ct2006' (SGK chương trình cũ trước 2022) hoặc bìa là ấn bản cũ trước tái bản: CHỈ tìm đúng ấn bản cũ đó (TUYỆT ĐỐI KHÔNG lấy tác giả, năm XB hay giá bìa của bộ Kết nối tri thức / Chân trời sáng tạo / Cánh diều hoặc bản tái bản mới).\n"
     "- 'tac_gia_chinh': CHỈ ghi 1 tên người (Tổng Chủ biên/Chủ biên/Tác giả đầu tiên, không kèm học hàm/chức danh).\n"
     "- 'dong_tac_gia': các đồng tác giả/chủ biên khác cách nhau bởi dấu phẩy.\n"
     "- 'so_trang': chỉ ghi số trang (vd '240'); 'kho_co_cm': khổ sách (vd '14 x 20.5 cm'); 'isbn': 10 hoặc 13 chữ số.\n"
-    "- 'gia_bia': số nguyên VNĐ (vd '16200'), nếu không chắc để \"\".\n"
+    "- 'gia_bia': CHỈ điền số nguyên VNĐ (vd '16200') khi xác nhận đúng giá của ĐÚNG ấn bản/năm in này; nếu không chắc chắn đúng ấn bản thì ĐỂ TRỐNG \"\" (không đoán theo giá tái bản mới).\n"
     "- Chỉ trả về đúng 1 JSON:\n"
     '{"tac_gia_chinh":"","dong_tac_gia":"","dich_gia":"","nha_xb":"","noi_xb":"","nam_xb":"",'
     '"so_trang":"","kho_co_cm":"","gia_bia":"","isbn":"","ma_pl_ddc":"","nguon_tra_cuu":""}'
@@ -2406,14 +2425,14 @@ def enrich_slims_with_web_search(
         try:
             import book_lookup as _bl
             cache_obj = _bl.get_default_cache()
-            cache_key = f"slims_web::{_bl._norm(str(init.get('title') or ''))}::{_bl._norm(str(init.get('publisher') or ''))}"
+            cache_key = f"slims_web::{_bl._norm(str(init.get('title') or ''))}::{_bl._norm(str(init.get('publisher') or ''))}::{_bl._norm(str(init.get('chuong_trinh') or ''))}"
             cached_w = cache_obj.get(cache_key)
             if isinstance(cached_w, dict) and cached_w.get("ok") and isinstance(cached_w.get("fields"), dict):
                 return dict(cached_w, via=f"{cached_w.get('via', 'Web')} (Cache)")
         except Exception:
             cache_obj = None
     hints = []
-    for k, lbl in (("title", "Nhan đề"), ("author", "Tác giả"), ("bo_sach", "Bộ sách"), ("publisher", "NXB"), ("isbn", "ISBN"), ("publish_year", "Năm XB")):
+    for k, lbl in (("title", "Nhan đề"), ("author", "Tác giả"), ("chuong_trinh", "Chương trình"), ("bo_sach", "Bộ sách"), ("publisher", "NXB"), ("isbn", "ISBN"), ("publish_year", "Năm XB")):
         v = str(init.get(k) or "").strip()
         if v:
             hints.append(f"{lbl}: {v}")

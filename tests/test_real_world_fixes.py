@@ -247,7 +247,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         slow_reader = SlowEmptyReader()
         dummy = np.full((300, 220, 3), 200, dtype=np.uint8)
         t0 = time.perf_counter()
-        res = core.ocr_book_crop(slow_reader, dummy, mode_key="mode1", full_frame=dummy, max_sec=0.8)
+        core.ocr_book_crop(slow_reader, dummy, mode_key="mode1", full_frame=dummy, max_sec=0.8)
         dt = time.perf_counter() - t0
         self.assertLess(dt, 2.0)
         self.assertLessEqual(slow_reader.calls, 4)

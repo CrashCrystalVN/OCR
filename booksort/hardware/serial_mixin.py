@@ -13,6 +13,9 @@ import gemini_vision as gv
 import library_db as ldb
 from booksort.hardware.esp32_protocol import is_critical_serial_cmd
 from booksort.ui.theme import C_AMBER, C_EMERALD, C_ROSE, C_SKY
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 class SerialHardwareMixin:
@@ -60,7 +63,7 @@ class SerialHardwareMixin:
                     try:
                         ser.close()
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:63)", __name__, exc_info=True)
                     return
                 with self.ser_lock:
                     self.ser = ser
@@ -109,11 +112,11 @@ class SerialHardwareMixin:
                     if hasattr(s, "cancel_write"):
                         s.cancel_write()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:112)", __name__, exc_info=True)
                 try:
                     s.close()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:116)", __name__, exc_info=True)
 
             threading.Thread(target=_close_bg, args=(ser,), daemon=True).start()
         self.ui_q.put(("esp_pill", ("ESP32: Chưa kết nối", C_ROSE, False)))
@@ -200,7 +203,7 @@ class SerialHardwareMixin:
             try:
                 ldb.get_db().log_event("WARNING", "HARDWARE", err_code, msg)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:203)", __name__, exc_info=True)
             self.send_cmd("STATUS")
         elif clean == "WARN:REJECT_TOO_FAR":
             self.log_esp("[CẢNH BÁO] Vật lạ đã chạy sát cuối băng tải (CB16) -> không lùi mù, chuyển sang DỪNG AN TOÀN")
@@ -234,7 +237,7 @@ class SerialHardwareMixin:
             try:
                 ldb.get_db().log_event("WARNING", "HARDWARE", "ERR_HW_FIFO_TIMEOUT", dbg, {"bin": slot})
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:237)", __name__, exc_info=True)
             self.send_cmd("STATUS")
         elif clean.startswith("WARN:SENSOR_STUCK_"):
             sname = clean.replace("WARN:SENSOR_STUCK_", "")
@@ -251,7 +254,7 @@ class SerialHardwareMixin:
             try:
                 ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_SENSOR_JAM", dbg, {"sensor": sname})
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:254)", __name__, exc_info=True)
         elif clean == "STATE:ESTOP":
             self._reject_block_until = 0.0
             self.conveyor_running = False
@@ -264,7 +267,7 @@ class SerialHardwareMixin:
             try:
                 ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_ESTOP", "ESP32 kích hoạt dừng khẩn cấp ESTOP")
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:267)", __name__, exc_info=True)
         elif clean.startswith("SENSORS:"):
             hw_info = {}
             for part in clean.split("|"):
@@ -283,31 +286,31 @@ class SerialHardwareMixin:
                     try:
                         hw_info["spd"] = int(part[4:])
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:286)", __name__, exc_info=True)
                 elif part.startswith("SWEEP:"):
                     try:
                         hw_info["sweep"] = int(part[6:])
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:291)", __name__, exc_info=True)
                 elif part.startswith("REJ:"):
                     try:
                         hw_info["rej"] = int(part[4:])
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:296)", __name__, exc_info=True)
                 elif part.startswith("SDLY:"):
                     try:
                         dvals = [max(0, min(2000, int(v))) for v in part[5:].split(",")]
                         if len(dvals) >= 2:
                             hw_info["sdly"] = dvals[:2]
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:303)", __name__, exc_info=True)
                 elif part.startswith("LIMITS:"):
                     try:
                         lvals = [max(0, min(180, int(v))) for v in part[7:].split(",")]
                         if len(lvals) == 4:
                             hw_info["limits"] = lvals
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:310)", __name__, exc_info=True)
                 elif part.startswith("Q:"):
                     qv = part[2:].split(",")
                     if len(qv) >= 2:

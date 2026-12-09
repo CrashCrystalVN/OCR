@@ -13,6 +13,9 @@ from __future__ import annotations
 import re
 import unicodedata
 from typing import Any
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 STANDARD_19_ROWS = (
     {"row_no": 1,  "row_id": "D01", "bbk_code": "0",  "ddc_map": "000",     "name": "Tổng loại", "description": "Tài liệu tổng hợp, Tin học, Lập trình, AI, Bách khoa thư"},
@@ -203,7 +206,7 @@ _VN_RIME_CODES = {
     "o": "400", "oa": "401", "oac": "402", "oach": "403", "oai": "404", "oam": "405",
     "oan": "406", "oang": "407", "oanh": "408", "oao": "409", "oap": "410", "oat": "411", "oay": "412",
     "oăc": "413", "oăm": "414", "oăn": "415", "oăng": "416", "oăt": "418",
-    "oe": "419", "oen": "420", "oec": "421", "oem": "422", "oen": "423", "oeng": "424",
+    "oe": "419", "oec": "421", "oem": "422", "oen": "423", "oeng": "424",
     "oeo": "425", "oep": "426", "oet": "427",
     "oi": "428", "om": "429", "on": "430", "ong": "431", "ooc": "432", "oong": "433", "op": "434", "ot": "435",
     # Ô (450-458)
@@ -354,7 +357,7 @@ def classify_book_size(size_cm: str) -> dict:
         try:
             nums.append(float(tok.replace(",", ".")))
         except ValueError:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:357)", __name__, exc_info=True)
     if not nums:
         return {"code": "", "label": "", "height_cm": None, "width_cm": None}
     if len(nums) >= 2:
