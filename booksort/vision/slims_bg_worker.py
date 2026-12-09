@@ -13,6 +13,9 @@ import re
 import threading
 import time
 from typing import Callable
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
@@ -27,9 +30,9 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
     def _vision_cb(im):
         if not has_cloud:
             return None
-        return gv.extract_slims_metadata(im, cfg=cfg, timeout=15.0)
+        return gv.extract_slims_metadata(im, cfg=cfg, timeout=15.0, grounded_web=True)
 
-    def _lookup_cb(q_str, title="", publisher="", isbn="", img_bgr=None, author=""):
+    def _lookup_cb(q_str, title="", publisher="", isbn="", img_bgr=None, author="", curriculum=""):
         cache = blookup.get_default_cache()
         q_clean = str(q_str or "").strip()
         eff_title = str(title or "").strip()
@@ -44,6 +47,7 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
             timeout=3.5,
             cache=cache,
             author=str(author or "").strip(),
+            curriculum=str(curriculum or "").strip(),
         )
         if web_res and web_res.get("found"):
             return web_res
@@ -74,6 +78,7 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
         next_dkcb_seq=1,
         copy_count=1,
         web_enrich_fn=_web_enrich_cb if has_cloud else None,
+        use_cover_cache=True,
     )
 
 
@@ -87,8 +92,8 @@ class BackgroundSlimsPool:
 
     def __init__(
         self,
-        max_workers: int = 4,
-        max_pending: int = 64,
+        max_workers: int = 6,
+        max_pending: int = 96,
         digitize_fn: Callable = None,
         db_getter: Callable = None,
     ):
@@ -212,7 +217,7 @@ class BackgroundSlimsPool:
                                     (shelf_detail, int(db_scan_id)),
                                 )
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:217)", __name__, exc_info=True)
 
                 with self._lock:
                     self._in_flight = max(0, self._in_flight - 1)
@@ -225,7 +230,7 @@ class BackgroundSlimsPool:
                     try:
                         on_done(meta)
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:230)", __name__, exc_info=True)
             except Exception as exc:
                 with self._lock:
                     self._in_flight = max(0, self._in_flight - 1)
@@ -247,7 +252,7 @@ class BackgroundSlimsPool:
         try:
             self._pool.shutdown(wait=wait, cancel_futures=not wait)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:252)", __name__, exc_info=True)
 
 
 _GLOBAL_LOCK = threading.Lock()
@@ -258,5 +263,5 @@ def get_slims_bg_pool() -> BackgroundSlimsPool:
     global _GLOBAL_POOL
     with _GLOBAL_LOCK:
         if _GLOBAL_POOL is None or _GLOBAL_POOL.get_stats().get("closed"):
-            _GLOBAL_POOL = BackgroundSlimsPool(max_workers=4, max_pending=64)
+            _GLOBAL_POOL = BackgroundSlimsPool(max_workers=6, max_pending=96)
         return _GLOBAL_POOL

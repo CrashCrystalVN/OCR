@@ -1,0 +1,19 @@
+# BookSort AI - thư viện chạy ứng dụng (Python 3.12)
+# Cài PyTorch riêng theo GPU/CUDA của máy, ví dụ CUDA 12.1:
+#   pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
+numpy>=2.0
+opencv-python>=4.10
+pillow>=10.0
+easyocr>=1.7.2
+customtkinter>=5.2
+Flask>=3.0
+requests>=2.31
+pyserial>=3.5
+openpyxl>=3.1
+python-docx>=1.1
+pymupdf
+scikit-learn>=1.4
+scikit-image>=0.22
+google-generativeai>=0.8
+ollama>=0.3
+cryptography

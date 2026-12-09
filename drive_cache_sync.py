@@ -20,6 +20,9 @@ import threading
 import time
 
 import requests
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
 _BUNDLE_DIR = getattr(sys, "_MEIPASS", BASE_DIR)
@@ -233,7 +236,7 @@ class DriveCacheUploader:
             try:
                 self._log_fn(msg)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:236)", __name__, exc_info=True)
 
     def configure(
         self,

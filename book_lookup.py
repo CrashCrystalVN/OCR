@@ -24,6 +24,9 @@ import urllib3
 
 import debug_logger as dbglog
 from booksort.core.io_utils import atomic_write_json
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -215,7 +218,7 @@ class BookMetadataCache:
                 try:
                     self._save_timer.cancel()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:218)", __name__, exc_info=True)
                 self._save_timer = None
             if self._dirty:
                 self._write_disk_locked()
@@ -1113,7 +1116,7 @@ def lookup_official_vn_price(
                     "author": "",
                 })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1116)", __name__, exc_info=True)
         return cands
 
     def _fetch_tiki():
@@ -1144,7 +1147,7 @@ def lookup_official_vn_price(
                     "author": str(item.get("author_name") or "").strip(),
                 })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1147)", __name__, exc_info=True)
         return cands
 
     all_cands = []
@@ -1158,7 +1161,7 @@ def lookup_official_vn_price(
             try:
                 all_cands.extend(f.result())
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1161)", __name__, exc_info=True)
 
     if not all_cands:
         res = {"found": False, "price_vnd": 0, "source": "", "source_label": "", "matched_title": "", "url": "", "author": "", "from_cache": False}
@@ -1315,6 +1318,7 @@ def lookup_slims_web_match(
     cache: BookMetadataCache = None,
     get_fn=None,
     author: str = "",
+    curriculum: str = "",
 ) -> dict:
     """
     Tra cứu mạng đa nguồn (Tiki + PPDVN + NXB Kim Đồng/Nhã Nam + Google Books) kết hợp
@@ -1325,9 +1329,14 @@ def lookup_slims_web_match(
 
     q_title = " ".join(str(title or "").split()).strip()
     q_author = " ".join(str(author or "").split()).strip()
+    q_curr = str(curriculum or "").strip().lower()
     q_isbn = re.sub(r"[^0-9Xx]", "", str(isbn or "").strip())
     if not q_title and not q_isbn:
         return {"found": False, "sources": []}
+
+    def _is_ct2018_title(t_str: str) -> bool:
+        nt = _norm(t_str)
+        return any(k in nt for k in ("ket noi tri thuc", "chan troi sang tao", "canh dieu", "global success"))
 
     is_numeric_title = bool(q_title and re.sub(r"[\s\-Xx]", "", q_title).isdigit())
     eff_title = "" if is_numeric_title else q_title
@@ -1353,6 +1362,8 @@ def lookup_slims_web_match(
                 ctitle = str(item.get("name") or "").strip()
                 if not ctitle:
                     continue
+                if q_curr == "ct2006" and _is_ct2018_title(ctitle):
+                    continue
                 sc = _score_book_match(eff_title, ctitle) if eff_title else 0.72
                 if eff_title and sc < 0.58:
                     continue
@@ -1370,7 +1381,7 @@ def lookup_slims_web_match(
                     "url": f"https://tiki.vn/{u_path}" if u_path else "",
                 })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1381)", __name__, exc_info=True)
         return out
 
     def _search_sapo(domain: str, label: str):
@@ -1387,6 +1398,8 @@ def lookup_slims_web_match(
             for item in (data.get("results") or [])[:5]:
                 ctitle = str(item.get("title") or "").strip()
                 if not ctitle:
+                    continue
+                if q_curr == "ct2006" and _is_ct2018_title(ctitle):
                     continue
                 sc = _score_book_match(eff_title, ctitle)
                 if sc < 0.62:
@@ -1409,7 +1422,7 @@ def lookup_slims_web_match(
                     "url": f"https://{domain}{rel_url}" if rel_url.startswith("/") else rel_url,
                 })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1422)", __name__, exc_info=True)
         return out
 
     def _search_openlibrary_meta():
@@ -1445,7 +1458,7 @@ def lookup_slims_web_match(
                     "isbn": isbn13 or isbn10,
                 }
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1458)", __name__, exc_info=True)
         return {}
 
     is_vn_q = _is_vietnamese_text(eff_title) if eff_title else True
@@ -1470,9 +1483,11 @@ def lookup_slims_web_match(
             try:
                 cands.extend(f.result())
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1483)", __name__, exc_info=True)
         try:
             meta_res = f_meta.result() or {}
+            if q_curr == "ct2006" and meta_res.get("found") and _is_ct2018_title(meta_res.get("title") or ""):
+                meta_res = {}
         except Exception:
             meta_res = {}
         try:
@@ -1491,7 +1506,7 @@ def lookup_slims_web_match(
                     if int(getattr(r, "status_code", 0) or 0) == 200:
                         return u, getattr(r, "content", b"") or b""
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:1506)", __name__, exc_info=True)
                 return u, b""
 
             thumb_map = {}
@@ -1842,12 +1857,12 @@ def enrich_book_dossier(
                     try:
                         dossier["publish_year"] = int(ai["publish_year"])
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:1857)", __name__, exc_info=True)
                 if ai.get("page_count") and not dossier["page_count"]:
                     try:
                         dossier["page_count"] = int(ai["page_count"])
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:1862)", __name__, exc_info=True)
                 if ai.get("isbn") and not dossier["isbn"]:
                     dossier["isbn"] = str(ai["isbn"]).strip()
                 if ai.get("original_price") and not dossier["original_price"]:
@@ -1859,7 +1874,7 @@ def enrich_book_dossier(
                             dossier["price_vnd"] = pv
                             dossier["price_source"] = str(ai.get("price_source") or "catalog_ref")
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:1874)", __name__, exc_info=True)
                 if ai.get("subject"):
                     dossier["subject"] = str(ai["subject"]).strip()
                 if ai.get("grade"):

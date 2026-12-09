@@ -41,6 +41,8 @@ import camera_utils as cam_utils
 import firebase_sync as fbsync
 import library_db as ldb
 
+_LOG = logging.getLogger(__name__)
+
 BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
 SCANS_DIR = os.path.join(BASE_DIR, "scans")
 TEMPLATES_DIR = os.path.join(getattr(__import__("sys"), "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "web_templates")
@@ -557,7 +559,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
                     url_found = ("https://" + th[7:]) if th.startswith("http://") else th
                     break
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:560)", __name__, exc_info=True)
 
     # 3. OpenLibrary fallback
     if not url_found:
@@ -576,7 +578,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
                         url_found = f"https://covers.openlibrary.org/b/id/{cid}-M.jpg"
                         break
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:579)", __name__, exc_info=True)
 
     _ONLINE_COVER_CACHE[cache_key] = (now, url_found)
     return url_found, False
@@ -1094,14 +1096,49 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                         resp.headers["Content-Length"] = str(len(gz_data))
                         resp.vary.add("Accept-Encoding")
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1097)", __name__, exc_info=True)
         return resp
 
     @app.route("/")
     @app.route("/admin")
     @app.route("/index.html")
     def index():
-        return render_template("index.html")
+        q_ui = str(request.args.get("ui") or "").strip().lower()
+        if q_ui in ("classic", "refined"):
+            mode = q_ui
+        else:
+            cfg = _load_runtime_cfg(target_db.base_dir)
+            raw_m = str(cfg.get("web_ui_mode") or "refined").strip().lower()
+            mode = "classic" if raw_m == "classic" else "refined"
+        return render_template("index_classic.html" if mode == "classic" else "index.html")
+
+    @app.get("/api/web-ui-mode")
+    def api_get_web_ui_mode():
+        cfg = _load_runtime_cfg(target_db.base_dir)
+        raw_m = str(cfg.get("web_ui_mode") or "refined").strip().lower()
+        mode = "classic" if raw_m == "classic" else "refined"
+        return jsonify({"ok": True, "mode": mode})
+
+    @app.put("/api/web-ui-mode")
+    def api_set_web_ui_mode():
+        body = request.get_json(silent=True) or {}
+        mode = str(body.get("mode") or "").strip().lower()
+        if mode not in ("refined", "classic"):
+            return jsonify({"ok": False, "error": "Chế độ không hợp lệ (chỉ hỗ trợ refined / classic)"}), 400
+        cfg_path = os.path.join(target_db.base_dir, "config.json")
+        raw_cfg = _read_json(cfg_path, {})
+        if not isinstance(raw_cfg, dict):
+            raw_cfg = {}
+        raw_cfg["web_ui_mode"] = mode
+        try:
+            import gemini_vision as gv
+            gv.save_app_config(cfg_path, raw_cfg)
+        except Exception:
+            tmp = cfg_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(raw_cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, cfg_path)
+        return jsonify({"ok": True, "mode": mode})
 
     @app.route("/public")
     @app.route("/user")
@@ -1178,7 +1215,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             try:
                 target_db.update_scan_metadata(scan_id, {"thumbnail": cover_url})
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1216)", __name__, exc_info=True)
         return jsonify({"ok": True, "cover_url": cover_url, "cached": was_cached})
 
     @app.post("/api/books/import-from-scans")
@@ -1312,7 +1349,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         try:
             fbsync.schedule_judge_live_push(target_db)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:1350)", __name__, exc_info=True)
         return jsonify({"ok": True, "config": cfg_safe})
 
     # ---------------- BOOKS CRUD + GOOGLE BOOKS / PPDVN LOOKUP ----------------
@@ -1957,7 +1994,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                     with open(cfg_p, "w", encoding="utf-8") as _cf:
                         json.dump(raw_cfg, _cf, ensure_ascii=False, indent=2)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:1995)", __name__, exc_info=True)
         return jsonify({"ok": True, "settings": {
             "so_so_dktq": st["so_so_dktq"],
             "dkcb_prefix": st["dkcb_prefix"],
@@ -2031,7 +2068,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         )
         st = batch_mgr.get_state()
 
-        def _lookup_wrap(q_str: str, title: str = "", publisher: str = "", isbn: str = "", img_bgr=None):
+        def _lookup_wrap(q_str: str, title: str = "", publisher: str = "", isbn: str = "", img_bgr=None, author: str = "", curriculum: str = ""):
             try:
                 import book_lookup as _bl
                 import gemini_vision as _gv
@@ -2048,8 +2085,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                     publisher=str(publisher or "").strip(),
                     isbn=str(isbn or "").strip(),
                     google_books_api_key=gb_key,
-                    timeout=2.2,
+                    timeout=3.5,
                     cache=cache,
+                    author=str(author or "").strip(),
+                    curriculum=str(curriculum or "").strip(),
                 )
                 if web_res and web_res.get("found"):
                     return web_res
@@ -2062,7 +2101,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                         out_fast["author"] = ", ".join(str(a) for a in out_fast["authors"] if a)
                     return out_fast
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:2102)", __name__, exc_info=True)
             return None
 
         use_vision_raw = (request.form.get("use_vision", "") if request.form else "") or str(body.get("use_vision") if "use_vision" in body else "1")
@@ -2239,7 +2278,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 c = b13.get("code", "N01")
                 counts[c] = counts.get(c, 0) + 1
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:2279)", __name__, exc_info=True)
         bins_out = [{**b, "count": counts.get(b["code"], 0)} for b in _sx.STANDARD_13_BINS]
         return jsonify({"ok": True, "bins": bins_out, "counts": counts})
 
@@ -2435,9 +2474,9 @@ def ensure_dashboard_running(host: str = "127.0.0.1", port: int = 8080, open_bro
                     try:
                         fbsync.schedule_judge_live_push()
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:2475)", __name__, exc_info=True)
                 except OSError:
-                    pass  # Port đã được server chạy sẵn từ trước
+                    _LOG.debug("Bỏ qua lỗi (%s:2477)", __name__, exc_info=True)
     if open_browser:
         webbrowser.open(url)
     return url
@@ -2453,11 +2492,11 @@ def stop_dashboard_server():
         try:
             srv.shutdown()
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:2493)", __name__, exc_info=True)
         try:
             srv.server_close()
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:2497)", __name__, exc_info=True)
 
 
 def main():
@@ -2475,7 +2514,7 @@ def main():
     display_url = f"http://127.0.0.1:{args.port}" if args.host == "0.0.0.0" else url
 
     print("================================================================")
-    print(f"  BookSort AI Smart Library Web Database (SQLite WAL)")
+    print("  BookSort AI Smart Library Web Database (SQLite WAL)")
     print(f"  1. Ban Quan Tri / Kiem Duyet (Admin/Dev): {display_url}/admin")
     print(f"  2. Ban Cong Khai Ban Doc (Public User):   {display_url}/public")
     print(f"  3. Man hinh Ban Giam Khao (Chi xem):      {display_url}/judge")

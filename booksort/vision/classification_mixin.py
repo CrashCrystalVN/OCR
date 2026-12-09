@@ -7,6 +7,7 @@ import os
 import queue
 import re
 import statistics
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +32,9 @@ from booksort.ui.theme import (
     MAX_HISTORY_ITEMS,
     STALE_FRAME_SEC,
 )
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 class ClassificationPipelineMixin:
@@ -57,7 +61,7 @@ class ClassificationPipelineMixin:
                         if (n_cb + n_seed) > 0 and not getattr(self, "_closing", False):
                             self.log_ai(f"[Local AI] Đã nạp {n_cb} mẫu lịch sử + {n_seed} bìa SGK chuẩn vào Bộ nhớ Thị giác")
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:60)", __name__, exc_info=True)
                 threading.Thread(target=_load_cb_bg, daemon=True).start()
             if getattr(self, "enable_local_llm", False) and os.environ.get("BOOKSORT_DISABLE_LOCAL_LLM") != "1":
                 def _prewarm_llm_bg():
@@ -67,7 +71,7 @@ class ClassificationPipelineMixin:
                             if not getattr(self, "_closing", False):
                                 self.log_ai(f"[Local AI] Đã kết nối mô hình ngữ nghĩa cục bộ {m_name}")
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:70)", __name__, exc_info=True)
                 threading.Thread(target=_prewarm_llm_bg, daemon=True).start()
         if self.gemini_api_key:
             threading.Thread(target=gv.prewarm_gemini_connection, daemon=True).start()
@@ -134,8 +138,13 @@ class ClassificationPipelineMixin:
             self.log_ai(f"Đang nạp EasyOCR ({'GPU CUDA' if self.gpu_active else 'CPU'})...")
             import easyocr
             self.reader = easyocr.Reader(["vi", "en"], gpu=self.gpu_active, quantize=False)
-            _ft_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_easyocr", "latin_g2_finetuned.pth")
-            if os.path.exists(_ft_path):
+            _ft_cands = [
+                os.path.join(getattr(core, "BASE_DIR", ""), "training_easyocr", "latin_g2_finetuned.pth"),
+                os.path.join(getattr(sys, "_MEIPASS", "") or "", "training_easyocr", "latin_g2_finetuned.pth"),
+                os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "training_easyocr", "latin_g2_finetuned.pth"),
+            ]
+            _ft_path = next((p for p in _ft_cands if p and os.path.exists(p)), "")
+            if _ft_path:
                 try:
                     import torch
                     _rec = self.reader.recognizer.module if hasattr(self.reader.recognizer, "module") else self.reader.recognizer
@@ -147,13 +156,13 @@ class ClassificationPipelineMixin:
                 _warm = np.zeros((128, 128, 3), dtype=np.uint8)
                 self.reader.readtext(_warm, detail=0, paragraph=False, canvas_size=448)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:155)", __name__, exc_info=True)
             try:
                 _cnn = getattr(self, "cover_cnn", None)
                 if _cnn is not None and hasattr(_cnn, "warmup"):
                     _cnn.warmup()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:161)", __name__, exc_info=True)
             self.models_ready.set()
             eng = "GPU CUDA" if self.gpu_active else "CPU"
             has_ck = self._has_cloud_key()
@@ -309,7 +318,7 @@ class ClassificationPipelineMixin:
                 if self._lookup_vision_cache(frame) is not None:
                     return None
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:317)", __name__, exc_info=True)
         ref_ts = float(captured_at) if float(captured_at or 0.0) > 0.0 else time.monotonic()
         if getattr(self, "cam_run", False) and frame_ts > 0.0 and max(0.0, ref_ts - frame_ts) > STALE_FRAME_SEC:
             return None
@@ -567,7 +576,13 @@ class ClassificationPipelineMixin:
                 if x1 > x0 and y1 > y0:
                     crop = frame[y0:y1, x0:x1]
                     return custom_roi, crop
-        box, _, crop = core.locate_book(frame, roi_mode=getattr(self, "roi_mode", "auto"), scan_zone=sz, zone_frac=zf)
+        box, _, crop = core.locate_book(
+            frame,
+            roi_mode=getattr(self, "roi_mode", "auto"),
+            scan_zone=sz,
+            zone_frac=zf,
+            bg_ref=getattr(self, "_bg_ref_frame", None),
+        )
         return box, crop
 
     def _ocr_one(self, frame, custom_roi=None, fast_single_pass=None, budget_override=None, skip_angles=None):
@@ -590,7 +605,7 @@ class ClassificationPipelineMixin:
                 if 0.5 < lap_var < 62.0:
                     return {"text": "", "conf": 0.0, "crop": zone_frame, "box": box, "debug_code": "SKIP_BLUR_HYBRID"}
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:604)", __name__, exc_info=True)
 
         use_sp = is_hybrid if fast_single_pass is None else bool(fast_single_pass)
         budget_sec = float(budget_override) if budget_override is not None else (0.48 if use_sp else 2.0)
@@ -911,7 +926,7 @@ class ClassificationPipelineMixin:
             while len(cache) > max_items:
                 cache.pop(0)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:925)", __name__, exc_info=True)
 
     def _mode3_extra_stop_intent(self) -> tuple[bool, bool]:
         """Phân tích ghi chú thêm Mode 3 để biết có yêu cầu DỪNG BĂNG TẢI cho sách ngoài 3 ngăn / vật lạ hay không."""
@@ -1022,7 +1037,7 @@ class ClassificationPipelineMixin:
                     try:
                         tm.cancel()
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:1036)", __name__, exc_info=True)
                     cleared_total += 1
                     if getattr(tm, "_from_esp", False):
                         cleared_esp += 1
@@ -1484,8 +1499,8 @@ class ClassificationPipelineMixin:
             else copy.deepcopy(getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
         )
         ac = cr.get("active_class", "10/1")
-        cc = (cr.get("classes") or {}).get(ac, {})
-        dm = (cr.get("done") or {}).get(ac, {})
+        (cr.get("classes") or {}).get(ac, {})
+        (cr.get("done") or {}).get(ac, {})
         combined = " ".join(p for p in (text, subject, grade) if p).strip()
         if hasattr(core, "evaluate_mode6_decision"):
             hit = core.evaluate_mode6_decision(subject=subject, grade=grade, raw_text=combined, class_rules=cr)
@@ -1550,7 +1565,7 @@ class ClassificationPipelineMixin:
             try:
                 ldb.get_db().set_inventory(subj, gr, delta=1)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1564)", __name__, exc_info=True)
             self.ui_q.put(("refresh_inv", None))
         if getattr(self, "active_mode", "mode1") == "mode6" and route in ("1R", "2R", "PASS") and hasattr(core, "increment_mode6_done"):
             try:
@@ -1559,7 +1574,7 @@ class ClassificationPipelineMixin:
                 core.apply_class_rules_to_modes(self.class_rules)
                 self._save_config()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1573)", __name__, exc_info=True)
             uiq = getattr(self, "ui_q", None)
             if uiq is not None:
                 uiq.put(("refresh_mode6", None))
@@ -1579,7 +1594,7 @@ class ClassificationPipelineMixin:
                 if store is not None and hasattr(store, "add"):
                     store.add(text, route, src="auto", mode_key=getattr(self, "active_mode", "mode1"))
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1593)", __name__, exc_info=True)
             try:
                 cb = getattr(self, "cover_bank", None)
                 src_vis = log_crop if (log_crop is not None and getattr(log_crop, "size", 0) > 0) else store_cache_crop
@@ -1590,7 +1605,7 @@ class ClassificationPipelineMixin:
                     if tight_c is not None:
                         cb.add_cover(tight_c, text, conf=conf)
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:1604)", __name__, exc_info=True)
         self._append_scan_log(scan, log_crop)
         self.ui_q.put(("result", scan))
         self.ui_q.put(("stats", None))
@@ -1866,7 +1881,7 @@ class ClassificationPipelineMixin:
                             if nb_chk.get("high_conf") and nb_chk.get("status") in ("REJECT", "EMPTY"):
                                 nb_ok = False
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:1880)", __name__, exc_info=True)
                     if nb_ok:
                         pre_cnn_tried = True
                         is_pre_ng = (pre_ng_crop is not None and cnn_src is pre_ng_crop)
@@ -2101,7 +2116,7 @@ class ClassificationPipelineMixin:
                         via = via_ng if via_ng not in ("Mặc định", "Không có chữ") else "EasyOCR (ROI)"
                         meaningful_txt = True
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:2115)", __name__, exc_info=True)
                 if (via in ("Mặc định", "Không có chữ", "EasyOCR (ROI)")) and self.active_mode in ("mode1", "mode4", "mode6") and hasattr(core, "probe_badge_multirot"):
                     bgr_gr = core.probe_badge_multirot(self.reader, ng_crop, max_sec=0.06)
                     if bgr_gr:

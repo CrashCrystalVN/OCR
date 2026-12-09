@@ -3,6 +3,9 @@
 
 import copy
 from dataclasses import dataclass, field
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass
@@ -30,6 +33,8 @@ class AppConfig:
     drive_idle_delay_sec: float = 10.0
     drive_delete_local: bool = True
     preferred_ocr_angle: int = 0
+    app_ui_mode: str = "refined"
+    web_ui_mode: str = "refined"
     custom_rules: dict = field(default_factory=dict)
 
 
@@ -110,7 +115,7 @@ def collect_app_config(app, core_mod, gv_mod, cam_utils_mod, dsync_mod) -> dict:
             if t >= 2.0:
                 app.gemini_timeout = min(60.0, t)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:115)", __name__, exc_info=True)
     if hasattr(app, "gbooks_key_entry"):
         app.google_books_api_key = app.gbooks_key_entry.get().strip()
     if hasattr(app, "drive_sync_switch"):
@@ -140,4 +145,8 @@ def collect_app_config(app, core_mod, gv_mod, cam_utils_mod, dsync_mod) -> dict:
     cfg["drive_idle_delay_sec"] = _safe_float(getattr(app, "drive_idle_delay_sec", cfg.get("drive_idle_delay_sec", defaults.drive_idle_delay_sec)), defaults.drive_idle_delay_sec)
     cfg["drive_delete_local"] = bool(getattr(app, "drive_delete_local", cfg.get("drive_delete_local", defaults.drive_delete_local)))
     cfg["preferred_ocr_angle"] = _safe_int(getattr(app, "_preferred_ocr_angle", cfg.get("preferred_ocr_angle", defaults.preferred_ocr_angle)), defaults.preferred_ocr_angle)
+    raw_ui_mode = str(getattr(app, "web_ui_mode", cfg.get("web_ui_mode", defaults.web_ui_mode)) or defaults.web_ui_mode).strip().lower()
+    cfg["web_ui_mode"] = "classic" if raw_ui_mode == "classic" else "refined"
+    raw_app_mode = str(getattr(app, "app_ui_mode", cfg.get("app_ui_mode", defaults.app_ui_mode)) or defaults.app_ui_mode).strip().lower()
+    cfg["app_ui_mode"] = "classic" if raw_app_mode == "classic" else "refined"
     return cfg

@@ -33,6 +33,9 @@ from booksort.ui.theme import (
     PREVIEW_STALE_SEC,
     PREVIEW_W,
 )
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 class CameraPreviewMixin:
@@ -214,7 +217,7 @@ class CameraPreviewMixin:
                     if rel_t.is_alive():
                         rel_t.join(timeout=0.8)
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:217)", __name__, exc_info=True)
             cap = None
             try:
                 if isinstance(src, str):
@@ -227,7 +230,7 @@ class CameraPreviewMixin:
                             try:
                                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                             except Exception:
-                                pass
+                                _LOG.debug("Bỏ qua lỗi (%s:230)", __name__, exc_info=True)
                 else:
                     cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
                     if not cap.isOpened():
@@ -243,7 +246,7 @@ class CameraPreviewMixin:
                             try:
                                 cap.set(prop, val)
                             except Exception:
-                                pass
+                                _LOG.debug("Bỏ qua lỗi (%s:246)", __name__, exc_info=True)
             except Exception as e:
                 if seq == getattr(self, "_cam_open_seq", seq):
                     self._opening_cam_idx = None
@@ -255,7 +258,7 @@ class CameraPreviewMixin:
                     try:
                         cap.release()
                     except Exception:
-                        pass
+                        _LOG.debug("Bỏ qua lỗi (%s:258)", __name__, exc_info=True)
                 return
 
             if cap is None or not cap.isOpened():
@@ -291,7 +294,7 @@ class CameraPreviewMixin:
                 try:
                     c.release()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:294)", __name__, exc_info=True)
 
             t_rel = threading.Thread(target=_release_bg, args=(old_cap,), daemon=True)
             self._cam_release_thread = t_rel
@@ -320,7 +323,7 @@ class CameraPreviewMixin:
                         try:
                             self.root.after(600, self.open_camera)
                         except Exception:
-                            pass
+                            _LOG.debug("Bỏ qua lỗi (%s:323)", __name__, exc_info=True)
                     break
                 time.sleep(0.03)
 
@@ -355,7 +358,7 @@ class CameraPreviewMixin:
                 if getattr(self, "ai_engine", "hybrid") == "gemini":
                     roi_lbl = "Toàn T1 (Cloud)"
                 else:
-                    roi_lbl = {"auto": "Tự động", "center": "Trung tâm", "full": "Toàn khung"}.get(self.roi_mode, "Tự động")
+                    roi_lbl = {"auto": "Tự động", "bg_sub": "Tách nền ΔLab", "center": "Trung tâm", "full": "Toàn khung"}.get(self.roi_mode, "Tự động")
                 zone_lbl = {
                     "bottom": "Dưới",
                     "top": "Trên",
@@ -405,10 +408,15 @@ class CameraPreviewMixin:
                     lbl_y = max(18, zy + 18) if (zy + 22) < new_h else max(14, new_h - 6)
                     cv2.putText(prev, "TRAM 1", (zx + 8, lbl_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (94, 212, 110), 2)
 
-                if self._active_page == "operate" and self.roi_mode == "auto" and getattr(self, "ai_engine", "hybrid") != "gemini":
+                if self._active_page == "operate" and self.roi_mode in ("auto", "bg_sub") and getattr(self, "ai_engine", "hybrid") != "gemini":
                     self._preview_tick = int(getattr(self, "_preview_tick", 0)) + 1
                     if self._preview_tick % 2 == 1 or self.smooth_box is None:
-                        box = core.find_book_roi_fast(prev, self.smooth_box, scan_zone=sz, zone_frac=zf)
+                        if self.roi_mode == "bg_sub" and getattr(self, "_bg_ref_frame", None) is not None:
+                            box = core.find_book_roi_bg_sub(prev, self._bg_ref_frame, scan_zone=sz, zone_frac=zf)
+                            if box is None:
+                                box = core.find_book_roi_fast(prev, self.smooth_box, scan_zone=sz, zone_frac=zf)
+                        else:
+                            box = core.find_book_roi_fast(prev, self.smooth_box, scan_zone=sz, zone_frac=zf)
                         if box is not None:
                             self.lost_frames = 0
                             if self.smooth_box is None:
@@ -459,13 +467,18 @@ class CameraPreviewMixin:
                     self.slims_cam_label.configure(image=s_img)
                     self._cur_slims_cam_img = s_img
                 else:
-                    img = ctk.CTkImage(pil_rgb, size=(PREVIEW_DISP_W, PREVIEW_DISP_H))
-                    self.cam_label.configure(image=img)
-                    self._cur_cam_img = img
+                    if getattr(self, "app_ui_mode", "refined") == "refined" and hasattr(self, "refined_cam_label"):
+                        r_img = ctk.CTkImage(pil_rgb, size=(680, 382))
+                        self.refined_cam_label.configure(image=r_img)
+                        self._cur_ref_cam_img = r_img
+                    else:
+                        img = ctk.CTkImage(pil_rgb, size=(PREVIEW_DISP_W, PREVIEW_DISP_H))
+                        self.cam_label.configure(image=img)
+                        self._cur_cam_img = img
                 self._last_preview_fid = drawn_fid
                 self._last_preview_zone_sig = zone_sig
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:478)", __name__, exc_info=True)
         finally:
             if not getattr(self, "_closing", False) and getattr(self, "root", None) is not None:
                 self._preview_job = self.root.after(40, self._update_preview)

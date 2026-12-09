@@ -161,7 +161,7 @@ def main():
         except Exception:
             continue
     acc = (ok / tot * 100) if tot else 0.0
-    print(f"=== KET QUA 100 CUON SGK VIET NAM (HANH TRANG SO - STREAM RAM) ===")
+    print("=== KET QUA 100 CUON SGK VIET NAM (HANH TRANG SO - STREAM RAM) ===")
     print(f"  sgk_vn (100 cuon doc nhat): {acc:.1f}% ({ok}/{tot})")
 
 

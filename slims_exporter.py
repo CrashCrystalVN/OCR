@@ -23,6 +23,9 @@ import os
 import re
 import unicodedata
 from typing import Any, Iterable
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 SLIMS_BIBLIO_HEADERS = [
     "Mã ĐKCB",
@@ -460,6 +463,7 @@ def _match_signature(text: str) -> dict:
     t = t.replace("tap mot", "tap 1").replace("tap hai", "tap 2")
     is_cd = "chuyen de" in t
     is_sbt = bool(re.search(r"\b(sbt|sach bai tap|bai tap|tham khao|on thi|luyen thi|de thi|nang cao|boi duong)\b", t))
+    is_ct2006 = bool(re.search(r"\b(dai so|hinh hoc|giai tich|ct2006|chuong trinh cu|giao duc cong dan|gdcd)\b", t))
     series = ""
     if "ket noi tri thuc" in t:
         series = "kntt"
@@ -506,7 +510,7 @@ def _match_signature(text: str) -> dict:
         if kw in t:
             sub_topic = kw
             break
-    return {"is_cd": is_cd, "is_sbt": is_sbt, "series": series, "grade": grade, "vol": vol, "subj": subj, "sub_topic": sub_topic, "norm": t}
+    return {"is_cd": is_cd, "is_sbt": is_sbt, "is_ct2006": is_ct2006, "series": series, "grade": grade, "vol": vol, "subj": subj, "sub_topic": sub_topic, "norm": t}
 
 
 def match_scanned_book_to_invoice(ocr_text: str, items: list[dict] | None = None) -> dict | None:
@@ -531,6 +535,8 @@ def match_scanned_book_to_invoice(ocr_text: str, items: list[dict] | None = None
         if sig["grade"] and q["grade"] != sig["grade"]:
             continue
         if q["is_cd"] != sig["is_cd"]:
+            continue
+        if q.get("is_ct2006") and sig["series"] in ("kntt", "ctst", "cd"):
             continue
         if q["series"] and sig["series"] and q["series"] != sig["series"]:
             continue
@@ -804,7 +810,7 @@ def build_slims_from_db(
                 qty = max(1, int(row_dict.get("Số bản") or qty))
                 row_dict["Số bản"] = qty
             except (TypeError, ValueError):
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:810)", __name__, exc_info=True)
         biblio_rows.append(row_dict)
 
         saved_dkcb = str(row_dict.get("Mã ĐKCB") or "").strip().upper()

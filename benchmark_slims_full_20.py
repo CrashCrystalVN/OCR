@@ -34,6 +34,9 @@ import book_lookup as blookup
 import gemini_vision as gv
 import library_digitization as ld
 from booksort.core.shelf_locator import resolve_shelf_location
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_CSV = os.path.join(BASE_DIR, "benchmark_slims_full_20_results.csv")
@@ -291,7 +294,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                             "fallback_url": thumb,
                         })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:294)", __name__, exc_info=True)
 
     rng.shuffle(tiki_pool)
     for it in tiki_pool:
@@ -371,7 +374,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                                 "fallback_url": thumb.replace("http://", "https://"),
                             })
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:374)", __name__, exc_info=True)
         rng.shuffle(gb_pool)
         pub_counts: dict[str, int] = {}
         for it in gb_pool:
@@ -479,7 +482,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                             "url": f"https://covers.openlibrary.org/b/id/{cid}-L.jpg",
                         })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:482)", __name__, exc_info=True)
 
     rng.shuffle(ol_pool)
     ol_added = 0
@@ -500,7 +503,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                         it["expected_publishers"] = ed_pubs + [p for p in it["expected_publishers"] if p not in ed_pubs]
                         it["expected_publisher"] = ed_pubs[0]
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:503)", __name__, exc_info=True)
         it["img"] = img
         items.append(it)
         seen_titles.add(nt)

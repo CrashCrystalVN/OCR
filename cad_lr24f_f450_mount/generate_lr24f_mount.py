@@ -503,13 +503,6 @@ def generate_preview(base: trimesh.Trimesh, cap: trimesh.Trimesh, shim_a: trimes
     ax3 = fig.add_subplot(2, 2, 3, facecolor="#ffffff")
     ax3.set_aspect("equal")
     # Base cross section at Y=0
-    base_xz = [
-        (-19.2, 0.0), (19.2, 0.0), (19.2, 5.5), (12.1, 5.5),
-        (12.1, 17.2), (12.9, 18.0), (12.9, 18.4), (10.5, 18.4),
-        (9.7, 17.3), (10.3, 16.7), (10.3, 5.5), (-10.3, 5.5),
-        (-9.7, 17.3), (-10.5, 18.4), (-12.9, 18.4), (-12.9, 18.0),
-        (-12.1, 17.2), (-12.1, 5.5), (-19.2, 5.5),
-    ]
     # Better crisp polygon splitting left/right walls cleanly
     ax3.add_patch(mpatches.Rectangle((-19.2, 0.0), 38.4, 5.5, fc="#bae6fd", ec="#0369a1", lw=1.4, label="Base_Mount"))
     for sgn in (-1, 1):
@@ -626,7 +619,7 @@ def main() -> None:
     # Interference check 1: LR24-F envelope (Z=5.50..16.50, excluding snap overhang >=16.70) vs Base_Mount
     inter_lr = trimesh.boolean.intersection([base, lr_env], engine="manifold")
     vol_lr = float(inter_lr.volume) if len(inter_lr.faces) else 0.0
-    print(f"=== INTERFERENCE CHECK ===")
+    print("=== INTERFERENCE CHECK ===")
     print(f"  LR24-F vs Base_Mount overlap volume: {vol_lr:.4f} mm^3 (must be 0.0000)")
     assert vol_lr < 1e-3, f"LR24-F interference detected: {vol_lr} mm^3!"
 

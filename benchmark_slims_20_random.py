@@ -23,6 +23,9 @@ import requests
 
 import gemini_vision as gv
 from booksort.core.shelf_locator import resolve_shelf_location
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_CSV = os.path.join(BASE_DIR, "benchmark_slims_20_random_results.csv")
@@ -95,7 +98,7 @@ def gather_20_random_books(seed: int = 20261208) -> list[dict]:
                         # lấy ảnh kích thước lớn hơn một chút nếu có thể
                         tiki_pool.append({"source": "Tiki", "expected_title": nm, "url": thumb})
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:98)", __name__, exc_info=True)
     rng.shuffle(tiki_pool)
     seen_titles = set()
     for it in tiki_pool:
@@ -156,7 +159,7 @@ def gather_20_random_books(seed: int = 20261208) -> list[dict]:
                             "url": f"https://covers.openlibrary.org/b/id/{cid}-L.jpg",
                         })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:159)", __name__, exc_info=True)
     rng.shuffle(ol_pool)
     ol_added = 0
     for it in ol_pool:

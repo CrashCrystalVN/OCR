@@ -14,6 +14,9 @@ Khi người dùng bấm đúp vào biểu tượng BookSort AI trên Desktop:
 import multiprocessing
 import os
 import sys
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 def _resolve_data_dir() -> str:
@@ -64,7 +67,7 @@ def main():
     try:
         db.sync_legacy_files()
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:67)", __name__, exc_info=True)
 
     # Tự động khởi chạy nền Web Database Server ở tiến trình riêng (giải phóng GIL cho Camera/ESP32)
     # Cần chạy chung tiến trình thì đặt BOOKSORT_DASHBOARD_INPROCESS=1; cần LAN thì đặt BOOKSORT_DASHBOARD_HOST=0.0.0.0
@@ -84,14 +87,14 @@ def main():
             dash_host = (os.environ.get("BOOKSORT_DASHBOARD_HOST") or "127.0.0.1").strip() or "127.0.0.1"
             dash.ensure_dashboard_running(host=dash_host, port=8080, open_browser=False)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:87)", __name__, exc_info=True)
 
     # Khởi chạy sẵn Phone Cam Server nội bộ (0% GPU) để sẵn sàng kết nối điện thoại bất cứ lúc nào
     try:
         import phone_cam_server as pcs
         pcs.ensure_phone_cam_running()
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:94)", __name__, exc_info=True)
 
     # Mở giao diện Desktop BookSort AI kèm icon ứng dụng
     root = ctk.CTk()
@@ -105,7 +108,7 @@ def main():
                 root.iconbitmap(ico)
                 break
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:108)", __name__, exc_info=True)
 
     try:
         ui.ModernBookSortApp(root)

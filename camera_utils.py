@@ -9,9 +9,13 @@ từ Windows DirectShow (qua pygrabber) để người dùng chọn trực tiế
 import json
 import re
 import sys
+import time
 import urllib.request
 
 import cv2
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 
 def _silence_opencv_logs():
@@ -19,7 +23,7 @@ def _silence_opencv_logs():
         if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
             cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:23)", __name__, exc_info=True)
 
 
 def parse_camera_source(value, default=0):
@@ -57,7 +61,7 @@ def probe_phone_cam_stream(health_url: str = "http://127.0.0.1:8444/health", tim
                 "height": h,
             }
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:61)", __name__, exc_info=True)
     try:
         req = urllib.request.Request(health_url, headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -120,7 +124,7 @@ def list_directshow_devices() -> list:
         comtypes.CoInitialize()
         com_inited = True
     except Exception:
-        pass
+        _LOG.debug("Bỏ qua lỗi (%s:124)", __name__, exc_info=True)
 
     try:
         from pygrabber.dshow_graph import FilterGraph
@@ -133,7 +137,7 @@ def list_directshow_devices() -> list:
             try:
                 comtypes_mod.CoUninitialize()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:137)", __name__, exc_info=True)
 
 
 def detect_available_cameras(
@@ -194,7 +198,7 @@ def detect_available_cameras(
                     if cap is not None:
                         cap.release()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:198)", __name__, exc_info=True)
                 cap = cv2.VideoCapture(idx)
             if cap is not None and cap.isOpened():
                 ok, frame = False, None
@@ -213,13 +217,13 @@ def detect_available_cameras(
                         "height": int(h),
                     })
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:217)", __name__, exc_info=True)
         finally:
             if cap is not None:
                 try:
                     cap.release()
                 except Exception:
-                    pass
+                    _LOG.debug("Bỏ qua lỗi (%s:223)", __name__, exc_info=True)
 
     if list_devices_fn is None and video_capture_fn is None:
         phone_cam = probe_phone_cam_stream()

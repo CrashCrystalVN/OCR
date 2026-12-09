@@ -20,6 +20,9 @@ import queue
 import threading    
 import tkinter as tk
 from tkinter import ttk, messagebox
+import logging
+
+_LOG = logging.getLogger(__name__)
 
 try:
     import serial
@@ -98,7 +101,7 @@ class ServoCalibratorApp:
                 with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                     cfg.update(json.load(f))
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:101)", __name__, exc_info=True)
         return cfg
 
     def _save_config(self):
@@ -639,7 +642,7 @@ class ServoCalibratorApp:
             try:
                 ser.close()
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:642)", __name__, exc_info=True)
         self.btn_connect.configure(text="Kết nối", style="Primary.TButton")
         self.lbl_hw_status.configure(text="Chưa kết nối", fg="#f87171")
         self.log("Đã ngắt kết nối Serial")
@@ -691,7 +694,7 @@ class ServoCalibratorApp:
                     if self.ser is payload:
                         self.disconnect_serial()
         except queue.Empty:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:694)", __name__, exc_info=True)
         self.root.after(50, self._poll_serial_q)
 
     def _handle_serial_data(self, text: str):
@@ -729,7 +732,7 @@ class ServoCalibratorApp:
                             self.s2_close_angle.set(lims[2])
                             self.s2_open_angle.set(lims[3])
             except Exception:
-                pass
+                _LOG.debug("Bỏ qua lỗi (%s:732)", __name__, exc_info=True)
 
     def log(self, msg: str):
         ts = time.strftime("%H:%M:%S")
@@ -743,7 +746,7 @@ class ServoCalibratorApp:
 
 def main():
     root = tk.Tk()
-    app = ServoCalibratorApp(root)
+    ServoCalibratorApp(root)
     root.mainloop()
 
 

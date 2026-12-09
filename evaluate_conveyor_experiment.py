@@ -20,6 +20,9 @@ import os
 import statistics
 
 import matplotlib
+import logging
+
+_LOG = logging.getLogger(__name__)
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -58,7 +61,7 @@ def evaluate_rows(rows: list) -> dict:
             if ms > 0:
                 latencies.append(ms)
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi (%s:61)", __name__, exc_info=True)
 
     per_class = {}
     precs, recs, f1s = [], [], []

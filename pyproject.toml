@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 140
+target-version = "py312"
+extend-exclude = ["build", "dist", "platform-tools", "training_easyocr/runs", "New folder"]
+
+[tool.ruff.lint]
+# F: pyflakes (lỗi thật), E9: lỗi cú pháp, BLE: bắt `except Exception` quá rộng,
+# S110: `except ...: pass` nuốt lỗi âm thầm, E722: bare except
+select = ["F", "E9", "E722", "BLE", "S110"]
+ignore = ["F401"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["BLE", "S110"]

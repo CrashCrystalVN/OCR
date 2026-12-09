@@ -26,6 +26,10 @@ def build_exe():
     gs_path = os.path.join(BASE_DIR, "google_apps_script_drive_upload.gs")
     if os.path.isfile(gs_path):
         extra_datas.extend(["--add-data", f"{gs_path};."])
+    for mdl_name in ("latin_g2_finetuned.pth", "cover_mobilenetv3.pth"):
+        mdl_path = os.path.join(BASE_DIR, "training_easyocr", mdl_name)
+        if os.path.isfile(mdl_path):
+            extra_datas.extend(["--add-data", f"{mdl_path};training_easyocr"])
 
     extra_pkgs = []
     if importlib.util.find_spec("rapidocr_onnxruntime") is not None:

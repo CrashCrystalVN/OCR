@@ -31,7 +31,7 @@
 ---
 
 ## 4. Kết quả kiểm thử đã chạy (theo dữ liệu đo thực tế)
-- **Kiểm thử phần mềm**: `python -m unittest discover -s tests -v` -> **`73/73` tests pass** (`11.448s`).
+- **Kiểm thử phần mềm**: `python -m unittest discover -s tests -v` -> **`152/152` tests pass**.
 - **So sánh Cloud Vision qua OpenRouter** (trên 6 ảnh chụp thật từ `firebase_hosting/scans/`):
   - `google/gemma-4-26b-a4b-it`: `6/6` thành công, độ trễ TB `1473 ms`, ít ảo giác khi ảnh thiếu chữ.
   - `qwen/qwen3.8-flash`: `6/6` thành công, độ trễ TB `1779 ms`, đọc tốt nhất ở ảnh mờ/cắt mép.
