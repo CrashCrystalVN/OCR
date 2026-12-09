@@ -1,0 +1,49 @@
+# Bí mật, cấu hình cục bộ & môi trường
+secrets.local.json
+.env
+.env.*
+config.json
+
+# Cơ sở dữ liệu & dữ liệu quét thực tế
+*.db
+*.db-wal
+*.db-shm
+scan_log.csv
+scans/
+backups/
+
+# Nhật ký & file tạm
+*.log
+*.log.*
+scan_log.csv.*
+
+# Firebase Admin snapshot nội bộ không đẩy lên host công khai
+firebase_hosting/admin/
+firebase_hosting/admin_snapshot.json
+
+# Python / PyInstaller / Công cụ cục bộ
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+.pytest_cache/
+platform-tools/
+
+# Hình ảnh (loại trừ theo yêu cầu)
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.svg
+*.bmp
+*.ico
+*.tif
+*.tiff
+*.heic
+*.raw
+*.psd
+
+# File tạm Office
+~$*

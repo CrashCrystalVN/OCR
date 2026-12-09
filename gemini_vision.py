@@ -1,0 +1,2533 @@
+# -*- coding: utf-8 -*-
+"""
+gemini_vision.py - Tích hợp Google Gemini Vision API (Cloud) cho BookSort AI.
+
+Chức năng:
+  - Trích xuất vùng ảnh sách (ROI) từ camera và mã hóa JPEG/Base64.
+  - Tạo prompt phân loại theo chế độ đang hoạt động (mode1..mode4) & custom_rules.
+  - Gửi ảnh trực tiếp lên Google Gemini Vision REST API với timeout & xử lý lỗi an toàn.
+  - Ánh xạ kết quả JSON về lệnh băng tải chuẩn: '1R', '2R', 'PASS'.
+  - Nạp và lưu cấu hình (bao gồm gemini_api_key, gemini_model, gemini_timeout) vào config.json.
+"""
+
+import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import copy
+import json
+import math
+import os
+import re
+import threading
+import time
+
+import cv2
+import requests
+from requests.adapters import HTTPAdapter
+
+import app_gui_ocr as core
+import debug_logger as dbglog
+
+_GEMINI_SESSION = requests.Session()
+_GEMINI_ADAPTER = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+_GEMINI_SESSION.mount("https://", _GEMINI_ADAPTER)
+_GEMINI_SESSION.mount("http://", _GEMINI_ADAPTER)
+
+DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
+DEPRECATED_GEMINI_MODELS = {
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+}
+GEMINI_MODELS = [
+    "gemini-flash-lite-latest",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+]
+MODEL_FALLBACK_POOL = (
+    "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+)
+OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+OPENROUTER_MODELS_LIST_URL = "https://openrouter.ai/api/v1/models"
+DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash-lite"
+DEFAULT_MODE3_OPENROUTER_MODEL = "google/gemma-4-26b-a4b-it"
+DEFAULT_SLIMS_OPENROUTER_MODEL = "google/gemini-3.1-flash-lite"
+SECRETS_FILENAME = "secrets.local.json"
+SECRET_CONFIG_KEYS = (
+    "gemini_api_key",
+    "openrouter_api_key",
+    "google_books_api_key",
+    "drive_webhook_token",
+    "admin_pin",
+)
+_SECRET_ENV_MAP = {
+    "gemini_api_key": "GEMINI_API_KEY",
+    "openrouter_api_key": "OPENROUTER_API_KEY",
+    "google_books_api_key": "GOOGLE_BOOKS_API_KEY",
+    "drive_webhook_token": "BOOKSORT_DRIVE_TOKEN",
+    "admin_pin": "BOOKSORT_ADMIN_PIN",
+}
+
+
+def secrets_file_for_config(config_path: str = None) -> str:
+    """Đường dẫn tệp secrets.local.json nằm cùng thư mục với config.json."""
+    path = os.path.abspath(config_path or core.CONFIG_FILE)
+    return os.path.join(os.path.dirname(path), SECRETS_FILENAME)
+OPENROUTER_MODELS = [
+    "google/gemini-decision-1",
+    "google/gemini-2.5-flash-lite",
+    "google/gemma-4-26b-a4b-it",
+    "qwen/qwen4-35b-a3b",
+    "qwen/qwen3-vl-8b-instruct",
+    "qwen/qwen3.7-flash",
+    "bytedance-seed/seed-2.0-mini",
+    "qwen/qwen3.8-flash",
+    "google/gemini-3.1-flash-lite",
+    "google/gemini-2.5-flash",
+    "openrouter/free",
+]
+OPENROUTER_FALLBACK_POOL = (
+    "google/gemini-2.5-flash-lite",
+    "google/gemma-4-26b-a4b-it",
+    "qwen/qwen4-35b-a3b",
+    "qwen/qwen3-vl-8b-instruct",
+    "qwen/qwen3.7-flash",
+    "qwen/qwen3.8-flash",
+)
+_MODEL_COOLDOWN_LOCK = threading.Lock()
+_MODEL_COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
+DEFAULT_GEMINI_TIMEOUT = 10.0
+GEMINI_API_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_MODELS_LIST_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+VALID_BINS = ("1R", "2R", "PASS")
+REJECT_BIN = "REJECT"
+EMPTY_BIN = "EMPTY"
+STOP_BIN = "STOP"
+_NON_VISION_MODEL_TOKENS = (
+    "-tts",
+    "-transcribe",
+    "-image",
+    "computer-use",
+    "robotics",
+    "nano-banana",
+    "embedding",
+    "imagen",
+    "veo",
+    "aqa",
+)
+
+
+def load_app_config(config_path: str = None) -> dict:
+    """Nạp config.json, giữ nguyên toàn bộ khóa cục bộ và bổ sung mặc định cho Gemini."""
+    path = config_path or core.CONFIG_FILE
+    cfg = {
+        "port": "COM6",
+        "cam_idx": 0,
+        "web_lookup": True,
+        "active_mode": "mode1",
+        "ai_engine": "hybrid",
+        "conveyor_speed": 68,
+        "roi_mode": "auto",
+        "scan_zone": "bottom",
+        "scan_zone_frac": 0.52,
+        "capture_delay_ms": 180,
+        "sensor1_delay_ms": 0,
+        "sensor2_delay_ms": 0,
+        "servo1_close": 25,
+        "servo1_open": 125,
+        "servo2_close": 20,
+        "servo2_open": 85,
+        "custom_rules": dict(core.DEFAULT_CUSTOM_RULES),
+        "subject_rules": dict(getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"})),
+        "gemini_api_key": "",
+        "gemini_model": DEFAULT_GEMINI_MODEL,
+        "gemini_timeout": DEFAULT_GEMINI_TIMEOUT,
+        "cloud_provider": "gemini",
+        "openrouter_api_key": "",
+        "openrouter_model": DEFAULT_OPENROUTER_MODEL,
+        "slims_openrouter_model": DEFAULT_SLIMS_OPENROUTER_MODEL,
+        "google_books_api_key": "",
+        "drive_sync_enabled": False,
+        "drive_webhook_url": "",
+        "drive_webhook_token": "",
+        "drive_idle_delay_sec": 10.0,
+        "drive_delete_local": True,
+        "auto_reject_non_book": True,
+        "reject_rev_ms": 3000,
+        "stop_to_capture": True,
+        "stop_settle_ms": 140,
+    }
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                cfg.update(loaded)
+        except Exception:
+            pass
+    sec_path = secrets_file_for_config(path)
+    if os.path.exists(sec_path):
+        try:
+            with open(sec_path, "r", encoding="utf-8") as sf:
+                sec_loaded = json.load(sf)
+            if isinstance(sec_loaded, dict):
+                for sk in SECRET_CONFIG_KEYS:
+                    if sk in sec_loaded and str(sec_loaded.get(sk) or "").strip():
+                        cfg[sk] = str(sec_loaded.get(sk)).strip()
+        except Exception:
+            pass
+    for sk, env_name in _SECRET_ENV_MAP.items():
+        env_v = str(os.environ.get(env_name) or "").strip()
+        if env_v:
+            cfg[sk] = env_v
+    if not isinstance(cfg.get("custom_rules"), dict):
+        cfg["custom_rules"] = dict(core.DEFAULT_CUSTOM_RULES)
+    if hasattr(core, "normalize_subject_rules"):
+        cfg["subject_rules"] = core.normalize_subject_rules(cfg.get("subject_rules"))
+    elif not isinstance(cfg.get("subject_rules"), dict):
+        cfg["subject_rules"] = dict(getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"}))
+    if hasattr(core, "normalize_class_quota_rules"):
+        cfg["class_rules"] = core.normalize_class_quota_rules(cfg.get("class_rules"))
+    elif not isinstance(cfg.get("class_rules"), dict):
+        cfg["class_rules"] = dict(getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
+    # Tự động chuyển đổi các model cũ (2.5/2.0) đã ngừng hỗ trợ người dùng mới sang model mặc định mới
+    saved_model = str(cfg.get("gemini_model") or "").strip()
+    if saved_model.startswith("models/"):
+        saved_model = saved_model[len("models/"):].strip()
+    if not saved_model or saved_model in DEPRECATED_GEMINI_MODELS:
+        cfg["gemini_model"] = DEFAULT_GEMINI_MODEL
+    cp = str(cfg.get("cloud_provider") or "gemini").strip().lower()
+    cfg["cloud_provider"] = cp if cp in ("openrouter", "gemini") else "gemini"
+    or_mod = str(cfg.get("openrouter_model") or "").strip()
+    cfg["openrouter_model"] = or_mod or DEFAULT_OPENROUTER_MODEL
+    return cfg
+
+
+def save_app_config(config_path: str, updates: dict, allow_clear_secrets: bool = False) -> dict:
+    """Gộp cấu hình, tách API key/PIN sang secrets.local.json để config.json không lưu bí mật dạng chữ thường."""
+    path = config_path or core.CONFIG_FILE
+    merged = load_app_config(path)
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                # Giữ lại các secret đang có trong secrets.local.json nếu config.json đã được tách rỗng
+                prev_secrets = {sk: merged.get(sk, "") for sk in SECRET_CONFIG_KEYS}
+                raw.update(updates or {})
+                for sk in SECRET_CONFIG_KEYS:
+                    if sk not in (updates or {}) and not str(raw.get(sk) or "").strip() and prev_secrets.get(sk):
+                        raw[sk] = prev_secrets[sk]
+                merged = raw
+            else:
+                merged.update(updates or {})
+        except Exception:
+            merged.update(updates or {})
+    else:
+        merged.update(updates or {})
+
+    sec_path = secrets_file_for_config(path)
+    sec_data = {}
+    if os.path.exists(sec_path):
+        try:
+            with open(sec_path, "r", encoding="utf-8") as sf:
+                old_sec = json.load(sf)
+            if isinstance(old_sec, dict):
+                sec_data.update(old_sec)
+        except Exception:
+            pass
+
+    for sk in SECRET_CONFIG_KEYS:
+        if sk in merged:
+            val = str(merged.get(sk) or "").strip()
+            if val:
+                sec_data[sk] = val
+            elif allow_clear_secrets:
+                sec_data.pop(sk, None)
+            elif sk in sec_data and str(sec_data.get(sk) or "").strip():
+                merged[sk] = str(sec_data[sk]).strip()
+
+    if sec_data or os.path.exists(sec_path):
+        core.atomic_save_json(sec_path, sec_data)
+
+    public_cfg = dict(merged)
+    for sk in SECRET_CONFIG_KEYS:
+        if sk == "admin_pin":
+            public_cfg.pop(sk, None)
+        elif sk in public_cfg:
+            public_cfg[sk] = ""
+    core.atomic_save_json(path, public_cfg)
+    return merged
+
+
+def prewarm_gemini_connection() -> None:
+    """Mở sẵn kết nối HTTPS/TLS tới Google Gemini API để lượt quét đầu không bị trễ bắt tay TLS."""
+    try:
+        _GEMINI_SESSION.head("https://generativelanguage.googleapis.com/", timeout=4.0)
+    except Exception:
+        pass
+
+
+def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> None:
+    """Mở sẵn kết nối HTTPS/TLS tới OpenRouter API và làm ấm endpoint (Decision 1 / Gemma 4 / Qwen 4) để lượt quét đầu không bị trễ."""
+    try:
+        _GEMINI_SESSION.head(OPENROUTER_MODELS_LIST_URL, timeout=4.0)
+    except Exception:
+        pass
+    try:
+        key = (api_key or "").strip()
+        mod = (model_name or "").strip()
+        if not key or not mod:
+            cfg = load_app_config()
+            key = key or str(cfg.get("openrouter_api_key") or "").strip()
+            mod = mod or str(cfg.get("openrouter_model") or "").strip()
+        keys = _split_api_keys(key)
+        if not keys:
+            return
+        eff_key = keys[0]
+        headers = {
+            "Authorization": f"Bearer {eff_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://booksort.local",
+            "X-Title": "BookSort AI",
+        }
+        low_m = mod.lower()
+        if "gemini-decision-1" in low_m:
+            dec_payload = {
+                "model": mod,
+                "state": "Book cover warmup check: Toan 10",
+                "questions": {
+                    "is_book": {"type": "noul", "instructions": "Is this a book?"},
+                },
+            }
+            _GEMINI_SESSION.post(OPENROUTER_DECISIONS_URL, headers=headers, json=dec_payload, timeout=5.0)
+        elif "gemma-4" in low_m and ":free" not in low_m:
+            payload = {
+                "model": mod,
+                "temperature": 0.0,
+                "max_tokens": 1,
+                "reasoning": {"effort": "none"},
+                "provider": {"sort": "latency", "quantizations": ["bf16", "fp8"], "allow_fallbacks": True},
+                "messages": [{"role": "user", "content": "OK"}],
+            }
+            _GEMINI_SESSION.post(OPENROUTER_API_URL, headers=headers, json=payload, timeout=5.0)
+        elif "qwen4" in low_m and ":free" not in low_m:
+            payload = {
+                "model": mod,
+                "temperature": 0.0,
+                "max_tokens": 1,
+                "reasoning": {"effort": "none"},
+                "provider": {
+                    "sort": "latency",
+                    "quantizations": ["fp8"],
+                    "order": ["primeintellect/fp8", "primeintellect/flex", "akashml/fp8"],
+                    "allow_fallbacks": True,
+                },
+                "messages": [{"role": "user", "content": "OK"}],
+            }
+            _GEMINI_SESSION.post(OPENROUTER_API_URL, headers=headers, json=payload, timeout=5.0)
+    except Exception:
+        pass
+
+
+def extract_and_encode_roi(
+    frame,
+    roi_mode: str = "auto",
+    custom_roi=None,
+    max_dim: int = 576,
+    jpeg_quality: int = 82,
+    scan_zone: str = "full",
+    zone_frac: float = 0.52,
+    min_dim: int = 0,
+    sharpen: bool = False,
+):
+    """
+    Trích xuất vùng sách (ROI) từ khung hình BGR (khóa trong Vùng Quét Trạm 1 nếu bật) và mã hóa JPEG.
+    Trả về (jpeg_bytes, crop_bgr, box).
+    """
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return None, None, None
+
+    if frame.ndim == 2:
+        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    elif frame.ndim == 3 and frame.shape[2] == 1:
+        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    elif frame.ndim == 3 and frame.shape[2] == 4:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+
+    H, W = frame.shape[:2]
+    zx, zy, zw, zh = core.get_scan_zone_rect(frame, scan_zone, zone_frac)
+    crop = None
+    box = None
+    if custom_roi and len(custom_roi) == 4 and custom_roi[2] >= 80 and custom_roi[3] >= 80:
+        rx, ry, rw, rh = [int(v) for v in custom_roi]
+        pad_x = max(core.ROI_PAD, int(rw * 0.12))
+        pad_y = max(core.ROI_PAD, int(rh * 0.18))
+        x0 = max(zx, rx - pad_x)
+        y0 = max(zy, ry - pad_y)
+        x1 = min(zx + zw, max(0, rx + rw + pad_x))
+        y1 = min(zy + zh, max(0, ry + rh + pad_y))
+        if x1 > x0 and y1 > y0:
+            crop = frame[y0:y1, x0:x1]
+            box = custom_roi
+    if crop is None or getattr(crop, "size", 0) == 0:
+        box, _, crop = core.locate_book(frame, roi_mode=roi_mode, scan_zone=scan_zone, zone_frac=zone_frac)
+
+    if crop is None or getattr(crop, "size", 0) == 0:
+        return None, None, box
+
+    ch, cw = crop.shape[:2]
+    if max(ch, cw) > max_dim:
+        scale = float(max_dim) / float(max(ch, cw))
+        new_w = max(1, int(round(cw * scale)))
+        new_h = max(1, int(round(ch * scale)))
+        img_to_encode = cv2.resize(crop, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    elif min_dim and min_dim > 0 and max(ch, cw) < min_dim:
+        scale = float(min_dim) / float(max(ch, cw))
+        new_w = max(1, int(round(cw * scale)))
+        new_h = max(1, int(round(ch * scale)))
+        img_to_encode = cv2.resize(crop, (new_w, new_h), interpolation=cv2.INTER_CUBIC)
+    else:
+        img_to_encode = crop
+
+    if sharpen:
+        blur = cv2.GaussianBlur(img_to_encode, (0, 0), 1.0)
+        img_to_encode = cv2.addWeighted(img_to_encode, 1.35, blur, -0.35, 0)
+
+    ok, buf = cv2.imencode(".jpg", img_to_encode, [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)])
+    if not ok:
+        return None, crop, box
+    return buf.tobytes(), crop, box
+
+
+def build_gemini_vision_prompt(
+    mode_key: str = "mode1",
+    custom_rules: dict = None,
+    modes_dict: dict = None,
+    subject_rules: dict = None,
+    class_rules: dict = None,
+) -> str:
+    """Tạo prompt phân loại ảnh bìa sách cho Google Gemini Vision theo active_mode & custom_rules."""
+    modes = copy.deepcopy(modes_dict if modes_dict is not None else core.MODES)
+    if not isinstance(mode_key, str) or mode_key not in modes:
+        mode_key = "mode1"
+
+    if isinstance(custom_rules, dict) and custom_rules and "mode3" in modes:
+        modes["mode3"]["bins"] = {
+            "1R": (custom_rules.get("bin1_name") or "Ngăn 1", custom_rules.get("bin1_desc") or ""),
+            "2R": (custom_rules.get("bin2_name") or "Ngăn 2", custom_rules.get("bin2_desc") or ""),
+            "PASS": (custom_rules.get("bin3_name") or "Ngăn 3", custom_rules.get("bin3_desc") or ""),
+        }
+        modes["mode3"]["extra_prompt"] = custom_rules.get("extra_prompt") or ""
+
+    sr_src = subject_rules if isinstance(subject_rules, dict) else modes.get("mode5", {}).get("subject_rules")
+    sr = core.normalize_subject_rules(sr_src) if hasattr(core, "normalize_subject_rules") else {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học", "bin3_subject": "Toán"}
+    if "mode5" in modes and hasattr(core, "build_mode5_bins"):
+        modes["mode5"]["bins"] = core.build_mode5_bins(sr)
+
+    cr_src = class_rules if isinstance(class_rules, dict) else modes.get("mode6", {}).get("class_rules")
+    if hasattr(core, "normalize_class_quota_rules"):
+        cr = core.normalize_class_quota_rules(cr_src)
+        if "mode6" in modes and hasattr(core, "build_mode6_bins"):
+            modes["mode6"]["bins"] = core.build_mode6_bins(cr)
+            modes["mode6"]["short_name"] = f"Chia Lớp {cr['active_class']}"
+    else:
+        cr = None
+
+    cfg = modes[mode_key]
+    bins = cfg["bins"]
+    other_tok = getattr(core, "SUBJECT_MODE_PASS_OTHER", "Các môn khác")
+    s1, s2, s3 = sr.get("bin1_subject", "Vật Lí"), sr.get("bin2_subject", "Hóa Học"), sr.get("bin3_subject", "Toán")
+    if s3 == other_tok:
+        mode5_rule_str = (
+            f"Phân loại theo MÔN HỌC (gộp tất cả Lớp 10, 11, 12, SBT, chuyên đề của cùng một môn): "
+            f"Môn {s1}->1R; Môn {s2}->2R; Các môn khác->PASS; vật không phải sách->REJECT. "
+            "Ghi rõ tên sách vào sach và tên môn vào mon_hoc."
+        )
+    else:
+        mode5_rule_str = (
+            f"Phân loại theo 3 MÔN HỌC (gộp tất cả Lớp 10, 11, 12, SBT, chuyên đề của cùng môn vào 1 ngăn): "
+            f"Môn {s1} (lớp 10, 11, 12)->1R; "
+            f"Môn {s2} (lớp 10, 11, 12)->2R; "
+            f"Môn {s3} (lớp 10, 11, 12)->PASS; "
+            f"TẤT CẢ các môn khác (ngoài {s1}, {s2}, {s3}), truyện/tài liệu khác và vật không phải sách BẮT BUỘC trả ngan=\"REJECT\" (băng tải đi lùi). "
+            "Ghi rõ tên sách vào sach và tên môn vào mon_hoc."
+        )
+
+    mode_rules = {
+        "mode1": (
+            "CHỈ nhận sách Lớp 10, 11, 12: Lớp 10->1R; Lớp 11->2R; Lớp 12->PASS; "
+            "TẤT CẢ sách lớp khác (Lớp 1-9, đại học, mẫu giáo...), truyện/tiểu thuyết/Atlat/sách không thuộc lớp 10-11-12 "
+            "VÀ mọi vật không phải sách BẮT BUỘC trả ngan=\"REJECT\" (băng tải đi lùi). Ghi rõ mon_hoc và lop."
+        ),
+        "mode2": (
+            "Tự nhiên (Toán, Vật lí, Hóa học, Sinh học, Tin học, Công nghệ, KHTN)->1R; "
+            "Xã hội (Ngữ văn, Lịch sử, Địa lí, Atlat, GDKT&PL/GDCD, GDQP&AN, Tiếng Anh)->2R; "
+            "Khác/Truyện/Kỹ năng/HĐTN->PASS."
+        ),
+        "mode3": (
+            f"1R({bins['1R'][0]}): {bins['1R'][1]} | "
+            f"2R({bins['2R'][0]}): {bins['2R'][1]} | "
+            f"PASS({bins['PASS'][0]}): {bins['PASS'][1]}"
+            + (f" | Yêu cầu thêm: {cfg.get('extra_prompt', '')}" if cfg.get("extra_prompt") else "")
+        ),
+        "mode4": (
+            "Kiểm kê TẤT CẢ sách: Lớp 10->1R; Lớp 11->2R; Lớp 12 và mọi sách lớp khác/truyện/Atlat/tài liệu khác->PASS "
+            "(CHỈ trả REJECT khi la_sach=false là vật không phải sách). Ghi rõ mon_hoc và lop."
+        ),
+        "mode5": mode5_rule_str,
+    }
+    if cr is not None:
+        bc_map = cr.get("bin_classes") or {}
+        m6_parts = []
+        for bc in ("1R", "2R", "PASS"):
+            cname = bc_map.get(bc) or cr["active_class"]
+            cc = (cr.get("classes") or {}).get(cname, {})
+            dm = (cr.get("done") or {}).get(cname, {})
+            gr_s = cc.get("grade") or (core.parse_class_grade(cname) if hasattr(core, "parse_class_grade") else "")
+            gr_txt = f"Lớp {gr_s}" if gr_s else cname
+            needs = []
+            for sk, tk in (("bin1_subject", "bin1_target"), ("bin2_subject", "bin2_target"), ("bin3_subject", "bin3_target")):
+                sn = cc.get(sk, "")
+                tn = int(cc.get(tk, 0) or 0)
+                dn = int(dm.get(sn, 0) or 0)
+                if tn > 0 and dn < tn:
+                    needs.append(f"{sn} còn {tn - dn}")
+            if needs:
+                m6_parts.append(f"{bc} (Lớp {cname}, {gr_txt}: {', '.join(needs)})")
+            else:
+                m6_parts.append(f"{bc} (Lớp {cname}: ĐÃ ĐỦ HẾT)")
+        mode_rules["mode6"] = (
+            "TỰ ĐỘNG CHIA SÁCH VÀO 3 LỚP / 3 NGĂN theo thứ tự ưu tiên 1R → 2R → PASS (ngăn trước đủ thì đẩy sang ngăn kế tiếp): "
+            + "; ".join(m6_parts) + ". "
+            "Nếu sách sai khối lớp, hoặc cả 3 lớp đã đủ định mức môn đó, hoặc môn không có trong định mức, hoặc vật không phải sách thì BẮT BUỘC trả ngan=\"REJECT\" (băng tải đi lùi). "
+            "Ghi chính xác tên sách vào sach, tên môn vào mon_hoc và số lớp vào lop."
+        )
+
+    rule_text = mode_rules.get(mode_key, mode_rules["mode1"])
+    mode_lbl = cfg.get("short_name") or cfg.get("name", mode_key)
+    if mode_key == "mode3":
+        return (
+            f"Kiểm tra vật trên băng tải [{mode_lbl}].\n"
+            "BƯỚC 1: Nếu băng tải hoàn toàn trống (không có vật nào) -> trả la_sach=false, ngan=\"EMPTY\". "
+            "Nếu là vật không phải sách (bàn tay, chai nước, bút, điện thoại, hộp...) -> kiểm tra quy tắc/yêu cầu thêm: nếu yêu cầu DỪNG BĂNG TẢI cho vật lạ thì trả la_sach=false, ngan=\"STOP\", ngược lại trả la_sach=false, ngan=\"REJECT\" và ghi tên vật vào sach.\n"
+            f"BƯỚC 2 (HIỂU VÀ TUÂN THỦ TUYỆT ĐỐI MỌI QUY TẮC & YÊU CẦU THÊM): {rule_text}\n"
+            "- Tham chiếu nhóm môn THPT: Tự nhiên = Toán, Vật Lí, Hóa Học, Sinh Học, Tin Học, Công Nghệ, KHTN; Xã hội = Ngữ Văn, Lịch Sử, Địa Lí, GDKT&PL/GDCD, GDQP&AN.\n"
+            "- Hỗ trợ mọi loại tiêu chí người dùng nhập: theo lớp/khoảng lớp (1..12), môn học, bộ sách (Kết nối tri thức/Chân trời sáng tạo/Cánh diều), Tập 1/2, SGK/SBT, tác giả, Nhà xuất bản, giá bìa, ngôn ngữ, hoặc đặc điểm thị giác trên bìa (màu sắc bìa, hình minh họa, độ dày/cũ/mới).\n"
+            "BƯỚC 3 (ÁNH XẠ MÃ NGĂN CHÍNH XÁC):\n"
+            "- Ngăn 1 / 1R / R1 / gạt 1 -> \"1R\"; Ngăn 2 / 2R / R2 / gạt 2 -> \"2R\"; Ngăn 3 / đi thẳng / PASS -> \"PASS\".\n"
+            "- Nếu quy tắc hoặc yêu cầu thêm bảo DỪNG BĂNG TẢI / CHO DỪNG / STOP -> bắt buộc trả ngan=\"STOP\" (KHÔNG trả PASS hay REJECT).\n"
+            "- Nếu quy tắc hoặc yêu cầu thêm bảo ĐI LÙI / CHẠY LÙI / LÙI VỀ / CHẠY NGƯỢC / ĐẢO NGƯỢC / ĐẨY RA / LOẠI BỎ cho một loại sách/lớp/sách ngoài 3 ngăn -> bắt buộc trả ngan=\"REJECT\" (kể cả khi la_sach=true).\n"
+            "BƯỚC 4: Nếu sách không thuộc ngăn 1, 2, 3 mà quy tắc yêu cầu loại bỏ/đi lùi hoặc dừng thì KHÔNG tự đẩy sang PASS. Nếu thấy 2 cuốn sách, chỉ xét cuốn ở phía dưới/gần cảm biến nhất.\n"
+            "Đọc kỹ chữ tiêu đề (kể cả font cách điệu) VÀ dòng nhỏ/logo Nhà xuất bản, tác giả, cấp lớp, giá bìa: ghi tên đầy đủ cuốn sách vào \"sach\", ghi lý do/tiêu chí khớp vào \"the_loai\", môn vào \"mon_hoc\", lớp học vào \"lop\". KHÔNG ghi chung chung kiểu \"sách\", \"sách giáo khoa\" hay \"truyện\" nếu đọc được chữ trên bìa.\n"
+            'Chỉ trả 1 JSON: {"la_sach":true,"sach":"","the_loai":"","mon_hoc":"","lop":"","ngan":"1R|2R|PASS|STOP|REJECT|EMPTY","confidence":0.95}'
+        )
+    title_guide = (
+        "Nếu thấy 2 cuốn sách trong khung hình, chỉ xét cuốn ở phía dưới/gần cảm biến nhất. "
+        "Đọc kỹ toàn bộ chữ lớn và số lớp trên bìa (kể cả khi ảnh hơi nghiêng/mờ hoặc font chữ cách điệu, uốn lượn): "
+        "ghi tên đầy đủ kèm số lớp vào \"sach\" (vd: \"Toán 11\", \"Ngữ Văn 10\", \"Vật Lí 10\", \"Lịch Sử 11\", \"Giáo dục quốc phòng và an ninh 11\"), "
+        "ghi tên môn vào \"mon_hoc\" và số lớp vào \"lop\". "
+        "Tên môn SGK chuẩn: Toán, Ngữ Văn, Tiếng Anh, Vật Lí, Hóa Học, Sinh Học, Lịch Sử, Địa Lí, Tin Học, Công Nghệ, "
+        "Giáo dục kinh tế và pháp luật, Giáo dục quốc phòng và an ninh, Hoạt động trải nghiệm, hướng nghiệp "
+        "(phân biệt kỹ Địa Lí vs Vật Lí và số lớp 10/11/12 trong vòng tròn màu). "
+        "KHÔNG ghi chung chung kiểu \"sách\" hay \"sách giáo khoa\" nếu đọc được chữ hoặc số trên bìa."
+    )
+    return (
+        f"Kiểm tra vật trên băng tải [{mode_lbl}]. "
+        f"Nếu băng tải hoàn toàn trống (không có vật nào) thì trả la_sach=false, ngan=\"EMPTY\". "
+        f"Nếu có vật nhưng KHÔNG PHẢI sách/vở/truyện (vd: bàn tay, chai nước, bút, điện thoại, cốc, hộp, đồ dùng) thì trả la_sach=false, ngan=\"REJECT\" và ghi tên vật vào sach. "
+        f"Nếu LÀ sách/vở/truyện, phân loại theo quy tắc: {rule_text}\n"
+        f"{title_guide}\n"
+        'Chỉ trả 1 JSON: {"la_sach":true,"sach":"","the_loai":"","mon_hoc":"","lop":"","ngan":"1R|2R|PASS|REJECT|EMPTY","confidence":0.95}'
+    )
+
+
+def _parse_bool_flag(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("false", "0", "no", "khong", "không"):
+            return False
+        if low in ("true", "1", "yes", "co", "có"):
+            return True
+    return None
+
+
+def parse_gemini_response(raw_text: str, bins_dict: dict = None) -> dict:
+    """Phân tích phản hồi văn bản/JSON từ Gemini Vision thành mã ngăn ('1R', '2R', 'PASS', 'REJECT', 'EMPTY') và metadata."""
+    bins = bins_dict or {c: (c, "") for c in VALID_BINS}
+    if not raw_text or not isinstance(raw_text, str):
+        return {"bin": None, "is_book": True, "title": "", "category": "", "subject": "", "grade": "", "confidence": 0.0}
+
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.S).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+
+    data = {}
+    parsed_json_obj = False
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, dict):
+                    parsed = item
+                    break
+        if isinstance(parsed, dict):
+            data = parsed
+            parsed_json_obj = True
+    except ValueError:
+        m_json = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if m_json:
+            try:
+                parsed = json.loads(m_json.group(0))
+                if isinstance(parsed, dict):
+                    data = parsed
+                    parsed_json_obj = True
+            except Exception:
+                data = {}
+        if not parsed_json_obj:
+            for candidate in reversed(re.findall(r"\{[^{}]*\}", cleaned, flags=re.S)):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, dict):
+                        data = parsed
+                        parsed_json_obj = True
+                        break
+                except Exception:
+                    continue
+
+    is_book_flag = _parse_bool_flag(data.get("la_sach") if "la_sach" in data else data.get("is_book"))
+    raw_code = str(data.get("ngan") or data.get("bin") or data.get("command") or "").strip().upper()
+
+    code = None
+    if raw_code in ("REJECT", "NON_BOOK", "KHONG_PHAI_SACH", "LOAI_BO", "REVERSE", "REJECT_REV", "DI_LUI", "CHAY_LUI", "CHAY_NGUOC", "LUI"):
+        code = REJECT_BIN
+    elif raw_code in ("EMPTY", "TRONG", "NO_OBJECT", "EMPTY_BELT"):
+        code = EMPTY_BIN
+    elif raw_code in ("STOP", "DUNG", "DUNG_BANG_TAI", "CONV_OFF", "HALT", "PAUSE"):
+        code = STOP_BIN
+    elif raw_code in ("R1", "NGAN1", "NGAN_1"):
+        code = "1R"
+    elif raw_code in ("R2", "NGAN2", "NGAN_2"):
+        code = "2R"
+    elif raw_code in ("NGAN3", "NGAN_3", "DI_THANG"):
+        code = "PASS"
+    elif raw_code in bins:
+        code = raw_code
+
+    all_codes = list(bins.keys()) + [REJECT_BIN, EMPTY_BIN, STOP_BIN]
+    code_pat = r"\b(" + "|".join(re.escape(c) for c in all_codes) + r")\b"
+    if code is None and raw_code:
+        matches = set(re.findall(code_pat, raw_code))
+        if len(matches) == 1:
+            code = next(iter(matches))
+    if code is None and not parsed_json_obj:
+        matches = set(re.findall(code_pat, cleaned.upper()))
+        if len(matches) == 1:
+            code = next(iter(matches))
+
+    title_val = str(data.get("sach") or "").strip()
+    cat_val = str(data.get("the_loai") or "").strip()
+    if is_book_flag is False and code not in (REJECT_BIN, EMPTY_BIN, STOP_BIN):
+        low_meta = f"{title_val} {cat_val}".lower()
+        code = EMPTY_BIN if ("trống" in low_meta or "empty" in low_meta) else REJECT_BIN
+
+    if code in (STOP_BIN, REJECT_BIN):
+        is_book = bool(is_book_flag) if is_book_flag is not None else (code == STOP_BIN)
+    else:
+        is_book = bool(code != EMPTY_BIN if code else (is_book_flag is not False))
+
+    default_conf = 0.90 if code else 0.0
+    try:
+        raw_conf = data.get("confidence", default_conf)
+        conf = float(default_conf if raw_conf is None else raw_conf)
+        if not math.isfinite(conf):
+            conf = default_conf
+    except (TypeError, ValueError):
+        conf = default_conf
+    conf = max(0.0, min(1.0, conf))
+    if code is None:
+        conf = 0.0
+
+    return {
+        "bin": code,
+        "is_book": is_book,
+        "title": title_val,
+        "category": cat_val,
+        "subject": str(data.get("mon_hoc") or "").strip(),
+        "grade": str(data.get("lop") or "").strip(),
+        "confidence": conf,
+    }
+
+
+GENERIC_BOOK_LABELS = {
+    "sach",
+    "sach giao khoa",
+    "sgk",
+    "sach bai tap",
+    "sbt",
+    "sach tham khao",
+    "vo",
+    "quyen sach",
+    "cuon sach",
+    "truyen",
+    "khong xac dinh",
+    "khong ro",
+    "book",
+    "textbook",
+    "unknown",
+}
+
+
+def is_generic_book_label(text: str) -> bool:
+    """Kiểm tra nhãn trả về có rỗng hoặc quá chung chung (vd: 'sách', 'sách giáo khoa') hay không."""
+    norm = core.normalize(str(text or ""))
+    return (not norm) or (norm in GENERIC_BOOK_LABELS)
+
+
+def format_cloud_display_title(res: dict, fallback: str = "") -> str:
+    """Chuẩn hóa tên hiển thị từ kết quả Cloud Vision: ưu tiên ghép `mon_hoc + lop` khi `sach` chung chung hoặc thiếu lớp."""
+    if not isinstance(res, dict):
+        return str(fallback or "").strip()
+
+    title = str(res.get("title") or "").strip()
+    subject = str(res.get("subject") or "").strip()
+    grade = str(res.get("grade") or "").strip()
+    category = str(res.get("category") or "").strip()
+    bin_code = str(res.get("bin") or "").strip().upper()
+
+    if bin_code in (REJECT_BIN, EMPTY_BIN) or (bin_code == STOP_BIN and res.get("is_book") is False):
+        return title or category or str(fallback or "").strip()
+
+    m_gr = re.search(r"\b(1[0-2]|[1-9])\b", grade)
+    grade_num = m_gr.group(1) if m_gr else ""
+    has_grade = lambda s: bool(grade_num and re.search(rf"(?<!\d){re.escape(grade_num)}(?!\d)", s))
+
+    if is_generic_book_label(title):
+        if subject and not is_generic_book_label(subject):
+            return f"{subject} {grade_num}" if (grade_num and not has_grade(subject)) else subject
+        if grade_num:
+            return f"Sách Lớp {grade_num}"
+        fb = str(fallback or "").strip()
+        if fb and not is_generic_book_label(fb):
+            return fb
+        if category and not is_generic_book_label(category):
+            return category
+        return title or category or fb
+
+    if grade_num and not has_grade(title):
+        return f"{title} {grade_num}"
+    return title
+
+
+def _extract_gemini_text(resp_json: dict) -> tuple[str, str]:
+    """Trích xuất text từ payload JSON phản hồi của Gemini generateContent."""
+    if not isinstance(resp_json, dict):
+        return "", "Phản hồi JSON không hợp lệ"
+
+    if "error" in resp_json and resp_json["error"]:
+        err_val = resp_json["error"]
+        msg = (err_val.get("message") or str(err_val)) if isinstance(err_val, dict) else str(err_val)
+        return "", msg
+
+    candidates = resp_json.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        fb = resp_json.get("promptFeedback")
+        reason = (fb.get("blockReason") if isinstance(fb, dict) else None) or "Không có candidate phản hồi"
+        return "", f"Gemini từ chối hoặc rỗng ({reason})"
+
+    cand = candidates[0] if isinstance(candidates[0], dict) else {}
+    content = cand.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else []
+    if not isinstance(parts, list):
+        parts = []
+    texts = [
+        str(p.get("text", ""))
+        for p in parts
+        if isinstance(p, dict) and "text" in p and not p.get("thought")
+    ]
+    joined = "\n".join(t for t in texts if t).strip()
+    if not joined:
+        finish_reason = cand.get("finishReason", "UNKNOWN")
+        return "", f"Phản hồi Gemini rỗng (finishReason={finish_reason})"
+    return joined, ""
+
+
+def classify_image_with_gemini(
+    frame,
+    api_key: str,
+    mode_key: str = "mode1",
+    custom_rules: dict = None,
+    model_name: str = DEFAULT_GEMINI_MODEL,
+    timeout: float = DEFAULT_GEMINI_TIMEOUT,
+    roi_mode: str = "auto",
+    custom_roi=None,
+    default_bin: str = "PASS",
+    post_fn=None,
+    scan_zone: str = "full",
+    zone_frac: float = 0.52,
+    subject_rules: dict = None,
+    class_rules: dict = None,
+) -> dict:
+    """
+    Chụp vùng ROI từ frame (khóa trong Vùng Quét Trạm 1 nếu bật), mã hóa JPEG/Base64 và gọi Gemini Vision API.
+    Không ném exception ra ngoài khi lỗi mạng/timeout/API; luôn trả về dict có `bin` fallback an toàn.
+    """
+    t0 = time.time()
+    key = (api_key or "").strip()
+    model = (model_name or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    if model.startswith("models/"):
+        model = model[len("models/"):].strip() or DEFAULT_GEMINI_MODEL
+    try:
+        timeout_s = float(timeout)
+        if not math.isfinite(timeout_s):
+            timeout_s = DEFAULT_GEMINI_TIMEOUT
+        timeout_s = min(120.0, max(1.0, timeout_s))
+    except (TypeError, ValueError):
+        timeout_s = DEFAULT_GEMINI_TIMEOUT
+
+    if not key:
+        return {
+            "ok": False,
+            "bin": default_bin,
+            "title": "",
+            "category": "",
+            "subject": "",
+            "grade": "",
+            "confidence": 0.0,
+            "via": "Thiếu API Key",
+            "error": "Chưa nhập Google Gemini API Key",
+            "crop": None,
+            "box": None,
+            "t_api_ms": 0,
+            "raw_response": "",
+        }
+
+    jpeg_bytes, crop, box = extract_and_encode_roi(
+        frame,
+        roi_mode=roi_mode,
+        custom_roi=custom_roi,
+        max_dim=768 if mode_key == "mode3" else 576,
+        scan_zone=scan_zone,
+        zone_frac=zone_frac,
+    )
+    if not jpeg_bytes:
+        return {
+            "ok": False,
+            "bin": default_bin,
+            "title": "",
+            "category": "",
+            "subject": "",
+            "grade": "",
+            "confidence": 0.0,
+            "via": "Không có ảnh",
+            "error": "Không trích xuất được ảnh ROI từ camera",
+            "crop": crop,
+            "box": box,
+            "t_api_ms": int((time.time() - t0) * 1000),
+            "raw_response": "",
+        }
+
+    prompt = build_gemini_vision_prompt(mode_key=mode_key, custom_rules=custom_rules, subject_rules=subject_rules, class_rules=class_rules)
+    b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
+    base_contents = [
+        {
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}},
+            ]
+        }
+    ]
+    base_gen_cfg = {
+        "temperature": 0.0,
+        "maxOutputTokens": 256,
+        "responseMimeType": "application/json",
+    }
+
+    url_tpl = GEMINI_API_URL_TEMPLATE
+    sender = post_fn or _GEMINI_SESSION.post
+    mode_entry = core.MODES.get(mode_key, core.MODES["mode1"]) if isinstance(mode_key, str) else core.MODES["mode1"]
+    if mode_key == "mode5" and hasattr(core, "build_mode5_bins"):
+        bins_dict = core.build_mode5_bins(subject_rules if subject_rules is not None else mode_entry.get("subject_rules"))
+    elif mode_key == "mode6" and hasattr(core, "build_mode6_bins"):
+        bins_dict = core.build_mode6_bins(class_rules if class_rules is not None else mode_entry.get("class_rules"))
+    else:
+        bins_dict = mode_entry["bins"]
+
+    def _call_once(cur_key: str, cur_model: str, cur_timeout: float) -> dict:
+        t_call = time.time()
+        url = url_tpl.format(model=cur_model)
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": cur_key,
+        }
+        gen_cfg = dict(base_gen_cfg)
+        low_m = cur_model.lower()
+        if ("flash-lite-latest" in low_m or "flash-lite" in low_m or "gemini-3-flash" in low_m or "gemini-3.5" in low_m or "gemini-3.6" in low_m) and "2.5" not in low_m and "2.0" not in low_m:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+        elif "gemini-3.8" in low_m:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+
+        def _post_payload(g_cfg: dict, req_timeout: float = None):
+            p_dict = {"contents": base_contents, "generationConfig": g_cfg}
+            return sender(url, headers=headers, json=p_dict, timeout=cur_timeout if req_timeout is None else req_timeout)
+
+        try:
+            resp = _post_payload(gen_cfg)
+        except (requests.exceptions.Timeout, TimeoutError) as e:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_TIMEOUT", f"Hết thời gian chờ ({cur_timeout:.1f}s)", model=cur_model, err=e)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "Gemini Timeout", "error": err_line,
+                "debug_code": "ERR_GEMINI_TIMEOUT", "status": 0,
+                "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
+            }
+        except (requests.exceptions.RequestException, OSError) as e:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_NET", "Lỗi kết nối mạng tới Gemini API", model=cur_model, err=e)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "Gemini Lỗi mạng", "error": err_line,
+                "debug_code": "ERR_GEMINI_NET", "status": 0,
+                "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
+            }
+        except Exception as e:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_UNKNOWN", "Lỗi ngoại lệ khi gọi Gemini API", model=cur_model, err=e)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "Gemini Lỗi", "error": err_line,
+                "debug_code": "ERR_GEMINI_UNKNOWN", "status": 0,
+                "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
+            }
+
+        try:
+            raw_status = getattr(resp, "status_code", 500)
+            status_code = int(raw_status) if raw_status is not None else 500
+        except (TypeError, ValueError):
+            status_code = 500
+
+        # Nếu model cụ thể trả 400 do không hỗ trợ thinkingConfig -> tự thử lại ngay không cần thinkingConfig
+        if status_code == 400 and "thinkingConfig" in gen_cfg:
+            try:
+                err_txt = str((resp.json() or {}).get("error", {}).get("message", "") or getattr(resp, "text", ""))
+            except Exception:
+                err_txt = str(getattr(resp, "text", "") or "")
+            if "thinking" in err_txt.lower():
+                no_tc_cfg = dict(base_gen_cfg)
+                try:
+                    rem_t = cur_timeout - (time.time() - t_call)
+                    if rem_t >= 0.8:
+                        resp = _post_payload(no_tc_cfg, req_timeout=max(0.8, rem_t))
+                        raw_status = getattr(resp, "status_code", 500)
+                        status_code = int(raw_status) if raw_status is not None else 500
+                        if status_code == 400:
+                            rem_t2 = cur_timeout - (time.time() - t_call)
+                            if rem_t2 >= 0.8:
+                                low_tc_cfg = dict(base_gen_cfg)
+                                low_tc_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+                                resp = _post_payload(low_tc_cfg, req_timeout=max(0.8, rem_t2))
+                                raw_status = getattr(resp, "status_code", 500)
+                                status_code = int(raw_status) if raw_status is not None else 500
+                except Exception:
+                    pass
+
+        elapsed_ms = int((time.time() - t_call) * 1000)
+        try:
+            resp_json = resp.json()
+        except Exception:
+            resp_json = None
+
+        if status_code >= 400:
+            err_msg = f"HTTP {status_code}"
+            if isinstance(resp_json, dict) and isinstance(resp_json.get("error"), dict):
+                err_msg = f"HTTP {status_code}: {resp_json['error'].get('message', err_msg)}"
+            elif getattr(resp, "text", ""):
+                err_msg = f"HTTP {status_code}: {resp.text[:160]}"
+            hint = (
+                "Hãy bấm 'Quét' để đổi model khả dụng" if status_code == 404
+                else ("Hết quota / giới hạn tần suất (RPM)" if status_code == 429
+                else ("Server quá tải tạm thời" if status_code == 503 else ""))
+            )
+            err_line = dbglog.log_debug_error(f"ERR_GEMINI_HTTP_{status_code}", err_msg, model=cur_model, ms=elapsed_ms, hint=hint)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": f"Gemini HTTP {status_code}", "error": err_line,
+                "debug_code": f"ERR_GEMINI_HTTP_{status_code}", "status": status_code,
+                "crop": crop, "box": box, "t_api_ms": elapsed_ms, "raw_response": "",
+            }
+
+        raw_text, extract_err = _extract_gemini_text(resp_json)
+        if extract_err:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_EMPTY_RESP", extract_err, model=cur_model, ms=elapsed_ms)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "Gemini Lỗi phản hồi", "error": err_line,
+                "debug_code": "ERR_GEMINI_EMPTY_RESP", "status": status_code,
+                "crop": crop, "box": box, "t_api_ms": elapsed_ms, "raw_response": raw_text,
+            }
+
+        parsed = parse_gemini_response(raw_text, bins_dict=bins_dict)
+        if not parsed["bin"]:
+            err_line = dbglog.log_debug_error(
+                "ERR_GEMINI_PARSE",
+                "Không xác định được mã ngăn (1R/2R/PASS) từ phản hồi JSON",
+                model=cur_model,
+                raw=raw_text[:100],
+            )
+            return {
+                "ok": False, "bin": default_bin, "title": parsed["title"], "category": parsed["category"],
+                "subject": parsed["subject"], "grade": parsed["grade"], "confidence": 0.0,
+                "via": "Gemini JSON lỗi", "error": err_line,
+                "debug_code": "ERR_GEMINI_PARSE", "status": status_code,
+                "crop": crop, "box": box, "t_api_ms": elapsed_ms, "raw_response": raw_text,
+            }
+
+        return {
+            "ok": True,
+            "bin": parsed["bin"],
+            "is_book": parsed.get("is_book", True),
+            "title": parsed["title"],
+            "category": parsed["category"],
+            "subject": parsed["subject"],
+            "grade": parsed["grade"],
+            "confidence": parsed["confidence"],
+            "via": f"Gemini ({cur_model})",
+            "error": "",
+            "crop": crop,
+            "box": box,
+            "t_api_ms": elapsed_ms,
+            "raw_response": raw_text,
+        }
+
+    keys = _split_api_keys(key)
+    if post_fn is not None:
+        return _call_once(keys[0], model, timeout_s)
+    out = _classify_with_fallback_impl(keys, model, timeout_s, _call_once)
+    if isinstance(out, dict) and not out.get("ok") and out.get("crop") is None:
+        out["crop"] = crop
+        out["box"] = box
+        out["bin"] = default_bin
+    return out
+
+
+
+def _split_api_keys(api_key: str) -> list[str]:
+    """Tách chuỗi nhiều API key Google AI Studio (ngăn cách bởi dấu phẩy, chấm phẩy hoặc xuống dòng)."""
+    return [k.strip() for k in re.split(r"[,;\n]+", str(api_key or "")) if k.strip()]
+
+
+def _canonical_model_bucket(model_name: str) -> str:
+    """Chuẩn hóa tên model về nhóm hạn mức RPM chung (vd: gemini-flash-lite-latest ~ gemini-3.5-flash-lite)."""
+    m = str(model_name or "").strip().lower()
+    if m.startswith("models/"):
+        m = m[len("models/"):].strip()
+    if m == "gemini-flash-lite-latest":
+        return "gemini-3.5-flash-lite"
+    return m
+
+
+def reset_model_cooldowns() -> None:
+    """Xóa toàn bộ bộ nhớ cooldown của các model Gemini."""
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWN_UNTIL.clear()
+
+
+def _model_cooldown_remaining(api_key: str, model_name: str, now: float = None) -> float:
+    t_now = time.monotonic() if now is None else float(now)
+    bkey = (str(api_key or "").strip(), _canonical_model_bucket(model_name))
+    with _MODEL_COOLDOWN_LOCK:
+        until = float(_MODEL_COOLDOWN_UNTIL.get(bkey, 0.0) or 0.0)
+        if until <= t_now:
+            if bkey in _MODEL_COOLDOWN_UNTIL:
+                del _MODEL_COOLDOWN_UNTIL[bkey]
+            return 0.0
+        return until - t_now
+
+
+def _mark_model_cooldown(api_key: str, model_name: str, sec: float, now: float = None) -> None:
+    t_now = time.monotonic() if now is None else float(now)
+    bkey = (str(api_key or "").strip(), _canonical_model_bucket(model_name))
+    expiry = t_now + max(1.0, float(sec))
+    with _MODEL_COOLDOWN_LOCK:
+        prev = float(_MODEL_COOLDOWN_UNTIL.get(bkey, 0.0) or 0.0)
+        _MODEL_COOLDOWN_UNTIL[bkey] = max(prev, expiry)
+
+
+def _clear_model_cooldown(api_key: str, model_name: str) -> None:
+    bkey = (str(api_key or "").strip(), _canonical_model_bucket(model_name))
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWN_UNTIL.pop(bkey, None)
+
+
+def _extract_openrouter_text(resp_json: dict) -> tuple[str, str]:
+    """Trích xuất text từ payload JSON phản hồi chuẩn OpenAI/OpenRouter chat/completions."""
+    if not isinstance(resp_json, dict):
+        return "", "Phản hồi JSON không hợp lệ"
+    if "error" in resp_json and resp_json["error"]:
+        err_val = resp_json["error"]
+        msg = (err_val.get("message") or str(err_val)) if isinstance(err_val, dict) else str(err_val)
+        return "", msg
+    choices = resp_json.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return "", "OpenRouter trả về choices rỗng"
+    c0 = choices[0] if isinstance(choices[0], dict) else {}
+    msg_obj = c0.get("message") if isinstance(c0.get("message"), dict) else {}
+    content = msg_obj.get("content")
+    if isinstance(content, list):
+        parts = [
+            str(p.get("text", ""))
+            for p in content
+            if isinstance(p, dict) and p.get("type") in ("text", "output_text", None) and "text" in p
+        ]
+        joined = "\n".join(t for t in parts if t).strip()
+    else:
+        joined = str(content or "").strip()
+    if not joined:
+        return "", f"Phản hồi OpenRouter rỗng (finish_reason={c0.get('finish_reason', 'UNKNOWN')})"
+    return joined, ""
+
+
+def _build_candidate_models(primary_model: str, pool=None) -> list[str]:
+    """Tạo danh sách xoay vòng gồm model chính + bể dự phòng, loại bỏ các bí danh trùng bucket RPM."""
+    fallback = MODEL_FALLBACK_POOL if pool is None else pool
+    primary = str(primary_model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    seen_buckets = {_canonical_model_bucket(primary)}
+    out = [primary]
+    for m in fallback:
+        bk = _canonical_model_bucket(m)
+        if bk not in seen_buckets:
+            seen_buckets.add(bk)
+            out.append(m)
+    return out
+
+
+
+def _classify_with_fallback_impl(
+    keys: list[str],
+    primary_model: str,
+    timeout_s: float,
+    call_once_fn,
+    fallback_pool=None,
+) -> dict:
+    """Xoay vòng tự động qua bể model & bỏ qua tức thì model đang cooldown RPM (429/503/402/timeout)."""
+    candidates = _build_candidate_models(primary_model, pool=fallback_pool)
+    t_start = time.perf_counter()
+    budget_s = max(1.5, float(timeout_s))
+    deadline = t_start + budget_s
+    if fallback_pool is OPENROUTER_FALLBACK_POOL:
+        per_call_cap = 3.5
+        primary_cap = 2.8 if len(candidates) > 1 else 3.5
+    elif budget_s >= 6.0:
+        per_call_cap = 3.5
+        primary_cap = 3.5
+    elif budget_s >= 5.5:
+        per_call_cap = 3.2
+        primary_cap = 3.2
+    else:
+        per_call_cap = 2.5
+        primary_cap = 2.5
+    primary_to = min(budget_s, primary_cap) if budget_s >= 4.0 else budget_s
+
+    attempts = 0
+    last_res = None
+    soonest_rem = None
+
+    for cur_model in candidates:
+        now_m = time.monotonic()
+        active_keys = []
+        for k in keys:
+            cd = _model_cooldown_remaining(k, cur_model, now=now_m)
+            if cd > 0.0:
+                soonest_rem = cd if soonest_rem is None else min(soonest_rem, cd)
+            else:
+                active_keys.append(k)
+        if not active_keys:
+            continue
+
+        for k in active_keys:
+            rem = deadline - time.perf_counter()
+            if attempts > 0 and rem < 1.2:
+                return last_res
+            call_to = min(primary_to if attempts == 0 else per_call_cap, max(0.5, rem))
+            attempts += 1
+            res = call_once_fn(k, cur_model, call_to)
+            last_res = res
+            if res.get("ok"):
+                _clear_model_cooldown(k, cur_model)
+                return res
+
+            status = int(res.get("status", 0) or 0)
+            dcode = str(res.get("debug_code") or "")
+            if status == 429:
+                _mark_model_cooldown(k, cur_model, 60.0)
+                continue
+            if status == 503:
+                _mark_model_cooldown(k, cur_model, 90.0)
+                break
+            if status == 404 or status == 402:
+                _mark_model_cooldown(k, cur_model, 300.0)
+                break
+            if status == 400:
+                _mark_model_cooldown(k, cur_model, 180.0)
+                break
+            if dcode == "ERR_GEMINI_TIMEOUT":
+                _mark_model_cooldown(k, cur_model, 15.0)
+                break
+            return last_res
+
+    if last_res is not None:
+        return last_res
+
+    wait_s = max(1, int(round(soonest_rem or 60.0)))
+    prov_lbl = "OpenRouter" if (fallback_pool is OPENROUTER_FALLBACK_POOL) else "Gemini"
+    return {
+        "ok": False,
+        "bin": "PASS",
+        "title": "",
+        "category": "",
+        "subject": "",
+        "grade": "",
+        "confidence": 0.0,
+        "via": f"{prov_lbl} tạm nghỉ RPM ({wait_s}s)",
+        "error": f"Tất cả model {prov_lbl} đang tạm nghỉ hạn mức RPM (tự hồi sau ~{wait_s}s)",
+        "debug_code": "ERR_GEMINI_HTTP_429",
+        "status": 429,
+        "crop": None,
+        "box": None,
+        "t_api_ms": 0,
+        "raw_response": "",
+    }
+
+
+def classify_image_with_openrouter_decision(
+    frame,
+    api_key: str,
+    mode_key: str = "mode1",
+    custom_rules: dict = None,
+    model_name: str = "google/gemini-decision-1",
+    timeout: float = DEFAULT_GEMINI_TIMEOUT,
+    roi_mode: str = "auto",
+    custom_roi=None,
+    default_bin: str = "PASS",
+    post_fn=None,
+    scan_zone: str = "full",
+    zone_frac: float = 0.52,
+    subject_rules: dict = None,
+    class_rules: dict = None,
+) -> dict:
+    """
+    Phân loại sách siêu nhanh trên băng tải bằng OpenRouter Decisions API (`google/gemini-decision-1`):
+    0 output tokens, trả xác suất chuẩn hóa cho từng tiêu chí và ánh xạ về '1R'/'2R'/'PASS'/'REJECT'/'EMPTY'/'STOP'.
+    """
+    t0 = time.time()
+    keys = _split_api_keys(api_key or "")
+    if not keys:
+        return {
+            "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+            "confidence": 0.0, "via": "Thiếu OpenRouter Key", "error": "Chưa nhập OpenRouter API Key",
+            "crop": None, "box": None, "t_api_ms": 0, "raw_response": "",
+        }
+    key = keys[0]
+    model = (model_name or "google/gemini-decision-1").strip() or "google/gemini-decision-1"
+
+    jpeg_bytes, crop, box = extract_and_encode_roi(
+        frame,
+        roi_mode=roi_mode,
+        custom_roi=custom_roi,
+        max_dim=640,
+        jpeg_quality=82,
+        scan_zone=scan_zone,
+        zone_frac=zone_frac,
+    )
+    if not jpeg_bytes:
+        return {
+            "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+            "confidence": 0.0, "via": "Không có ảnh", "error": "Không trích xuất được ảnh ROI từ camera",
+            "crop": crop, "box": box, "t_api_ms": int((time.time() - t0) * 1000), "raw_response": "",
+        }
+
+    b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
+    questions: dict[str, dict] = {
+        "is_empty": {
+            "type": "noul",
+            "instructions": "Is the conveyor scan zone completely empty with no book and no object on it?",
+        },
+        "is_book": {
+            "type": "noul",
+            "instructions": "Is the main object in the scan zone a book, textbook, workbook, comic, or printed volume (not a hand, tool, phone, bottle, or non-book item)?",
+        },
+        "grade": {
+            "type": "choice",
+            "instructions": "Which school grade is printed on this book cover?",
+            "criteria": {
+                "10": "Grade 10 (Lớp 10)",
+                "11": "Grade 11 (Lớp 11)",
+                "12": "Grade 12 (Lớp 12)",
+                "other": "Other grades (1-9) or not a grade-specific school book (novel, comic, general book)",
+            },
+        },
+        "subject": {
+            "type": "choice",
+            "instructions": "Which subject or book category does this book belong to?",
+            "criteria": {
+                "Toán": "Mathematics (Toán, Đại số, Hình học)",
+                "Ngữ Văn": "Literature / Vietnamese (Ngữ văn)",
+                "Tiếng Anh": "English (Tiếng Anh, Global Success)",
+                "Vật Lí": "Physics (Vật lí / Vật lý)",
+                "Hóa Học": "Chemistry (Hóa học)",
+                "Sinh Học": "Biology (Sinh học)",
+                "Lịch Sử": "History (Lịch sử)",
+                "Địa Lí": "Geography (Địa lí / Địa lý)",
+                "GDKT & PL": "Economics & Law Education (Giáo dục kinh tế và pháp luật)",
+                "Tin Học": "Informatics / Computer Science (Tin học)",
+                "Công Nghệ": "Technology (Công nghệ)",
+                "GDQP & AN": "National Defense & Security Education (Giáo dục quốc phòng và an ninh)",
+                "HĐTN & HN": "Experiential Activities & Career Guidance (Hoạt động trải nghiệm, hướng nghiệp)",
+                "GD Thể Chất": "Physical Education (Giáo dục thể chất)",
+                "Khác & Truyện": "Comics, novels, skills, foreign language other than English, or general books",
+            },
+        },
+        "book_type": {
+            "type": "choice",
+            "instructions": "What exact edition/type is printed on the book cover?",
+            "criteria": {
+                "sgk": "Standard Vietnamese textbook (Sách giáo khoa / SGK, NOT Chuyên đề and NOT Bài tập)",
+                "chuyen_de": "Special Topics textbook (Chuyên đề học tập printed on cover)",
+                "sbt": "Workbook / Exercise book (Sách bài tập / Bài tập / SBT printed on cover)",
+                "sgv": "Teacher's guide (Sách giáo viên / SGV printed on cover)",
+                "other": "Novel, comic, manga, story, reference book, or non-textbook volume",
+            },
+        },
+        "volume": {
+            "type": "choice",
+            "instructions": "Which volume number (Tập) is printed on the cover, if any?",
+            "criteria": {
+                "tap1": "Volume 1 (Tập 1 / Tập một / Tập I)",
+                "tap2": "Volume 2 (Tập 2 / Tập hai / Tập II)",
+                "none": "No volume number printed on cover",
+            },
+        },
+        "series": {
+            "type": "choice",
+            "instructions": "Which textbook publisher series logo/name is printed on the cover, if any?",
+            "criteria": {
+                "kntt": "Kết nối tri thức với cuộc sống",
+                "ctst": "Chân trời sáng tạo",
+                "cd": "Cánh diều",
+                "none": "Not one of the 3 textbook series above or unclear",
+            },
+        },
+        "track": {
+            "type": "choice",
+            "instructions": "Which specific specialization, sub-track, or English textbook series is printed on the cover, if any?",
+            "criteria": {
+                "tin_ung_dung": "Định hướng Tin học ứng dụng (Applied Informatics printed on Tin học cover)",
+                "khmt": "Định hướng Khoa học máy tính (Computer Science / KHMT printed on Tin học cover)",
+                "cn_thiet_ke": "Thiết kế và Công nghệ (printed on Công nghệ 10 cover)",
+                "cn_trong_trot": "Công nghệ trồng trọt (printed on Công nghệ 10 cover)",
+                "cn_co_khi": "Công nghệ cơ khí (printed on Công nghệ 11 cover)",
+                "cn_chan_nuoi": "Công nghệ chăn nuôi (printed on Công nghệ 11 cover)",
+                "cn_dien_tu": "Công nghệ điện - điện tử (printed on Công nghệ 12 cover)",
+                "cn_lam_thuy": "Công nghệ lâm nghiệp - thủy sản (printed on Công nghệ 12 cover)",
+                "en_global_success": "Tiếng Anh Global Success",
+                "en_friends_global": "Tiếng Anh Friends Global",
+                "en_ilearn": "Tiếng Anh i-Learn Smart World",
+                "en_bright": "Tiếng Anh Bright",
+                "none": "No sub-track / specialization printed on cover or not applicable",
+            },
+        },
+        "publisher_group": {
+            "type": "choice",
+            "instructions": "Which publisher or publishing group is printed on the cover?",
+            "criteria": {
+                "nxbgd": "NXB Giáo dục Việt Nam (Vietnam Education Publishing House)",
+                "nxbdhsp": "NXB Đại học Sư phạm / NXB Đại học Quốc gia (Cánh diều / reference)",
+                "nxb_tre_kd": "NXB Kim Đồng or NXB Trẻ (comics, manga, youth literature)",
+                "nxb_vanhoc": "NXB Văn Học / NXB Hội Nhà Văn / Nhã Nam / NXB Tổng hợp TP.HCM",
+                "foreign": "Foreign/international publisher (Penguin, Vintage, Cambridge, Oxford, etc.)",
+                "other": "Other publisher or not visible on cover",
+            },
+        },
+        "language": {
+            "type": "choice",
+            "instructions": "What is the primary language printed on the book cover?",
+            "criteria": {
+                "vi": "Vietnamese (Tiếng Việt)",
+                "en": "English (Tiếng Anh)",
+                "other": "Other language (Japanese, Chinese, French, Korean, etc.)",
+            },
+        },
+    }
+
+    if mode_key == "mode3":
+        cr = custom_rules if isinstance(custom_rules, dict) else core.DEFAULT_CUSTOM_RULES
+        b1n = str(cr.get("bin1_name") or "Ngăn 1").strip()
+        b1d = str(cr.get("bin1_desc") or "").strip()
+        b2n = str(cr.get("bin2_name") or "Ngăn 2").strip()
+        b2d = str(cr.get("bin2_desc") or "").strip()
+        b3n = str(cr.get("bin3_name") or "Ngăn 3").strip()
+        b3d = str(cr.get("bin3_desc") or "").strip()
+        ep = str(cr.get("extra_prompt") or "").strip()
+        ep_note = f" Extra rule: {ep}" if ep else ""
+        questions["route"] = {
+            "type": "choice",
+            "instructions": f"Decide which conveyor bin/action this item should take based on user rules.{ep_note}",
+            "criteria": {
+                "1R": f"Bin 1 ({b1n}): {b1d or b1n}",
+                "2R": f"Bin 2 ({b2n}): {b2d or b2n}",
+                "PASS": f"Bin 3 ({b3n}): {b3d or b3n}",
+                "REJECT": "Reject / reverse conveyor if item violates rules, is excluded, or is a non-book item meant to be rejected",
+                "STOP": "Stop conveyor immediately only if extra rules explicitly require stopping for this object",
+            },
+        }
+
+    payload = {
+        "model": model,
+        "state": [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_jpeg}"}}],
+        "questions": questions,
+    }
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://booksort.local",
+        "X-Title": "BookSort AI",
+    }
+    sender = post_fn or _GEMINI_SESSION.post
+    try:
+        resp = sender(OPENROUTER_DECISIONS_URL, headers=headers, json=payload, timeout=float(timeout or DEFAULT_GEMINI_TIMEOUT))
+        ms = int((time.time() - t0) * 1000)
+        status = int(getattr(resp, "status_code", 500) or 500)
+        if status >= 400:
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": f"Decision HTTP {status}", "error": f"HTTP {status}",
+                "crop": crop, "box": box, "t_api_ms": ms, "raw_response": getattr(resp, "text", "")[:300],
+            }
+        rj = resp.json() if hasattr(resp, "json") else {}
+        ans = rj.get("answers") or {}
+        if not isinstance(ans, dict) or not ans:
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "Decision rỗng", "error": "Không có answers",
+                "crop": crop, "box": box, "t_api_ms": ms, "raw_response": json.dumps(rj, ensure_ascii=False)[:300],
+            }
+
+        p_empty = float((ans.get("is_empty") or {}).get("noul") or 0.0)
+        p_book = float((ans.get("is_book") or {}).get("noul") or 0.0)
+        gr_ans = ans.get("grade") or {}
+        sb_ans = ans.get("subject") or {}
+        bt_ans = ans.get("book_type") or {}
+        vol_ans = ans.get("volume") or {}
+        ser_ans = ans.get("series") or {}
+        tr_ans = ans.get("track") or {}
+        pub_ans = ans.get("publisher_group") or {}
+        lang_ans = ans.get("language") or {}
+        grade_val = str(gr_ans.get("choice") or "other").strip()
+        subj_val = str(sb_ans.get("choice") or "Khác & Truyện").strip()
+        grade_lbl = "Khác" if grade_val == "other" else grade_val
+        conf_gr = float(gr_ans.get("confidence") or 0.0)
+        conf_sb = float(sb_ans.get("confidence") or 0.0)
+        book_type = str(bt_ans.get("choice") or "").strip().lower()
+        conf_bt = float(bt_ans.get("confidence") or 0.0)
+        vol_val = str(vol_ans.get("choice") or "none").strip().lower()
+        conf_vol = float(vol_ans.get("confidence") or 0.0)
+        ser_val = str(ser_ans.get("choice") or "none").strip().lower()
+        conf_ser = float(ser_ans.get("confidence") or 0.0)
+        track_val = str(tr_ans.get("choice") or "none").strip().lower()
+        conf_tr = float(tr_ans.get("confidence") or 0.0)
+        pub_grp = str(pub_ans.get("choice") or "other").strip().lower()
+        conf_pub = float(pub_ans.get("confidence") or 0.0)
+        lang_val = str(lang_ans.get("choice") or "vi").strip().lower()
+        conf_lang = float(lang_ans.get("confidence") or 0.0)
+
+        track_label = ""
+        publisher_label = ""
+        lookup_query = ""
+        needs_title_ocr = False
+
+        if p_empty >= 0.65:
+            out_bin = EMPTY_BIN
+            conf = p_empty
+            disp_title = ""
+        elif p_book < 0.40:
+            if mode_key == "mode3" and str((ans.get("route") or {}).get("choice") or "").upper() == STOP_BIN:
+                out_bin = STOP_BIN
+                conf = float((ans.get("route") or {}).get("confidence") or (1.0 - p_book))
+            else:
+                out_bin = REJECT_BIN
+                conf = 1.0 - p_book
+            disp_title = "Vật lạ (không phải sách)"
+        else:
+            base_name = subj_val if grade_lbl == "Khác" else f"{subj_val} {grade_lbl}".strip()
+            disp_title = base_name
+            if (grade_lbl != "Khác" or subj_val != "Khác & Truyện") and conf_bt >= 0.45:
+                if book_type == "chuyen_de":
+                    disp_title = f"Chuyên đề học tập {base_name}"
+                elif book_type == "sbt":
+                    disp_title = f"Bài tập {base_name}"
+                elif book_type == "sgv":
+                    disp_title = f"Sách giáo viên {base_name}"
+
+            # Guard track theo đúng môn học để tránh ghép nhầm sang môn khác
+            if conf_tr >= 0.50 and track_val != "none":
+                if subj_val == "Tin Học" and track_val in ("tin_ung_dung", "khmt"):
+                    track_label = {
+                        "tin_ung_dung": "Định hướng Tin học ứng dụng",
+                        "khmt": "Định hướng Khoa học máy tính",
+                    }[track_val]
+                elif subj_val == "Công Nghệ" and track_val.startswith("cn_"):
+                    track_label = {
+                        "cn_thiet_ke": "Thiết kế và Công nghệ",
+                        "cn_trong_trot": "Công nghệ trồng trọt",
+                        "cn_co_khi": "Công nghệ cơ khí",
+                        "cn_chan_nuoi": "Công nghệ chăn nuôi",
+                        "cn_dien_tu": "Công nghệ điện - điện tử",
+                        "cn_lam_thuy": "Công nghệ lâm nghiệp - thủy sản",
+                    }.get(track_val, "")
+                elif subj_val == "Tiếng Anh" and track_val.startswith("en_"):
+                    track_label = {
+                        "en_global_success": "Global Success",
+                        "en_friends_global": "Friends Global",
+                        "en_ilearn": "i-Learn Smart World",
+                        "en_bright": "Bright",
+                    }.get(track_val, "")
+            if track_label:
+                disp_title = f"{disp_title} - {track_label}"
+
+            if conf_vol >= 0.55:
+                if vol_val == "tap1":
+                    disp_title = f"{disp_title} - Tập 1"
+                elif vol_val == "tap2":
+                    disp_title = f"{disp_title} - Tập 2"
+            if conf_ser >= 0.55:
+                ser_lbl = {"kntt": "Kết nối tri thức", "ctst": "Chân trời sáng tạo", "cd": "Cánh diều"}.get(ser_val, "")
+                if ser_lbl:
+                    disp_title = f"{disp_title} ({ser_lbl})"
+
+            if conf_pub >= 0.55:
+                publisher_label = {
+                    "nxbgd": "NXB Giáo dục Việt Nam",
+                    "nxbdhsp": "NXB Đại học Sư phạm",
+                    "nxb_tre_kd": "NXB Kim Đồng",
+                    "nxb_vanhoc": "NXB Văn Học",
+                }.get(pub_grp, "")
+
+            needs_title_ocr = (subj_val == "Khác & Truyện")
+            clean_q = re.sub(r"[()]", " ", disp_title)
+            if publisher_label and publisher_label.lower() not in clean_q.lower():
+                clean_q = f"{clean_q} {publisher_label}"
+            lookup_query = re.sub(r"\s+", " ", clean_q).strip()
+            if mode_key == "mode1":
+                out_bin = {"10": "1R", "11": "2R", "12": "PASS"}.get(grade_val, REJECT_BIN)
+                conf = conf_gr
+            elif mode_key == "mode3":
+                rt_ans = ans.get("route") or {}
+                cand_bin = str(rt_ans.get("choice") or default_bin).upper()
+                out_bin = cand_bin if cand_bin in (VALID_BINS + (REJECT_BIN, STOP_BIN)) else default_bin
+                conf = float(rt_ans.get("confidence") or conf_sb)
+            elif mode_key == "mode6":
+                res_m6 = core.evaluate_mode6_decision(
+                    subject=subj_val,
+                    grade=grade_lbl,
+                    raw_text=disp_title,
+                    class_rules=class_rules,
+                )
+                out_bin = res_m6[0] if res_m6 else REJECT_BIN
+                conf = min(conf_gr or 0.85, conf_sb or 0.85)
+            elif mode_key == "mode2":
+                nat_subjs = {"Toán", "Vật Lí", "Hóa Học", "Sinh Học", "Tin Học", "Công Nghệ"}
+                soc_subjs = {"Ngữ Văn", "Lịch Sử", "Địa Lí", "GDKT & PL", "Tiếng Anh", "GDQP & AN", "HĐTN & HN", "GD Thể Chất"}
+                if subj_val in nat_subjs:
+                    out_bin = "1R"
+                elif subj_val in soc_subjs:
+                    out_bin = "2R"
+                else:
+                    out_bin = "PASS"
+                conf = conf_sb
+            elif mode_key == "mode4":
+                out_bin = {"10": "1R", "11": "2R"}.get(grade_val, "PASS")
+                conf = conf_gr
+            elif mode_key == "mode5":
+                res_m5 = core.fast_rule_2servo(disp_title, "mode5", subject_rules=subject_rules)
+                out_bin = res_m5[0] if res_m5 else REJECT_BIN
+                conf = conf_sb
+            else:
+                out_bin = default_bin
+                conf = conf_sb
+
+        return {
+            "ok": True,
+            "bin": out_bin,
+            "title": disp_title,
+            "category": subj_val,
+            "subject": subj_val,
+            "grade": grade_lbl,
+            "book_type": book_type,
+            "volume": vol_val,
+            "series": ser_val,
+            "track": track_val if track_label else "none",
+            "publisher": publisher_label,
+            "language": lang_val if conf_lang >= 0.45 else "vi",
+            "lookup_query": lookup_query,
+            "search_meta": {
+                "subject": subj_val,
+                "grade": grade_lbl,
+                "book_type": book_type,
+                "volume": vol_val,
+                "series": ser_val,
+                "track": track_val if track_label else "none",
+                "track_label": track_label,
+                "publisher": publisher_label,
+                "language": lang_val if conf_lang >= 0.45 else "vi",
+                "needs_title_ocr": needs_title_ocr,
+            },
+            "confidence": round(float(conf or 0.0), 4),
+            "via": f"OpenRouter Decision ({model})",
+            "error": "",
+            "crop": crop,
+            "box": box,
+            "t_api_ms": ms,
+            "raw_response": json.dumps(ans, ensure_ascii=False)[:400],
+        }
+    except Exception as e:
+        return {
+            "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+            "confidence": 0.0, "via": "Decision Lỗi", "error": str(e),
+            "crop": crop, "box": box, "t_api_ms": int((time.time() - t0) * 1000), "raw_response": "",
+        }
+
+
+def classify_image_with_openrouter(
+    frame,
+    api_key: str,
+    mode_key: str = "mode1",
+    custom_rules: dict = None,
+    model_name: str = DEFAULT_OPENROUTER_MODEL,
+    timeout: float = DEFAULT_GEMINI_TIMEOUT,
+    roi_mode: str = "auto",
+    custom_roi=None,
+    default_bin: str = "PASS",
+    post_fn=None,
+    scan_zone: str = "full",
+    zone_frac: float = 0.52,
+    subject_rules: dict = None,
+    class_rules: dict = None,
+) -> dict:
+    """
+    Chụp vùng ROI từ frame, mã hóa JPEG/Base64 và gọi OpenRouter Vision API (Qwen 3.7 Flash, Gemini, Gemma 4...).
+    Tự động tắt reasoning để phản hồi nhanh & xoay vòng model dự phòng khi gặp 429/503/402.
+    """
+    t0 = time.time()
+    key = (api_key or "").strip()
+    model = (model_name or DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
+    if mode_key == "mode3" and "gemini-decision-1" in model.lower() and post_fn is None:
+        # Mode 3 (Tùy chỉnh AI) cần hiểu ngữ nghĩa/màu bìa/NXB chi tiết -> dùng Gemma 4 26B A4B thay cho Decision 1
+        model = DEFAULT_MODE3_OPENROUTER_MODEL
+    if "gemini-decision-1" in model.lower():
+        dec_res = classify_image_with_openrouter_decision(
+            frame=frame,
+            api_key=key,
+            mode_key=mode_key,
+            custom_rules=custom_rules,
+            model_name=model,
+            timeout=timeout,
+            roi_mode=roi_mode,
+            custom_roi=custom_roi,
+            default_bin=default_bin,
+            post_fn=post_fn,
+            scan_zone=scan_zone,
+            zone_frac=zone_frac,
+            subject_rules=subject_rules,
+            class_rules=class_rules,
+        )
+        if dec_res.get("ok"):
+            return dec_res
+        # Fallback an toàn sang Qwen 4 nếu Decision gặp 429/5xx
+        model = "qwen/qwen4-35b-a3b"
+    try:
+        timeout_s = float(timeout)
+        if not math.isfinite(timeout_s):
+            timeout_s = DEFAULT_GEMINI_TIMEOUT
+        timeout_s = min(120.0, max(1.0, timeout_s))
+    except (TypeError, ValueError):
+        timeout_s = DEFAULT_GEMINI_TIMEOUT
+
+    if not key:
+        return {
+            "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+            "confidence": 0.0, "via": "Thiếu OpenRouter Key", "error": "Chưa nhập OpenRouter API Key",
+            "crop": None, "box": None, "t_api_ms": 0, "raw_response": "",
+        }
+
+    is_qwen4 = "qwen4" in model.lower()
+    jpeg_bytes, crop, box = extract_and_encode_roi(
+        frame,
+        roi_mode=roi_mode,
+        custom_roi=custom_roi,
+        max_dim=896 if is_qwen4 else (768 if mode_key == "mode3" else 576),
+        jpeg_quality=88 if is_qwen4 else 82,
+        scan_zone=scan_zone,
+        zone_frac=zone_frac,
+        min_dim=512 if is_qwen4 else 0,
+        sharpen=is_qwen4,
+    )
+    if not jpeg_bytes:
+        return {
+            "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+            "confidence": 0.0, "via": "Không có ảnh", "error": "Không trích xuất được ảnh ROI từ camera",
+            "crop": crop, "box": box, "t_api_ms": int((time.time() - t0) * 1000), "raw_response": "",
+        }
+
+    prompt = build_gemini_vision_prompt(mode_key=mode_key, custom_rules=custom_rules, subject_rules=subject_rules, class_rules=class_rules)
+    b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
+    img_url_obj = {"url": f"data:image/jpeg;base64,{b64_jpeg}"}
+    if is_qwen4:
+        img_url_obj["detail"] = "high"
+        messages = [
+            {"role": "system", "content": prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Phân loại ảnh bìa sách này theo quy tắc trên và trả về đúng 1 JSON."},
+                    {"type": "image_url", "image_url": img_url_obj},
+                ],
+            },
+        ]
+    else:
+        messages = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": img_url_obj},
+            ],
+        }]
+    sender = post_fn or _GEMINI_SESSION.post
+    mode_entry = core.MODES.get(mode_key, core.MODES["mode1"]) if isinstance(mode_key, str) else core.MODES["mode1"]
+    if mode_key == "mode5" and hasattr(core, "build_mode5_bins"):
+        bins_dict = core.build_mode5_bins(subject_rules if subject_rules is not None else mode_entry.get("subject_rules"))
+    elif mode_key == "mode6" and hasattr(core, "build_mode6_bins"):
+        bins_dict = core.build_mode6_bins(class_rules if class_rules is not None else mode_entry.get("class_rules"))
+    else:
+        bins_dict = mode_entry["bins"]
+
+    def _call_once(cur_key: str, cur_model: str, cur_timeout: float) -> dict:
+        t_call = time.time()
+        headers = {
+            "Authorization": f"Bearer {cur_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://booksort.local",
+            "X-Title": "BookSort AI",
+        }
+        low_m = cur_model.lower()
+        provider_cfg = {}
+        if low_m != "openrouter/free":
+            provider_cfg = {
+                "sort": "latency",
+                "require_parameters": True,
+                "allow_fallbacks": True,
+            }
+            # Tránh bản nén int4/fp4 (dễ nhìn nhầm dấu tiếng Việt / số lớp nhỏ) với Gemma 4 và Qwen 4 trả phí
+            if "gemma-4" in low_m and ":free" not in low_m:
+                provider_cfg["quantizations"] = ["bf16", "fp8"]
+            elif "qwen4" in low_m and ":free" not in low_m:
+                provider_cfg["quantizations"] = ["fp8"]
+                provider_cfg["order"] = ["primeintellect/fp8", "primeintellect/flex", "akashml/fp8"]
+
+        cur_max_tokens = 128 if "qwen4" in low_m else 256
+        payload = {
+            "model": cur_model,
+            "temperature": 0.0,
+            "max_tokens": cur_max_tokens,
+            "reasoning": {"effort": "none"},
+            "response_format": {"type": "json_object"},
+            "messages": messages,
+        }
+        if provider_cfg:
+            payload["provider"] = provider_cfg
+        try:
+            resp = sender(OPENROUTER_API_URL, headers=headers, json=payload, timeout=cur_timeout)
+        except (requests.exceptions.Timeout, TimeoutError) as e:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_TIMEOUT", f"Hết thời gian chờ OpenRouter ({cur_timeout:.1f}s)", model=cur_model, err=e)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "OpenRouter Timeout", "error": err_line,
+                "debug_code": "ERR_GEMINI_TIMEOUT", "status": 0,
+                "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
+            }
+        except (requests.exceptions.RequestException, OSError) as e:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_NET", "Lỗi kết nối mạng tới OpenRouter API", model=cur_model, err=e)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "OpenRouter Lỗi mạng", "error": err_line,
+                "debug_code": "ERR_GEMINI_NET", "status": 0,
+                "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
+            }
+        except Exception as e:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_UNKNOWN", "Lỗi ngoại lệ khi gọi OpenRouter API", model=cur_model, err=e)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "OpenRouter Lỗi", "error": err_line,
+                "debug_code": "ERR_GEMINI_UNKNOWN", "status": 0,
+                "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
+            }
+
+        try:
+            raw_status = getattr(resp, "status_code", 500)
+            status_code = int(raw_status) if raw_status is not None else 500
+        except (TypeError, ValueError):
+            status_code = 500
+
+        if status_code in (400, 404):
+            try:
+                err_txt = str((resp.json() or {}).get("error", {}).get("message", "") or getattr(resp, "text", ""))
+            except Exception:
+                err_txt = str(getattr(resp, "text", "") or "")
+            err_low = err_txt.lower()
+            need_param_retry = ("reasoning" in err_low or "response_format" in err_low) and status_code == 400
+            need_prov_retry = ("provider" in payload) and (
+                "provider" in err_low or "quantization" in err_low or "no endpoints" in err_low or "no allowed providers" in err_low
+            )
+            if need_param_retry or need_prov_retry:
+                fallback_payload = {
+                    "model": cur_model,
+                    "temperature": 0.0,
+                    "max_tokens": cur_max_tokens,
+                    "messages": messages,
+                }
+                if not need_param_retry:
+                    fallback_payload["reasoning"] = {"effort": "none"}
+                    fallback_payload["response_format"] = {"type": "json_object"}
+                try:
+                    rem_t = cur_timeout - (time.time() - t_call)
+                    if rem_t >= 0.8:
+                        resp = sender(OPENROUTER_API_URL, headers=headers, json=fallback_payload, timeout=max(0.8, rem_t))
+                        raw_status = getattr(resp, "status_code", 500)
+                        status_code = int(raw_status) if raw_status is not None else 500
+                except Exception:
+                    pass
+
+        elapsed_ms = int((time.time() - t_call) * 1000)
+        try:
+            resp_json = resp.json()
+        except Exception:
+            resp_json = None
+
+        if status_code >= 400:
+            err_msg = f"HTTP {status_code}"
+            if isinstance(resp_json, dict) and isinstance(resp_json.get("error"), dict):
+                err_msg = f"HTTP {status_code}: {resp_json['error'].get('message', err_msg)}"
+            elif getattr(resp, "text", ""):
+                err_msg = f"HTTP {status_code}: {resp.text[:160]}"
+            hint = (
+                "Hết credit OpenRouter (nạp tối thiểu $5 hoặc đổi model :free)" if status_code == 402
+                else ("Hết quota / giới hạn tần suất (RPM)" if status_code == 429
+                else ("Server quá tải tạm thời" if status_code == 503 else ""))
+            )
+            err_line = dbglog.log_debug_error(f"ERR_GEMINI_HTTP_{status_code}", err_msg, model=cur_model, ms=elapsed_ms, hint=hint)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": f"OpenRouter HTTP {status_code}", "error": err_line,
+                "debug_code": f"ERR_GEMINI_HTTP_{status_code}", "status": status_code,
+                "crop": crop, "box": box, "t_api_ms": elapsed_ms, "raw_response": "",
+            }
+
+        raw_text, extract_err = _extract_openrouter_text(resp_json)
+        if extract_err:
+            err_line = dbglog.log_debug_error("ERR_GEMINI_EMPTY_RESP", extract_err, model=cur_model, ms=elapsed_ms)
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "OpenRouter Lỗi phản hồi", "error": err_line,
+                "debug_code": "ERR_GEMINI_EMPTY_RESP", "status": status_code,
+                "crop": crop, "box": box, "t_api_ms": elapsed_ms, "raw_response": raw_text,
+            }
+
+        parsed = parse_gemini_response(raw_text, bins_dict=bins_dict)
+        if not parsed["bin"]:
+            err_line = dbglog.log_debug_error(
+                "ERR_GEMINI_PARSE",
+                "Không xác định được mã ngăn từ phản hồi JSON OpenRouter",
+                model=cur_model,
+                raw=raw_text[:100],
+            )
+            return {
+                "ok": False, "bin": default_bin, "title": parsed["title"], "category": parsed["category"],
+                "subject": parsed["subject"], "grade": parsed["grade"], "confidence": 0.0,
+                "via": "OpenRouter JSON lỗi", "error": err_line,
+                "debug_code": "ERR_GEMINI_PARSE", "status": status_code,
+                "crop": crop, "box": box, "t_api_ms": elapsed_ms, "raw_response": raw_text,
+            }
+
+        return {
+            "ok": True,
+            "bin": parsed["bin"],
+            "is_book": parsed.get("is_book", True),
+            "title": parsed["title"],
+            "category": parsed["category"],
+            "subject": parsed["subject"],
+            "grade": parsed["grade"],
+            "confidence": parsed["confidence"],
+            "via": f"OpenRouter ({cur_model})",
+            "error": "",
+            "crop": crop,
+            "box": box,
+            "t_api_ms": elapsed_ms,
+            "raw_response": raw_text,
+        }
+
+    keys = _split_api_keys(key)
+    if post_fn is not None:
+        return _call_once(keys[0], model, timeout_s)
+    out = _classify_with_fallback_impl(keys, model, timeout_s, _call_once, fallback_pool=OPENROUTER_FALLBACK_POOL)
+    if isinstance(out, dict) and not out.get("ok") and out.get("crop") is None:
+        out["crop"] = crop
+        out["box"] = box
+        out["bin"] = default_bin
+    return out
+
+
+
+def _is_candidate_vision_model(model_id: str) -> bool:
+    low = model_id.lower()
+    if not low.startswith("gemini"):
+        return False
+    return not any(tok in low for tok in _NON_VISION_MODEL_TOKENS)
+
+
+def list_gemini_models(api_key: str, timeout: float = 10.0, get_fn=None) -> dict:
+    """Lấy toàn bộ danh sách model Gemini hỗ trợ generateContent từ API Google."""
+    key = (api_key or "").strip()
+    if not key:
+        return {"ok": False, "models": [], "error": "Chưa cấu hình Google Gemini API Key."}
+
+    req_get = get_fn or _GEMINI_SESSION.get
+    headers = {"x-goog-api-key": key}
+    found = []
+    seen = set()
+    page_token = None
+
+    try:
+        for _ in range(10):
+            params = {"pageSize": 100}
+            if page_token:
+                params["pageToken"] = page_token
+            resp = req_get(GEMINI_MODELS_LIST_URL, headers=headers, params=params, timeout=timeout)
+            status = int(getattr(resp, "status_code", 500) or 500)
+            try:
+                data = resp.json()
+            except Exception:
+                data = {}
+            if status >= 400:
+                msg = f"HTTP {status}"
+                if isinstance(data, dict) and isinstance(data.get("error"), dict):
+                    msg = f"HTTP {status}: {data['error'].get('message', msg)}"
+                return {"ok": False, "models": [], "error": msg}
+
+            for m in data.get("models", []) if isinstance(data, dict) else []:
+                if not isinstance(m, dict):
+                    continue
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                name = str(m.get("name") or "").strip()
+                if name.startswith("models/"):
+                    name = name[len("models/"):].strip()
+                if name and name not in seen and _is_candidate_vision_model(name):
+                    seen.add(name)
+                    found.append(name)
+
+            page_token = data.get("nextPageToken") if isinstance(data, dict) else None
+            if not page_token:
+                break
+    except requests.exceptions.Timeout:
+        return {"ok": False, "models": [], "error": f"Hết thời gian tải danh sách model ({timeout:.1f}s)"}
+    except Exception as e:
+        return {"ok": False, "models": [], "error": f"Lỗi tải danh sách model: {e}"}
+
+    # Sắp xếp ưu tiên các model flash-lite / flash nhanh lên đầu
+    def _rank(name: str):
+        low = name.lower()
+        if low == DEFAULT_GEMINI_MODEL:
+            return (0, low)
+        if "flash-lite" in low:
+            return (1, low)
+        if "flash" in low:
+            return (2, low)
+        return (3, low)
+
+    found.sort(key=_rank)
+    return {"ok": True, "models": found, "error": ""}
+
+
+def _probe_single_model(api_key: str, model_id: str, timeout: float, post_fn) -> dict:
+    """Ping nhẹ một model để xác nhận khả dụng thực tế (HTTP 200) và đo độ trễ (ms)."""
+    url = GEMINI_API_URL_TEMPLATE.format(model=model_id)
+    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+    payload = {
+        "contents": [{"parts": [{"text": "OK"}]}],
+        "generationConfig": {"maxOutputTokens": 4, "temperature": 0.0},
+    }
+    t0 = time.time()
+    try:
+        resp = post_fn(url, headers=headers, json=payload, timeout=timeout)
+        elapsed_ms = int((time.time() - t0) * 1000)
+        status = int(getattr(resp, "status_code", 500) or 500)
+        if status == 200:
+            return {"model": model_id, "ok": True, "status": 200, "latency_ms": elapsed_ms, "error": ""}
+        err_msg = f"HTTP {status}"
+        try:
+            err_json = resp.json()
+            if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
+                err_msg = f"HTTP {status}: {err_json['error'].get('message', err_msg)}"
+        except Exception:
+            pass
+        return {"model": model_id, "ok": False, "status": status, "latency_ms": elapsed_ms, "error": err_msg}
+    except requests.exceptions.Timeout:
+        return {"model": model_id, "ok": False, "status": 408, "latency_ms": int((time.time() - t0) * 1000), "error": "Timeout"}
+    except Exception as e:
+        return {"model": model_id, "ok": False, "status": 0, "latency_ms": int((time.time() - t0) * 1000), "error": str(e)}
+
+
+def check_available_gemini_models(
+    api_key: str,
+    models: list = None,
+    probe: bool = True,
+    timeout: float = 8.0,
+    max_workers: int = 6,
+    get_fn=None,
+    post_fn=None,
+) -> dict:
+    """
+    Tự động liệt kê và kiểm tra song song toàn bộ model Gemini khả dụng cho API Key hiện tại.
+    Trả về danh sách `available` đã sắp xếp từ nhanh nhất đến chậm nhất, kèm chi tiết từng model.
+    """
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "ok": False,
+            "available": [],
+            "unavailable": [],
+            "results": [],
+            "fastest": "",
+            "error": "Chưa cấu hình Google Gemini API Key.",
+        }
+
+    if models is None:
+        listed = list_gemini_models(key, timeout=timeout, get_fn=get_fn)
+        if not listed["ok"]:
+            return {
+                "ok": False,
+                "available": [],
+                "unavailable": [],
+                "results": [],
+                "fastest": "",
+                "error": listed["error"],
+            }
+        candidates = listed["models"]
+    else:
+        candidates = [str(m).strip().replace("models/", "") for m in models if str(m).strip()]
+
+    if not candidates:
+        return {
+            "ok": False,
+            "available": [],
+            "unavailable": [],
+            "results": [],
+            "fastest": "",
+            "error": "Không tìm thấy model Gemini nào hỗ trợ generateContent.",
+        }
+
+    if not probe:
+        return {
+            "ok": True,
+            "available": list(candidates),
+            "unavailable": [],
+            "results": [{"model": m, "ok": True, "status": 200, "latency_ms": 0, "error": ""} for m in candidates],
+            "fastest": candidates[0],
+            "error": "",
+        }
+
+    req_post = post_fn or _GEMINI_SESSION.post
+    results = []
+    workers = max(1, min(int(max_workers or 1), len(candidates)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_probe_single_model, key, m, timeout, req_post) for m in candidates]
+        for fut in as_completed(futs):
+            results.append(fut.result())
+
+    ok_results = sorted([r for r in results if r["ok"]], key=lambda r: (r["latency_ms"], r["model"]))
+    bad_results = sorted([r for r in results if not r["ok"]], key=lambda r: (r["status"], r["model"]))
+    available = [r["model"] for r in ok_results]
+
+    return {
+        "ok": bool(available),
+        "available": available,
+        "unavailable": bad_results,
+        "results": ok_results + bad_results,
+        "fastest": available[0] if available else "",
+        "error": "" if available else "Không có model nào phản hồi HTTP 200 cho API Key này.",
+    }
+
+
+_SLIMS_EXTRACT_SYSTEM_PROMPT = (
+    "Chuyên viên biên mục SLiMS VN. Đọc NGUYÊN VĂN chữ/dấu tiếng Việt trên ảnh (giữ nguyên tên người, số lớp, Tập 1/Tập 2, Chuyên đề, Sách bài tập, tên bộ sách: Kết nối tri thức / Chân trời sáng tạo / Cánh diều). "
+    "Chú ý nhìn thật kỹ số lớp lớn trên bìa (10, 11, 12 — phân biệt rõ chữ số 0 và 2) và LUÔN ghi số lớp vào CẢ 'nhan_de' lẫn 'lop' (vd 'Giáo dục quốc phòng và an ninh 10'). "
+    "KHÔNG tự rút gọn nhan đề và KHÔNG bịa thông tin không thấy trên ảnh.\n"
+    "- 'gia_bia': CHỈ ghi số nguyên VNĐ (vd '24000') khi nhìn thấy RÕ con số giá tiền in trên ảnh; không thấy để \"\". Tuyệt đối KHÔNG đoán giá.\n"
+    "- 'nam_xb','lan_xb','chi_tiet_lan_xb','isbn','so_trang','kho_co_cm': điền khi thấy RÕ trên ảnh; riêng 'nam_xb' nếu không in nhưng biết chắc năm xuất bản của ấn bản đó có thể điền 4 chữ số, không chắc để \"\".\n"
+    "- 'noi_xb','ma_pl_ddc': điền nơi xuất bản (vd 'Hà Nội', 'TP. Hồ Chí Minh', 'New York') và mã phân loại DDC chuẩn (vd '510', '530', '004', '158', '895.922', '800', '959.7') phù hợp nội dung sách.\n"
+    "- 'tac_gia_chinh': CHỈ ghi DUY NHẤT 1 tên người thấy RÕ trên ảnh (Tổng Chủ biên/Chủ biên/Tác giả, bỏ chức danh trong ngoặc); người khác ghi vào 'dong_tac_gia'.\n"
+    "- 'tac_gia_goi_y': Nếu bìa trước SGK không in tác giả nhưng chắc chắn nhận diện ĐÚNG 100% cả tên sách, lớp và bộ sách, điền 1 tên Tổng Chủ biên; nếu không chắc chắn 100% thì ĐỂ TRỐNG \"\".\n"
+    "Trả về đúng 1 JSON:\n"
+    '{"nhan_de":"","nhan_de_song_song":"","phu_de":"","tap":"","ten_tap":"",'
+    '"bo_sach":"","tac_gia_chinh":"","dong_tac_gia":"","tac_gia_goi_y":"","dong_tac_gia_goi_y":"",'
+    '"dich_gia":"","tac_gia_ngoai":false,'
+    '"lan_xb":"","chi_tiet_lan_xb":"","nam_xb":"","noi_xb":"","nha_xb":"",'
+    '"so_trang":"","minh_hoa":"","kho_co_cm":"","tai_lieu_kem_theo":"",'
+    '"tung_thu":"","phu_chu_1":"","phu_chu_2":"","ma_pl_ddc":"","gia_bia":"",'
+    '"isbn":"","mon_hoc":"","lop":"","the_loai":"","la_sgk":false}'
+)
+
+
+def extract_slims_metadata_with_openrouter(
+    frame,
+    api_key: str,
+    model_name: str = "",
+    timeout: float = 25.0,
+    post_fn=None,
+) -> dict:
+    """Trích xuất trực tiếp toàn bộ trường biên mục SLiMS từ ảnh bìa sách / trang lưu chiểu qua OpenRouter Vision."""
+    t0 = time.time()
+    keys = _split_api_keys(api_key or "")
+    if not keys:
+        return {"ok": False, "fields": {}, "t_api_ms": 0, "via": "Thiếu OpenRouter Key", "error": "Chưa nhập OpenRouter API Key"}
+    key = keys[0]
+    model = (model_name or DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
+
+    jpeg_bytes, _, _ = extract_and_encode_roi(
+        frame,
+        roi_mode="full",
+        max_dim=768,
+        min_dim=448,
+        jpeg_quality=80,
+        sharpen=True,
+    )
+    if not jpeg_bytes:
+        return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Không có ảnh", "error": "Không mã hóa được ảnh"}
+
+    b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
+    img_url_obj = {"url": f"data:image/jpeg;base64,{b64_jpeg}"}
+
+    low_m = model.lower()
+    provider_cfg = {}
+    if low_m != "openrouter/free":
+        provider_cfg = {"sort": "latency", "require_parameters": True, "allow_fallbacks": True}
+        if "gemma-4" in low_m and ":free" not in low_m:
+            provider_cfg["quantizations"] = ["bf16", "fp8"]
+        elif "qwen4" in low_m and ":free" not in low_m:
+            provider_cfg["quantizations"] = ["fp8"]
+            provider_cfg["order"] = ["primeintellect/fp8", "primeintellect/flex", "akashml/fp8"]
+
+    payload = {
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": 900,
+        "reasoning": {"effort": "none"},
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": _SLIMS_EXTRACT_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Trích xuất thông tin biên mục SLiMS từ ảnh này."},
+                    {"type": "image_url", "image_url": img_url_obj},
+                ],
+            },
+        ],
+    }
+    if provider_cfg:
+        payload["provider"] = provider_cfg
+
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://booksort.local",
+        "X-Title": "BookSort AI",
+    }
+    sender = post_fn or _GEMINI_SESSION.post
+    try:
+        resp = sender(OPENROUTER_API_URL, headers=headers, json=payload, timeout=float(timeout or 25.0))
+        ms = int((time.time() - t0) * 1000)
+        status = int(getattr(resp, "status_code", 500) or 500)
+        if status >= 400:
+            return {"ok": False, "fields": {}, "t_api_ms": ms, "via": f"OpenRouter HTTP {status}", "error": f"HTTP {status}"}
+        rj = resp.json()
+        raw_text, ext_err = _extract_openrouter_text(rj)
+        if ext_err:
+            return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter Lỗi phản hồi", "error": ext_err}
+        cleaned = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S).strip()
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        data = None
+        try:
+            data = json.loads(cleaned)
+        except Exception:
+            m_j = re.search(r"\{.*\}", cleaned, flags=re.S)
+            if m_j:
+                data = json.loads(m_j.group(0))
+        if not isinstance(data, dict):
+            return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter JSON lỗi", "error": "JSON không phải dict"}
+        return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"OpenRouter ({model})", "error": "", "raw_response": raw_text}
+    except Exception as e:
+        return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "OpenRouter Lỗi", "error": str(e)}
+
+
+def extract_slims_metadata_with_gemini(
+    frame,
+    api_key: str,
+    model_name: str = "",
+    timeout: float = 25.0,
+    post_fn=None,
+) -> dict:
+    """Trích xuất trực tiếp toàn bộ trường biên mục SLiMS từ ảnh bìa sách / trang lưu chiểu qua Google Gemini Vision."""
+    t0 = time.time()
+    keys = _split_api_keys(api_key or "")
+    if not keys:
+        return {"ok": False, "fields": {}, "t_api_ms": 0, "via": "Thiếu Gemini Key", "error": "Chưa nhập Gemini API Key"}
+    key = keys[0]
+    model = (model_name or DEFAULT_GEMINI_MODEL).strip().replace("models/", "") or DEFAULT_GEMINI_MODEL
+
+    jpeg_bytes, _, _ = extract_and_encode_roi(
+        frame,
+        roi_mode="full",
+        max_dim=768,
+        min_dim=448,
+        jpeg_quality=80,
+        sharpen=True,
+    )
+    if not jpeg_bytes:
+        return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Không có ảnh", "error": "Không mã hóa được ảnh"}
+
+    b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
+    url = GEMINI_API_URL_TEMPLATE.format(model=model)
+    payload = {
+        "systemInstruction": {"parts": [{"text": _SLIMS_EXTRACT_SYSTEM_PROMPT}]},
+        "contents": [{
+            "parts": [
+                {"text": "Trích xuất thông tin biên mục SLiMS từ ảnh này."},
+                {"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}},
+            ]
+        }],
+        "generationConfig": {
+            "temperature": 0.0,
+            "maxOutputTokens": 900,
+            "responseMimeType": "application/json",
+        },
+    }
+    sender = post_fn or _GEMINI_SESSION.post
+    try:
+        resp = sender(f"{url}?key={key}", json=payload, timeout=float(timeout or 25.0))
+        ms = int((time.time() - t0) * 1000)
+        status = int(getattr(resp, "status_code", 500) or 500)
+        if status >= 400:
+            return {"ok": False, "fields": {}, "t_api_ms": ms, "via": f"Gemini HTTP {status}", "error": f"HTTP {status}"}
+        rj = resp.json()
+        raw_text, ext_err = _extract_gemini_text(rj)
+        if ext_err:
+            return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini Lỗi phản hồi", "error": ext_err}
+        cleaned = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S).strip()
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        data = None
+        try:
+            data = json.loads(cleaned)
+        except Exception:
+            m_j = re.search(r"\{.*\}", cleaned, flags=re.S)
+            if m_j:
+                data = json.loads(m_j.group(0))
+        if not isinstance(data, dict):
+            return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini JSON lỗi", "error": "JSON không phải dict"}
+        return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"Gemini ({model})", "error": "", "raw_response": raw_text}
+    except Exception as e:
+        return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Lỗi", "error": str(e)}
+
+
+def extract_slims_metadata(
+    frame,
+    cfg: dict | None = None,
+    timeout: float = 25.0,
+) -> dict:
+    """Điều phối trích xuất SLiMS theo cloud_provider đang cấu hình và tự động dự phòng sang provider còn lại."""
+    conf = cfg if isinstance(cfg, dict) else load_app_config()
+    provider = str(conf.get("cloud_provider") or "openrouter").strip().lower()
+    or_key = str(conf.get("openrouter_api_key") or "").strip()
+    raw_or_mod = str(conf.get("slims_openrouter_model") or conf.get("openrouter_model") or "").strip()
+    if not raw_or_mod or "decision" in raw_or_mod.lower():
+        or_mod = DEFAULT_SLIMS_OPENROUTER_MODEL
+    else:
+        or_mod = raw_or_mod
+    gm_key = str(conf.get("gemini_api_key") or "").strip()
+    gm_mod = str(conf.get("gemini_model") or "").strip()
+
+    attempts = []
+    if provider == "gemini":
+        if gm_key:
+            attempts.append(("gemini", gm_key, gm_mod))
+        if or_key:
+            attempts.append(("openrouter", or_key, or_mod))
+    else:
+        if or_key:
+            attempts.append(("openrouter", or_key, or_mod))
+        if gm_key:
+            attempts.append(("gemini", gm_key, gm_mod))
+
+    fut_dec = None
+    dec_pool = None
+    if bool(conf.get("slims_use_decision_verify")) and or_key and frame is not None:
+        dec_pool = ThreadPoolExecutor(max_workers=1)
+        fut_dec = dec_pool.submit(
+            classify_image_with_openrouter_decision,
+            frame,
+            or_key,
+            "mode1",
+            None,
+            "google/gemini-decision-1",
+            min(float(timeout or 25.0), 8.0),
+            "full",
+        )
+
+    last_res = {"ok": False, "fields": {}, "t_api_ms": 0, "via": "Chưa có API Key", "error": "Thiếu API Key Cloud"}
+    per_try_timeout = min(float(timeout or 15.0), 12.0) if len(attempts) > 1 else float(timeout or 15.0)
+    try:
+        for kind, key, mod in attempts:
+            if kind == "gemini":
+                res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout)
+            else:
+                res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout)
+            if res.get("ok") and isinstance(res.get("fields"), dict):
+                if fut_dec is not None:
+                    try:
+                        dres = fut_dec.result(timeout=1.0)
+                        if isinstance(dres, dict) and dres.get("ok"):
+                            d_gr = str(dres.get("grade") or "").strip()
+                            d_conf = float(dres.get("confidence") or 0.0)
+                            if d_gr in ("10", "11", "12") and d_conf >= 0.92:
+                                flds = res["fields"]
+                                v_gr = str(flds.get("lop") or "").strip()
+                                v_title = str(flds.get("nhan_de") or "").strip()
+                                if v_gr != d_gr:
+                                    flds["lop"] = d_gr
+                                    if v_title:
+                                        if re.search(r"\b(10|11|12)\b", v_title):
+                                            flds["nhan_de"] = re.sub(r"\b(10|11|12)\b", d_gr, v_title, count=1)
+                                        else:
+                                            flds["nhan_de"] = f"{v_title} {d_gr}".strip()
+                    except Exception:
+                        pass
+                return res
+            last_res = res
+    finally:
+        if dec_pool is not None:
+            dec_pool.shutdown(wait=False)
+    return last_res
+
+
+_SLIMS_WEB_ENRICH_PROMPT = (
+    "Chuyên viên biên mục thư viện SLiMS. Bạn được cung cấp ảnh bìa cuốn sách và các thông tin ban đầu đã đọc được.\n"
+    "Hãy TRA CỨU WEB để tìm ĐÚNG cuốn sách và ĐÚNG ấn bản có bìa giống ảnh này (phân biệt rõ SGK Chương trình GDPT 2018 vs sách cũ, Tập 1 vs Tập 2, SGK vs Sách bài tập).\n"
+    "Từ kết quả tìm kiếm thực tế, hãy nội suy và điền đầy đủ các trường còn thiếu (đặc biệt 'tac_gia_chinh', 'dong_tac_gia', 'nha_xb', 'noi_xb', 'nam_xb', 'so_trang', 'kho_co_cm', 'gia_bia', 'isbn', 'ma_pl_ddc').\n"
+    "Quy tắc:\n"
+    "- 'tac_gia_chinh': CHỈ ghi 1 tên người (Tổng Chủ biên/Chủ biên/Tác giả đầu tiên, không kèm học hàm/chức danh).\n"
+    "- 'dong_tac_gia': các đồng tác giả/chủ biên khác cách nhau bởi dấu phẩy.\n"
+    "- 'so_trang': chỉ ghi số trang (vd '240'); 'kho_co_cm': khổ sách (vd '14 x 20.5 cm'); 'isbn': 10 hoặc 13 chữ số.\n"
+    "- 'gia_bia': số nguyên VNĐ (vd '16200'), nếu không chắc để \"\".\n"
+    "- Chỉ trả về đúng 1 JSON:\n"
+    '{"tac_gia_chinh":"","dong_tac_gia":"","dich_gia":"","nha_xb":"","noi_xb":"","nam_xb":"",'
+    '"so_trang":"","kho_co_cm":"","gia_bia":"","isbn":"","ma_pl_ddc":"","nguon_tra_cuu":""}'
+)
+
+
+def _parse_json_dict_safe(raw_text: str) -> dict | None:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    try:
+        data = json.loads(cleaned)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        m_j = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if m_j:
+            try:
+                data = json.loads(m_j.group(0))
+                return data if isinstance(data, dict) else None
+            except Exception:
+                return None
+    return None
+
+
+def enrich_slims_with_web_search(
+    frame,
+    initial_fields: dict | None = None,
+    cfg: dict | None = None,
+    timeout: float = 25.0,
+    post_fn=None,
+) -> dict:
+    """
+    Dùng AI kết hợp Web Search (OpenRouter `plugins: [{"id": "web"}]` hoặc Gemini `google_search`)
+    để nội suy tác giả, đồng tác giả, NXB, năm XB, số trang, khổ cỡ cho cuốn sách giống bìa.
+    """
+    t0 = time.time()
+    conf = cfg if isinstance(cfg, dict) else load_app_config()
+    provider = str(conf.get("cloud_provider") or "openrouter").strip().lower()
+    or_key = str(conf.get("openrouter_api_key") or "").strip()
+    raw_or_mod = str(conf.get("slims_openrouter_model") or conf.get("openrouter_model") or "").strip()
+    or_mod = DEFAULT_SLIMS_OPENROUTER_MODEL if (not raw_or_mod or "decision" in raw_or_mod.lower()) else raw_or_mod
+    gm_key = str(conf.get("gemini_api_key") or "").strip()
+    gm_mod = (str(conf.get("gemini_model") or DEFAULT_GEMINI_MODEL).strip().replace("models/", "") or DEFAULT_GEMINI_MODEL)
+
+    init = initial_fields if isinstance(initial_fields, dict) else {}
+    cache_obj = None
+    cache_key = ""
+    if post_fn is None and str(init.get("title") or "").strip():
+        try:
+            import book_lookup as _bl
+            cache_obj = _bl.get_default_cache()
+            cache_key = f"slims_web::{_bl._norm(str(init.get('title') or ''))}::{_bl._norm(str(init.get('publisher') or ''))}"
+            cached_w = cache_obj.get(cache_key)
+            if isinstance(cached_w, dict) and cached_w.get("ok") and isinstance(cached_w.get("fields"), dict):
+                return dict(cached_w, via=f"{cached_w.get('via', 'Web')} (Cache)")
+        except Exception:
+            cache_obj = None
+    hints = []
+    for k, lbl in (("title", "Nhan đề"), ("author", "Tác giả"), ("bo_sach", "Bộ sách"), ("publisher", "NXB"), ("isbn", "ISBN"), ("publish_year", "Năm XB")):
+        v = str(init.get(k) or "").strip()
+        if v:
+            hints.append(f"{lbl}: {v}")
+    hint_txt = " | ".join(hints) if hints else "Chưa rõ tên sách"
+    user_txt = f"Thông tin đã đọc từ bìa: {hint_txt}. Hãy tìm đúng cuốn sách giống ảnh bìa này trên web và trả JSON bổ sung."
+
+    img_url_obj = None
+    b64_jpeg = ""
+    if frame is not None:
+        jpeg_bytes, _, _ = extract_and_encode_roi(frame, roi_mode="full", max_dim=640, min_dim=384, jpeg_quality=75, sharpen=True)
+        if jpeg_bytes:
+            b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
+            img_url_obj = {"url": f"data:image/jpeg;base64,{b64_jpeg}"}
+
+    sender = post_fn or _GEMINI_SESSION.post
+
+    def _call_openrouter_web(use_plugin: bool) -> dict:
+        if not or_key:
+            return {"ok": False, "fields": {}, "via": "Thiếu OpenRouter Key", "error": "no key"}
+        content = [{"type": "text", "text": user_txt}]
+        if img_url_obj is not None:
+            content.append({"type": "image_url", "image_url": img_url_obj})
+        payload = {
+            "model": or_mod,
+            "temperature": 0.0,
+            "max_tokens": 400,
+            "reasoning": {"effort": "none"},
+            "messages": [
+                {"role": "system", "content": _SLIMS_WEB_ENRICH_PROMPT},
+                {"role": "user", "content": content},
+            ],
+        }
+        if use_plugin:
+            payload["plugins"] = [{"id": "web", "max_results": 2}]
+        else:
+            payload["response_format"] = {"type": "json_object"}
+        headers = {
+            "Authorization": f"Bearer {or_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://booksort.local",
+            "X-Title": "BookSort AI",
+        }
+        try:
+            resp = sender(OPENROUTER_API_URL, headers=headers, json=payload, timeout=float(timeout or 25.0))
+            ms = int((time.time() - t0) * 1000)
+            status = int(getattr(resp, "status_code", 500) or 500)
+            if status >= 400:
+                return {"ok": False, "fields": {}, "t_api_ms": ms, "via": f"OpenRouter Web HTTP {status}", "error": f"HTTP {status}"}
+            rj = resp.json()
+            raw_text, ext_err = _extract_openrouter_text(rj)
+            if ext_err:
+                return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter Web lỗi", "error": ext_err}
+            data = _parse_json_dict_safe(raw_text)
+            if not isinstance(data, dict):
+                return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter Web JSON lỗi", "error": "invalid json"}
+            return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"OpenRouter Web ({or_mod})", "error": ""}
+        except Exception as e:
+            return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "OpenRouter Web lỗi", "error": str(e)}
+
+    def _call_gemini_grounding() -> dict:
+        if not gm_key:
+            return {"ok": False, "fields": {}, "via": "Thiếu Gemini Key", "error": "no key"}
+        parts = [{"text": user_txt}]
+        if b64_jpeg:
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}})
+        payload = {
+            "systemInstruction": {"parts": [{"text": _SLIMS_WEB_ENRICH_PROMPT}]},
+            "contents": [{"parts": parts}],
+            "tools": [{"google_search": {}}],
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 700},
+        }
+        try:
+            url = GEMINI_API_URL_TEMPLATE.format(model=gm_mod)
+            resp = sender(f"{url}?key={gm_key}", json=payload, timeout=float(timeout or 25.0))
+            ms = int((time.time() - t0) * 1000)
+            status = int(getattr(resp, "status_code", 500) or 500)
+            if status >= 400:
+                return {"ok": False, "fields": {}, "t_api_ms": ms, "via": f"Gemini Web HTTP {status}", "error": f"HTTP {status}"}
+            rj = resp.json()
+            raw_text, ext_err = _extract_gemini_text(rj)
+            if ext_err:
+                return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini Web lỗi", "error": ext_err}
+            data = _parse_json_dict_safe(raw_text)
+            if not isinstance(data, dict):
+                return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini Web JSON lỗi", "error": "invalid json"}
+            return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"Gemini Google Search ({gm_mod})", "error": ""}
+        except Exception as e:
+            return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Web lỗi", "error": str(e)}
+
+    if provider == "gemini":
+        res = _call_gemini_grounding()
+        if res.get("ok"):
+            if cache_obj is not None and cache_key:
+                cache_obj.put(cache_key, res, ttl=30.0 * 86400.0)
+            return res
+        if or_key:
+            r_or = _call_openrouter_web(use_plugin=True)
+            if r_or.get("ok"):
+                if cache_obj is not None and cache_key:
+                    cache_obj.put(cache_key, r_or, ttl=30.0 * 86400.0)
+                return r_or
+        return res
+    else:
+        res = _call_openrouter_web(use_plugin=True)
+        if res.get("ok"):
+            if cache_obj is not None and cache_key:
+                cache_obj.put(cache_key, res, ttl=30.0 * 86400.0)
+            return res
+        if gm_key:
+            r_gm = _call_gemini_grounding()
+            if r_gm.get("ok"):
+                if cache_obj is not None and cache_key:
+                    cache_obj.put(cache_key, r_gm, ttl=30.0 * 86400.0)
+                return r_gm
+        # Fallback: thử lại OpenRouter không plugin nếu plugin web bị từ chối
+        r_fb = _call_openrouter_web(use_plugin=False)
+        return r_fb if r_fb.get("ok") else res

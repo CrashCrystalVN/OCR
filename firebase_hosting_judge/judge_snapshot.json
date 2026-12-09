@@ -1,0 +1,152 @@
+{
+  "updated_at": "09:35:20 09/12/2026",
+  "read_only": true,
+  "active_mode": "mode6",
+  "ai_engine": "fast",
+  "ai_engine_label": "Cục bộ EasyOCR (Offline 100%)",
+  "mode_info": {
+    "key": "mode6",
+    "name": "Mode 6: Tự động chia 3 Lớp (10/1 | 10/2 | 10/3)",
+    "short_name": "10/1 | 10/2 | 10/3",
+    "bins": {
+      "1R": {
+        "label": "Ngăn 1 - Lớp 10/1 (2/12)",
+        "desc": "Lớp 10/1: Vật Lí 2/2 · Hóa Học 0/4 · Toán 0/6 • Tự chuyển ngăn khi đủ"
+      },
+      "2R": {
+        "label": "Ngăn 2 - Lớp 10/2 (0/12)",
+        "desc": "Lớp 10/2: Vật Lí 0/4 · Hóa Học 0/3 · Toán 0/5 • Tự chuyển ngăn khi đủ"
+      },
+      "PASS": {
+        "label": "Ngăn 3 - Lớp 10/3 (0/11)",
+        "desc": "Lớp 10/3: Vật Lí 0/2 · Hóa Học 0/5 · Toán 0/4 • Tự chuyển ngăn khi đủ"
+      }
+    },
+    "extra_prompt": ""
+  },
+  "subject_rules": {
+    "bin1_subject": "Vật Lí",
+    "bin2_subject": "Hóa Học",
+    "bin3_subject": "Toán"
+  },
+  "class_rules": {
+    "active_class": "10/1",
+    "bin_classes": {
+      "1R": "10/1",
+      "2R": "10/2",
+      "PASS": "10/3"
+    },
+    "strict_grade": true,
+    "is_sample_template": true,
+    "classes": {
+      "10/1": {
+        "grade": "10",
+        "bin1_subject": "Vật Lí",
+        "bin1_target": 2,
+        "bin2_subject": "Hóa Học",
+        "bin2_target": 4,
+        "bin3_subject": "Toán",
+        "bin3_target": 6
+      },
+      "10/2": {
+        "grade": "10",
+        "bin1_subject": "Vật Lí",
+        "bin1_target": 4,
+        "bin2_subject": "Hóa Học",
+        "bin2_target": 3,
+        "bin3_subject": "Toán",
+        "bin3_target": 5
+      },
+      "10/3": {
+        "grade": "10",
+        "bin1_subject": "Vật Lí",
+        "bin1_target": 2,
+        "bin2_subject": "Hóa Học",
+        "bin2_target": 5,
+        "bin3_subject": "Toán",
+        "bin3_target": 4
+      }
+    },
+    "done": {
+      "10/1": {
+        "Vật Lí": 2,
+        "Hóa Học": 0,
+        "Toán": 0
+      },
+      "10/2": {
+        "Vật Lí": 0,
+        "Hóa Học": 0,
+        "Toán": 0
+      },
+      "10/3": {
+        "Vật Lí": 0,
+        "Hóa Học": 0,
+        "Toán": 0
+      }
+    }
+  },
+  "reverse_rule": "Tự động chia 3 lớp (10/1 / 10/2 / 10/3); cả 3 lớp đủ định mức, sai khối hoặc vật lạ tự động đi lùi",
+  "all_modes": [
+    {
+      "key": "mode1",
+      "name": "Mode 1: Phân loại theo Lớp (10 | 11 | 12 | Khác đi lùi)",
+      "short_name": "Lớp 10 / 11 / 12"
+    },
+    {
+      "key": "mode2",
+      "name": "Mode 2: Phân loại theo Khối (Tự Nhiên | Xã Hội | Khác)",
+      "short_name": "Tự Nhiên / Xã Hội"
+    },
+    {
+      "key": "mode3",
+      "name": "Mode 3: Phân loại Tùy Chỉnh (AI theo ý người dùng)",
+      "short_name": "Tùy Chỉnh (AI)"
+    },
+    {
+      "key": "mode4",
+      "name": "Mode 4: Kiểm Kê Sách (Bảng đếm số lượng môn & lớp)",
+      "short_name": "Kiểm Kê Từng Môn"
+    },
+    {
+      "key": "mode5",
+      "name": "Mode 5: Theo Môn học (3 Môn 10–12 | Khác đi lùi)",
+      "short_name": "3 Môn (Khác đi lùi)"
+    },
+    {
+      "key": "mode6",
+      "name": "Mode 6: Tự động chia 3 Lớp (10/1 | 10/2 | 10/3)",
+      "short_name": "10/1 | 10/2 | 10/3"
+    }
+  ],
+  "safety": {
+    "status": "OK",
+    "hw_alerts": 0,
+    "net_alerts": 0
+  },
+  "kpi": {
+    "total_scans": 0,
+    "avg_conf_pct": 0.0,
+    "avg_latency_ms": 0,
+    "cloud_saved_pct": 100.0,
+    "cloud_calls": 0,
+    "inventory_total": 0
+  },
+  "active_mode_bins": {
+    "1R": 0,
+    "2R": 0,
+    "PASS": 0,
+    "REJECT": 0,
+    "STOP": 0,
+    "EMPTY": 0
+  },
+  "latest_scan": null,
+  "recent_scans": [],
+  "alerts": [],
+  "mode4_inventory": {
+    "total": 0,
+    "rows": []
+  },
+  "cloud_mode": true,
+  "hosting_url": "https://sachai.web.app",
+  "synced_at": "2026-12-09 09:35:20"
+}

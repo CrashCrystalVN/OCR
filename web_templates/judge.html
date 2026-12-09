@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BookSort AI • Màn Hình Ban Giám Khảo (Chỉ Xem Trực Tiếp)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+<style>
+  :root, [data-theme="dark"] {
+    --bg: #0B0E14;
+    --surface: #1E2534;
+    --card: #161B26;
+    --card-deep: #0F141F;
+    --border: #242D40;
+    --text: #F1F5F9;
+    --text-2: #CBD5E1;
+    --muted: #8B9BB4;
+    --indigo: #6366F1;
+    --indigo-soft: rgba(99, 102, 241, 0.18);
+    --sky: #38BDF8;
+    --sky-soft: rgba(56, 189, 248, 0.16);
+    --amber: #FBBF24;
+    --amber-soft: rgba(251, 191, 36, 0.16);
+    --emerald: #34D399;
+    --emerald-soft: rgba(52, 211, 153, 0.16);
+    --rose: #FB7185;
+    --rose-soft: rgba(251, 113, 133, 0.17);
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  }
+  [data-theme="light"] {
+    --bg: #F4F6FA;
+    --surface: #E9EEF6;
+    --card: #FFFFFF;
+    --card-deep: #F8FAFC;
+    --border: #CBD5E1;
+    --text: #0F172A;
+    --text-2: #334155;
+    --muted: #64748B;
+    --indigo: #4F46E5;
+    --indigo-soft: #E0E7FF;
+    --sky: #0284C7;
+    --sky-soft: #E0F2FE;
+    --amber: #D97706;
+    --amber-soft: #FEF3C7;
+    --emerald: #059669;
+    --emerald-soft: #D1FAE5;
+    --rose: #E11D48;
+    --rose-soft: #FFE4E6;
+    --shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+  .mono { font-family: 'JetBrains Mono', Consolas, monospace; }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 22px;
+  }
+  .topbar-inner {
+    max-width: 1440px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .brand-mark {
+    width: 36px; height: 36px; border-radius: 10px;
+    background: var(--indigo); color: #fff;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 14px; letter-spacing: 0.4px;
+  }
+  .brand-title { font-size: 17px; font-weight: 800; }
+  .ro-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 4px 11px; border-radius: 999px;
+    background: var(--indigo-soft); color: var(--indigo);
+    font-size: 11.5px; font-weight: 700; letter-spacing: 0.3px;
+  }
+  .live-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 4px 11px; border-radius: 999px;
+    background: var(--emerald-soft); color: var(--emerald);
+    font-size: 12px; font-weight: 700;
+  }
+  .live-pill.off { background: var(--rose-soft); color: var(--rose); }
+  .live-pill.paused { background: var(--amber-soft); color: var(--amber); }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%; background: currentColor;
+  }
+  .live-pill:not(.off):not(.paused) .dot { animation: pulse 1.8s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  .tb-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 11px; border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+    background: var(--surface); color: var(--text-2);
+    border: 1px solid var(--border);
+  }
+  .pill.warn { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+  .pill.ok { background: var(--emerald-soft); color: var(--emerald); border-color: transparent; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 7px 12px; border-radius: 9px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    font-family: inherit; font-size: 12.5px; font-weight: 600;
+    cursor: pointer; transition: opacity 0.15s, border-color 0.15s;
+  }
+  .btn:hover { border-color: var(--indigo); }
+  .btn.active { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+
+  .shell {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 18px 22px 42px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* 5-Mode Strip */
+  .mode-banner {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 16px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mode-strip {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .mode-chip {
+    padding: 8px 10px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--card-deep);
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mode-chip.active {
+    background: var(--indigo-soft);
+    border-color: var(--indigo);
+    color: var(--text);
+    font-weight: 800;
+  }
+  .rules-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .rule-box {
+    background: var(--card-deep);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+  }
+  .rule-box.r1 { border-left: 4px solid var(--sky); }
+  .rule-box.r2 { border-left: 4px solid var(--amber); }
+  .rule-box.r3 { border-left: 4px solid var(--emerald); }
+  .rule-box.r4 { border-left: 4px solid var(--rose); }
+  .rule-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 12.5px; font-weight: 800; margin-bottom: 4px;
+  }
+  .rule-tag {
+    font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+  }
+  .rule-tag.t1 { background: var(--sky-soft); color: var(--sky); }
+  .rule-tag.t2 { background: var(--amber-soft); color: var(--amber); }
+  .rule-tag.t3 { background: var(--emerald-soft); color: var(--emerald); }
+  .rule-tag.t4 { background: var(--rose-soft); color: var(--rose); }
+  .rule-desc { font-size: 12px; color: var(--text-2); line-height: 1.45; }
+
+  /* 2-column Workspace */
+  .workspace {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  .col-stack { display: flex; flex-direction: column; gap: 16px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px;
+    box-shadow: var(--shadow);
+  }
+  .card.flash { border-color: var(--emerald); }
+  .card-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px; flex-wrap: wrap;
+  }
+  .card-title { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+
+  /* Latest Book Stage */
+  .decision-badge {
+    padding: 5px 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 800;
+  }
+  .b-1R { background: var(--sky-soft); color: var(--sky); }
+  .b-2R { background: var(--amber-soft); color: var(--amber); }
+  .b-PASS { background: var(--emerald-soft); color: var(--emerald); }
+  .b-REJECT, .b-STOP { background: var(--rose-soft); color: var(--rose); }
+  .b-EMPTY { background: var(--surface); color: var(--muted); }
+
+  .hero-body {
+    display: grid;
+    grid-template-columns: 230px 1fr;
+    gap: 16px;
+    align-items: stretch;
+  }
+  .cover-frame {
+    background: var(--card-deep);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    min-height: 220px;
+    max-height: 280px;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    padding: 6px;
+  }
+  .cover-frame img {
+    width: 100%; height: 100%; max-height: 266px;
+    object-fit: contain; border-radius: 8px;
+  }
+  .cover-empty {
+    font-size: 12.5px; color: var(--muted); text-align: center; padding: 16px;
+  }
+  .hero-info { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+  .hero-title { font-size: 22px; font-weight: 800; line-height: 1.28; }
+  .hero-note { font-size: 13.5px; color: var(--sky); font-weight: 600; min-height: 20px; }
+  .conf-track {
+    width: 100%; height: 10px; border-radius: 999px;
+    background: var(--surface); overflow: hidden;
+  }
+  .conf-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: var(--emerald); transition: width 0.25s ease;
+  }
+  .hero-meta {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    font-size: 12.5px; color: var(--text-2);
+  }
+  .meta-chip {
+    background: var(--card-deep); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 10px;
+  }
+  .bin-counts-row {
+    margin-top: 14px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .bin-cnt {
+    background: var(--card-deep);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 8px 10px;
+    text-align: center;
+  }
+  .bin-cnt-k { font-size: 11px; font-weight: 700; color: var(--muted); }
+  .bin-cnt-v { font-size: 20px; font-weight: 800; margin-top: 2px; }
+
+  /* Mode 4 Inventory Mini Table */
+  .inv-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .inv-table th {
+    text-align: left; padding: 8px 10px; font-size: 11px;
+    text-transform: uppercase; color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+  .inv-table th.num, .inv-table td.num { text-align: center; }
+  .inv-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); }
+
+  /* KPI + Activity Feed */
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .kpi-tile {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px;
+    text-align: center;
+    box-shadow: var(--shadow);
+  }
+  .kpi-lbl { font-size: 11px; font-weight: 800; color: var(--muted); letter-spacing: 0.4px; }
+  .kpi-val { font-size: 22px; font-weight: 800; margin-top: 4px; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  .filter-bar { display: flex; gap: 6px; flex-wrap: wrap; }
+  .filter-btn {
+    padding: 4px 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--text-2); font-family: inherit; font-size: 12px; font-weight: 700;
+    cursor: pointer;
+  }
+  .filter-btn.active { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+
+  .feed-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 495px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .feed-item {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--card-deep);
+    border: 1px solid var(--border);
+  }
+  .feed-thumb {
+    width: 44px; height: 56px; border-radius: 7px;
+    object-fit: cover; background: var(--surface); flex-shrink: 0;
+  }
+  .feed-main { flex: 1; min-width: 0; }
+  .feed-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 3px; }
+  .feed-time { font-size: 11.5px; color: var(--muted); }
+  .feed-badge {
+    font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 6px;
+  }
+  .feed-title { font-size: 13.5px; font-weight: 700; color: var(--text); word-break: break-word; }
+  .feed-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .empty-state {
+    padding: 28px 14px; text-align: center; color: var(--muted); font-size: 13px;
+  }
+
+  @media (max-width: 1100px) {
+    .mode-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rules-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workspace { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 680px) {
+    .mode-strip, .rules-grid, .hero-body, .kpi-row, .bin-counts-row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-row">
+      <span class="brand-mark" aria-hidden="true">BS</span>
+      <div>
+        <div class="brand-title">BookSort AI</div>
+      </div>
+      <span class="ro-pill">MÀN HÌNH GIÁM KHẢO • CHỈ XEM</span>
+      <span class="live-pill" id="live-status" role="status" aria-live="polite">
+        <span class="dot"></span>
+        <span id="live-status-txt">Đang kết nối...</span>
+      </span>
+    </div>
+    <div class="tb-actions">
+      <span class="pill" id="eng-pill">Động cơ AI: --</span>
+      <span class="pill ok" id="safety-pill">Trạng thái: Hoạt động ổn định</span>
+      <button class="btn" id="btn-pause" type="button">Tạm dừng</button>
+      <button class="btn" id="btn-fs" type="button">Toàn màn hình</button>
+      <button class="btn" id="btn-theme" type="button">Sáng / Tối</button>
+    </div>
+  </div>
+</header>
+
+<main class="shell">
+  <section class="mode-banner" aria-label="Chế độ phân loại đang hoạt động">
+    <div class="mode-strip" id="mode-strip"></div>
+    <div class="rules-grid">
+      <div class="rule-box r1">
+        <div class="rule-head"><span id="r1-lbl">Ngăn 1</span><span class="rule-tag t1">1R</span></div>
+        <div class="rule-desc" id="r1-desc">--</div>
+      </div>
+      <div class="rule-box r2">
+        <div class="rule-head"><span id="r2-lbl">Ngăn 2</span><span class="rule-tag t2">2R</span></div>
+        <div class="rule-desc" id="r2-desc">--</div>
+      </div>
+      <div class="rule-box r3">
+        <div class="rule-head"><span id="r3-lbl">Ngăn 3</span><span class="rule-tag t3">PASS</span></div>
+        <div class="rule-desc" id="r3-desc">--</div>
+      </div>
+      <div class="rule-box r4">
+        <div class="rule-head"><span>Đi lùi / An toàn</span><span class="rule-tag t4">REJECT</span></div>
+        <div class="rule-desc" id="r4-desc">--</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="workspace">
+    <div class="col-stack">
+      <div class="card" id="hero-card">
+        <div class="card-hdr">
+          <span class="card-title">Cuốn sách vừa quét gần nhất</span>
+          <span class="decision-badge b-EMPTY" id="hero-badge">CHỜ DỮ LIỆU</span>
+        </div>
+        <div class="hero-body">
+          <div class="cover-frame" id="hero-cover-box">
+            <div class="cover-empty">Đang chờ sách chạy qua Trạm 1...</div>
+          </div>
+          <div class="hero-info">
+            <div>
+              <div class="hero-title" id="hero-title">Chờ cuốn sách đầu tiên...</div>
+              <div class="hero-note" id="hero-note"></div>
+            </div>
+            <div>
+              <div class="conf-track"><div class="conf-fill" id="hero-conf-fill"></div></div>
+              <div class="hero-meta" id="hero-meta" style="margin-top:10px">
+                <span class="meta-chip" id="m-conf">Tin cậy: --</span>
+                <span class="meta-chip mono" id="m-lat">Phản hồi: -- ms</span>
+                <span class="meta-chip" id="m-via">Nguồn: --</span>
+                <span class="meta-chip mono" id="m-time">--:--:--</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="bin-counts-row">
+          <div class="bin-cnt"><div class="bin-cnt-k">NGĂN 1 (1R)</div><div class="bin-cnt-v mono" style="color:var(--sky)" id="cnt-1r">0</div></div>
+          <div class="bin-cnt"><div class="bin-cnt-k">NGĂN 2 (2R)</div><div class="bin-cnt-v mono" style="color:var(--amber)" id="cnt-2r">0</div></div>
+          <div class="bin-cnt"><div class="bin-cnt-k">NGĂN 3 (PASS)</div><div class="bin-cnt-v mono" style="color:var(--emerald)" id="cnt-pass">0</div></div>
+          <div class="bin-cnt"><div class="bin-cnt-k">ĐI LÙI / DỪNG</div><div class="bin-cnt-v mono" style="color:var(--rose)" id="cnt-rej">0</div></div>
+        </div>
+      </div>
+
+      <div class="card" id="m4-inv-card" style="display:none">
+        <div class="card-hdr">
+          <span class="card-title">Bảng Kiểm kê Trực tiếp (Mode 4)</span>
+          <span class="pill ok mono" id="m4-inv-tot">0 cuốn</span>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="inv-table">
+            <thead>
+              <tr><th>Môn học</th><th class="num">Lớp 10</th><th class="num">Lớp 11</th><th class="num">Lớp 12</th><th class="num">Khác</th><th class="num">Tổng</th></tr>
+            </thead>
+            <tbody id="m4-inv-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-stack">
+      <div class="kpi-row">
+        <div class="kpi-tile">
+          <div class="kpi-lbl">ĐÃ QUÉT</div>
+          <div class="kpi-val mono" style="color:var(--sky)" id="k-total">0</div>
+          <div class="kpi-sub">Tổng lượt toàn hệ thống</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-lbl">PHẢN HỒI TB</div>
+          <div class="kpi-val mono" style="color:var(--amber)" id="k-lat">0 ms</div>
+          <div class="kpi-sub" id="k-conf-sub">Tin cậy TB: 0%</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-lbl">TIẾT KIỆM CLOUD</div>
+          <div class="kpi-val mono" style="color:var(--emerald)" id="k-saved">100%</div>
+          <div class="kpi-sub" id="k-cloud-sub">Gọi Cloud: 0 lượt</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">Nhật ký Hoạt động Trực tiếp</span>
+          <div class="filter-bar" id="feed-filters">
+            <button class="filter-btn active" type="button" data-filter="all">Tất cả</button>
+            <button class="filter-btn" type="button" data-filter="sorted">Đã phân ngăn</button>
+            <button class="filter-btn" type="button" data-filter="reverse">Đi lùi / Dừng</button>
+          </div>
+        </div>
+        <div id="m6-alloc-panel" style="display:none;margin-bottom:12px;padding:12px 14px;background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:12px"></div>
+    <div class="feed-list" id="feed-list">
+          <div class="empty-state">Chưa có lượt quét nào. Khi đặt sách lên băng tải, kết quả sẽ hiện trực tiếp tại đây.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(function() {
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  let paused = false;
+  let feedFilter = 'all';
+  let lastPayload = null;
+  let lastSeenId = null;
+
+  const savedTheme = localStorage.getItem('bs_judge_theme');
+  if (savedTheme === 'light' || savedTheme === 'dark') {
+    document.documentElement.setAttribute('data-theme', savedTheme);
+  }
+
+  document.getElementById('btn-theme').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+    const nxt = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', nxt);
+    localStorage.setItem('bs_judge_theme', nxt);
+  });
+
+  document.getElementById('btn-pause').addEventListener('click', () => {
+    paused = !paused;
+    const btn = document.getElementById('btn-pause');
+    btn.textContent = paused ? 'Tiếp tục' : 'Tạm dừng';
+    btn.classList.toggle('active', paused);
+    const pill = document.getElementById('live-status');
+    const txt = document.getElementById('live-status-txt');
+    if (paused) {
+      pill.classList.add('paused');
+      txt.textContent = 'Đang tạm dừng màn hình';
+    } else {
+      pill.classList.remove('paused');
+      fetchLive();
+    }
+  });
+
+  document.getElementById('btn-fs').addEventListener('click', () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else {
+      document.exitFullscreen().catch(() => {});
+    }
+  });
+
+  document.getElementById('feed-filters').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.filter-btn');
+    if (!btn) return;
+    feedFilter = btn.getAttribute('data-filter') || 'all';
+    document.querySelectorAll('#feed-filters .filter-btn').forEach(el => {
+      el.classList.toggle('active', el === btn);
+    });
+    if (lastPayload) renderFeed(lastPayload);
+  });
+
+  function badgeMeta(scan) {
+    const b = String(scan.bin || '').toUpperCase();
+    if (b === '1R') return { cls: 'b-1R', tag: '[NGĂN 1]', big: `${scan.bin_label || 'Ngăn 1'} [1R]` };
+    if (b === '2R') return { cls: 'b-2R', tag: '[NGĂN 2]', big: `${scan.bin_label || 'Ngăn 2'} [2R]` };
+    if (b === 'PASS') return { cls: 'b-PASS', tag: '[NGĂN 3]', big: `${scan.bin_label || 'Ngăn 3'} [PASS]` };
+    if (b === 'REJECT') {
+      return {
+        cls: 'b-REJECT',
+        tag: '[ĐI LÙI]',
+        big: scan.is_book_rule ? 'NGOÀI QUY TẮC — ĐI LÙI' : 'VẬT LẠ — ĐI LÙI',
+      };
+    }
+    if (b === 'STOP') return { cls: 'b-STOP', tag: '[DỪNG]', big: 'DỪNG BĂNG TẢI AN TOÀN' };
+    return { cls: 'b-EMPTY', tag: '[TRỐNG]', big: 'BĂNG TẢI TRỐNG [BỎ QUA]' };
+  }
+
+  function renderHero(scan, binsMap) {
+    const card = document.getElementById('hero-card');
+    const coverBox = document.getElementById('hero-cover-box');
+    const badge = document.getElementById('hero-badge');
+    const titleEl = document.getElementById('hero-title');
+    const noteEl = document.getElementById('hero-note');
+    const fill = document.getElementById('hero-conf-fill');
+
+    if (!scan) {
+      badge.className = 'decision-badge b-EMPTY';
+      badge.textContent = 'CHỜ DỮ LIỆU';
+      coverBox.innerHTML = '<div class="cover-empty">Chờ cuốn sách đầu tiên chạy qua băng tải...</div>';
+      titleEl.textContent = 'Chờ cuốn sách đầu tiên...';
+      noteEl.textContent = '';
+      fill.style.width = '0%';
+      return;
+    }
+
+    if (lastSeenId !== null && lastSeenId !== scan.id) {
+      card.classList.add('flash');
+      setTimeout(() => card.classList.remove('flash'), 900);
+    }
+    lastSeenId = scan.id;
+
+    const bm = badgeMeta(scan);
+    badge.className = `decision-badge ${bm.cls}`;
+    badge.textContent = bm.big;
+
+    if (scan.image_url) {
+      coverBox.innerHTML = `<img src="${esc(scan.image_url)}" alt="${esc(scan.title || 'Ảnh bìa sách')}" />`;
+    } else {
+      coverBox.innerHTML = '<div class="cover-empty">Chưa có ảnh chụp cho lượt này</div>';
+    }
+
+    titleEl.textContent = scan.title || (scan.bin === 'EMPTY' ? 'Băng tải trống' : '(Không đọc thấy chữ trên bìa)');
+    noteEl.textContent = scan.note || ((binsMap[scan.bin] || {}).desc || '');
+    const conf = Math.max(0, Math.min(100, Number(scan.conf_pct || 0)));
+    fill.style.width = `${conf}%`;
+    fill.style.background = conf >= 70 ? 'var(--emerald)' : (conf >= 40 ? 'var(--amber)' : 'var(--rose)');
+
+    document.getElementById('m-conf').textContent = `Tin cậy: ${conf}%`;
+    document.getElementById('m-lat').textContent = `Phản hồi: ${scan.latency_ms || 0} ms`;
+    document.getElementById('m-via').textContent = `Nguồn: ${scan.via_friendly || 'Hệ thống'}`;
+    document.getElementById('m-time').textContent = String(scan.time || '').slice(-8) || '--:--:--';
+  }
+
+  function renderFeed(d) {
+    const listEl = document.getElementById('feed-list');
+    const scans = Array.isArray(d.recent_scans) ? d.recent_scans : [];
+    const rows = [];
+
+    scans.forEach(s => {
+      const bin = String(s.bin || '').toUpperCase();
+      if (feedFilter === 'sorted' && !['1R', '2R', 'PASS'].includes(bin)) return;
+      if (feedFilter === 'reverse' && !['REJECT', 'STOP'].includes(bin)) return;
+      const bm = badgeMeta(s);
+      const titleTxt = s.title || (bin === 'EMPTY' ? 'Băng tải trống qua Trạm 1' : 'Sách chưa rõ tên');
+      rows.push({
+        time: String(s.time || '').slice(-8),
+        cls: bm.cls,
+        tag: bm.tag,
+        title: `${titleTxt}  →  ${s.bin_label || s.bin}`,
+        sub: `${s.via_friendly || 'Hệ thống'} · ${s.latency_ms || 0} ms · Tin cậy ${s.conf_pct || 0}%`,
+        img: s.image_url || '',
+      });
+    });
+
+    if (!rows.length) {
+      const emptyMsg = feedFilter === 'reverse'
+        ? 'Chưa có lượt đi lùi hay vật lạ nào.'
+        : (feedFilter === 'sorted' ? 'Chưa có sách nào được phân vào ngăn.' : 'Chưa có lượt quét nào.');
+      listEl.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
+      return;
+    }
+
+    listEl.innerHTML = rows.slice(0, 25).map(r => `
+      <div class="feed-item">
+        ${r.img ? `<img class="feed-thumb" src="${esc(r.img)}" alt="" loading="lazy" />` : ''}
+        <div class="feed-main">
+          <div class="feed-top">
+            <span class="feed-time mono">${esc(r.time)}</span>
+            <span class="feed-badge ${r.cls}">${esc(r.tag)}</span>
+          </div>
+          <div class="feed-title">${esc(r.title)}</div>
+          <div class="feed-sub">${esc(r.sub)}</div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderAll(d) {
+    lastPayload = d;
+    document.getElementById('eng-pill').textContent = `Động cơ AI: ${d.ai_engine_label || d.ai_engine || '--'}`;
+    const safePill = document.getElementById('safety-pill');
+    safePill.className = 'pill ok';
+    safePill.textContent = 'Trạng thái: Hoạt động ổn định';
+
+    const modes = Array.isArray(d.all_modes) ? d.all_modes : [];
+    document.getElementById('mode-strip').innerHTML = modes.map(m => {
+      const act = m.key === d.active_mode ? ' active' : '';
+      return `<div class="mode-chip${act}" title="${esc(m.name)}">${esc(m.key.toUpperCase())}: ${esc(m.short_name || m.name)}</div>`;
+    }).join('');
+
+    const bins = (d.mode_info || {}).bins || {};
+    document.getElementById('r1-lbl').textContent = (bins['1R'] || {}).label || 'Ngăn 1';
+    document.getElementById('r1-desc').textContent = (bins['1R'] || {}).desc || '--';
+    document.getElementById('r2-lbl').textContent = (bins['2R'] || {}).label || 'Ngăn 2';
+    document.getElementById('r2-desc').textContent = (bins['2R'] || {}).desc || '--';
+    document.getElementById('r3-lbl').textContent = (bins['PASS'] || {}).label || 'Ngăn 3';
+    document.getElementById('r3-desc').textContent = (bins['PASS'] || {}).desc || '--';
+    document.getElementById('r4-desc').textContent = d.reverse_rule || '--';
+
+    const m6Panel = document.getElementById('m6-alloc-panel');
+    if (m6Panel) {
+      const am = String(d.active_mode || ((d.mode_info || {}).key) || '').toLowerCase();
+      const cr6 = d.class_rules || {};
+      const clsMap = cr6.classes || {};
+      const names = Object.keys(clsMap);
+      if (am === 'mode6' && names.length) {
+        const bc = cr6.bin_classes || {};
+        const slotList = [
+          ['1R', bc['1R'] || names[0]],
+          ['2R', bc['2R'] || names[1] || names[0]],
+          ['PASS', bc['PASS'] || names[2] || names[1] || names[0]],
+        ];
+        const doneMap = cr6.done || {};
+        const cards = slotList.map(([slotCode, cname]) => {
+          const cfg = clsMap[cname] || {};
+          const cdm = doneMap[cname] || {};
+          const items = [
+            [cfg.bin1_subject || 'Vật Lí', Number(cfg.bin1_target || 0)],
+            [cfg.bin2_subject || 'Hóa Học', Number(cfg.bin2_target || 0)],
+            [cfg.bin3_subject || 'Toán', Number(cfg.bin3_target || 0)],
+          ].map(([sn, tg]) => {
+            const dn = Number(cdm[sn] || 0);
+            const pct = tg > 0 ? Math.min(100, Math.round((dn * 100) / tg)) : 0;
+            const full = tg > 0 && dn >= tg;
+            return `<div style="display:flex;justify-content:space-between;font-size:12px;margin-top:4px;color:${full ? '#34d399' : '#cbd5e1'}">
+              <span>${esc(sn)}</span>
+              <span class="mono" style="font-weight:700">${dn}/${tg}${full ? ' (Đủ)' : ''}</span>
+            </div>
+            <div style="height:4px;background:rgba(148,163,184,.2);border-radius:4px;overflow:hidden;margin-top:2px">
+              <div style="width:${pct}%;height:100%;background:${full ? '#10b981' : '#38bdf8'}"></div>
+            </div>`;
+          }).join('');
+          return `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(99,102,241,.45);background:rgba(15,23,42,.55)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+              <strong style="color:#f8fafc">Ngăn ${esc(slotCode)} · Lớp ${esc(cname)}</strong>
+              <span style="font-size:11px;padding:1px 7px;border-radius:999px;background:rgba(99,102,241,.25);color:#c7d2fe">Khối ${esc(cfg.grade || '-')}</span>
+            </div>
+            ${items}
+          </div>`;
+        }).join('');
+        m6Panel.style.display = 'block';
+        m6Panel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+          <strong style="color:#e2e8f0;font-size:13px">Tự động chia 3 Lớp / 3 Ngăn (1R → ${esc(slotList[0][1])} · 2R → ${esc(slotList[1][1])} · PASS → ${esc(slotList[2][1])})</strong>
+          <span style="font-size:11.5px;color:#94a3b8">${cr6.is_sample_template ? 'Mẫu khởi tạo có thể sửa' : 'Định mức đang chạy'} • Chỉ xem trực tiếp</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">${cards}</div>`;
+      } else {
+        m6Panel.style.display = 'none';
+        m6Panel.innerHTML = '';
+      }
+    }
+
+    const ab = d.active_mode_bins || {};
+    document.getElementById('cnt-1r').textContent = ab['1R'] || 0;
+    document.getElementById('cnt-2r').textContent = ab['2R'] || 0;
+    document.getElementById('cnt-pass').textContent = ab['PASS'] || 0;
+    document.getElementById('cnt-rej').textContent = (ab['REJECT'] || 0) + (ab['STOP'] || 0);
+
+    const kpi = d.kpi || {};
+    document.getElementById('k-total').textContent = kpi.total_scans || 0;
+    document.getElementById('k-lat').textContent = `${kpi.avg_latency_ms || 0} ms`;
+    document.getElementById('k-conf-sub').textContent = `Tin cậy TB: ${kpi.avg_conf_pct || 0}%`;
+    document.getElementById('k-saved').textContent = `${kpi.cloud_saved_pct ?? 100}%`;
+    document.getElementById('k-cloud-sub').textContent = `Gọi Cloud: ${kpi.cloud_calls || 0} lượt`;
+
+    const m4Card = document.getElementById('m4-inv-card');
+    const m4Data = d.mode4_inventory || {};
+    if (d.active_mode === 'mode4') {
+      m4Card.style.display = 'block';
+      document.getElementById('m4-inv-tot').textContent = `${m4Data.total || 0} cuốn`;
+      const invRows = Array.isArray(m4Data.rows) ? m4Data.rows : [];
+      document.getElementById('m4-inv-body').innerHTML = invRows.length
+        ? invRows.map(r => `<tr><td><strong>${esc(r.subject)}</strong></td><td class="num mono">${r.g10 || 0}</td><td class="num mono">${r.g11 || 0}</td><td class="num mono">${r.g12 || 0}</td><td class="num mono">${r.other || 0}</td><td class="num mono"><strong>${r.total || 0}</strong></td></tr>`).join('')
+        : '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:14px">Chưa có sách nào được đếm trong bảng kiểm kê</td></tr>';
+    } else {
+      m4Card.style.display = 'none';
+    }
+
+    renderHero(d.latest_scan, bins);
+    renderFeed(d);
+  }
+
+  async function fetchLive() {
+    if (paused || document.hidden) return;
+    const pill = document.getElementById('live-status');
+    const txt = document.getElementById('live-status-txt');
+    try {
+      const resp = await fetch('/api/judge/live', { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const d = await resp.json();
+      pill.classList.remove('off', 'paused');
+      txt.textContent = `Trực tiếp • ${String(d.updated_at || '').slice(0, 8)}`;
+      renderAll(d);
+    } catch (_e) {
+      pill.classList.add('off');
+      txt.textContent = 'Đang chờ kết nối App / Server...';
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !paused) fetchLive();
+  });
+
+  fetchLive();
+  setInterval(fetchLive, 1200);
+})();
+</script>
+</body>
+</html>

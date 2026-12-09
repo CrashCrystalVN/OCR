@@ -1,0 +1,282 @@
+{
+  "known": {
+    "mode1::diali10": {
+      "text": "Địa Lí 10",
+      "bin": "1R",
+      "src": "user",
+      "mode": "mode1",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode1::vatli11": {
+      "bin": "2R",
+      "text": "Vật Lí 11",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::hoahoc12": {
+      "bin": "PASS",
+      "text": "Hoá học 12",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::toan12": {
+      "bin": "PASS",
+      "text": "Toán 12",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::toan11": {
+      "text": "Toán 11",
+      "bin": "2R",
+      "src": "auto",
+      "mode": "mode1",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode1::hoahoc11": {
+      "bin": "2R",
+      "text": "Hoá học 11",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::vatli10": {
+      "bin": "1R",
+      "text": "Vật Lí 10",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode5::toan12": {
+      "text": "Toán 12",
+      "bin": "PASS",
+      "src": "auto",
+      "mode": "mode5",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode5::vatli11": {
+      "text": "Vật Lí 11",
+      "bin": "1R",
+      "src": "auto",
+      "mode": "mode5",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode5::toan11": {
+      "text": "Toán 11",
+      "bin": "PASS",
+      "src": "auto",
+      "mode": "mode5",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::tienganh12": {
+      "text": "Tiếng Anh 12",
+      "bin": "PASS",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::nguvan10": {
+      "text": "Ngữ Văn 10",
+      "bin": "2R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::sachgiaokhoalichsu11": {
+      "text": "Sách giáo khoa Lịch sử 11",
+      "bin": "2R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::toan11bogiaoducvadaotao": {
+      "text": "Toán 11 - Bộ Giáo dục và Đào tạo",
+      "bin": "1R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::toan12": {
+      "text": "Toán 12",
+      "bin": "1R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::vatli11": {
+      "text": "Vật Lí 11",
+      "bin": "1R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::sachgiaokhoahoahoc12": {
+      "text": "Sách giáo khoa Hóa học 12",
+      "bin": "1R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::vatli10": {
+      "text": "Vật lí 10",
+      "bin": "1R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::giaoducquocphongvaanninh11": {
+      "text": "Giáo dục Quốc phòng và An ninh 11",
+      "bin": "2R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::congnghe10thietkevacongnghe": {
+      "text": "Công nghệ 10 - Thiết kế và công nghệ",
+      "bin": "1R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode3::diali10": {
+      "text": "Địa Lí 10",
+      "bin": "2R",
+      "src": "auto",
+      "mode": "mode3",
+      "hits": 1,
+      "t": 1795825097.683286
+    },
+    "mode1::giaoducquocphongvaanninh11": {
+      "bin": "2R",
+      "text": "Giáo dục quốc phòng và an ninh 11",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::tienganh12": {
+      "bin": "PASS",
+      "text": "Tiếng Anh 12",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::nguvan10": {
+      "bin": "1R",
+      "text": "Ngữ Văn 10",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::chuyendehoctapcongnghe10": {
+      "bin": "1R",
+      "text": "Chuyên đề học tập Công nghệ 10",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::congnghe10": {
+      "bin": "1R",
+      "text": "Công nghệ 10",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode2::tienganh12": {
+      "bin": "2R",
+      "text": "Tiếng Anh 12",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode5::hoahoc12": {
+      "bin": "2R",
+      "text": "Hoá học 12",
+      "src": "auto",
+      "mode": "mode5"
+    },
+    "mode1::sinhhoc12": {
+      "bin": "PASS",
+      "text": "Sinh Học 12",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::giaoduckinhtevaphapluat11": {
+      "bin": "2R",
+      "text": "Giáo dục Kinh tế và Pháp luật 11",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode2::giaoduckinhtevaphapluat11": {
+      "bin": "2R",
+      "text": "Giáo dục Kinh tế và Pháp luật 11",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::vatli11": {
+      "bin": "1R",
+      "text": "Vật Lí 11",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::nguvan11": {
+      "bin": "2R",
+      "text": "Ngữ Văn 11",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::toan11": {
+      "bin": "1R",
+      "text": "Toán 11",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::hoangtube": {
+      "bin": "PASS",
+      "text": "Hoàng Tử Bé",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::truyenkieu": {
+      "bin": "PASS",
+      "text": "Truyện Kiều",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::matbiec": {
+      "bin": "PASS",
+      "text": "Mắt biếc",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::amnhacvamythuat4": {
+      "bin": "PASS",
+      "text": "Âm nhạc và Mỹ thuật 4",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode2::lichsu11": {
+      "bin": "2R",
+      "text": "Lịch Sử 11",
+      "src": "auto",
+      "mode": "mode2"
+    },
+    "mode1::lichsu11": {
+      "bin": "2R",
+      "text": "Lịch Sử 11",
+      "src": "auto",
+      "mode": "mode1"
+    },
+    "mode1::gdqpan10": {
+      "bin": "1R",
+      "text": "GDQP & AN 10",
+      "src": "auto",
+      "mode": "mode1"
+    }
+  }
+}

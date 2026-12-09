@@ -1,0 +1,127 @@
+{
+  "updated_at": "2026-12-09 09:28:41",
+  "stats": {
+    "total_titles": 0,
+    "total_copies": 0,
+    "available_copies": 0,
+    "subjects_count": 14
+  },
+  "items": [],
+  "suggestions": [],
+  "inventory": [
+    {
+      "subject": "Công Nghệ",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "GDKT & PL",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "GDQP & AN",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Hóa Học",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "HĐTN & HN",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Khác & Truyện",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Lịch Sử",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Ngữ Văn",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Sinh Học",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Tin Học",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Tiếng Anh",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Toán",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Vật Lí",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    },
+    {
+      "subject": "Địa Lí",
+      "g10": 0,
+      "g11": 0,
+      "g12": 0,
+      "other": 0,
+      "total": 0
+    }
+  ],
+  "firebase_project": "ocr-book-15529",
+  "synced_at": "2026-12-09 09:28:41"
+}

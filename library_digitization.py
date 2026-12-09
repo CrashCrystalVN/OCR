@@ -1,0 +1,1309 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+library_digitization.py - Bộ mô-đun Số hóa Thư viện Toàn diện (4 Trụ cột) cho BookSortAI:
+  1. Quản lý Đợt nhập kho từ Hóa đơn PDF & Đối soát Số lượng thực quét vs Hóa đơn + Cấp phát ĐKCB liên tục.
+  2. Quét mã vạch ISBN-13 / ĐKCB (cv2.barcode) + Trích xuất Trang lưu chiểu CIP + Hợp nhất biên mục SLiMS.
+  3. Sinh mã vạch Code128-B chuẩn ISO/IEC 15417 & Xuất PDF A4 in tem Nhãn gáy + Mã vạch ĐKCB (PyMuPDF).
+  4. Hỗ trợ chế độ Bàn quét thủ thư (không cần băng tải), Mượn/Trả 1 chạm & Phân loại kệ DDC cho OPAC.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import unicodedata
+from typing import Any
+
+import cv2
+import numpy as np
+
+import slims_exporter as sx
+
+
+# ==============================================================================
+# TRỤ CỘT 1: QUẢN LÝ ĐỢT NHẬP KHO, ĐỐI SOÁT HÓA ĐƠN & CẤP SỐ ĐKCB LIÊN TỤC
+# ==============================================================================
+class InvoiceBatchManager:
+    """Lưu trữ trạng thái đợt nhập kho hóa đơn, tiền tố ĐKCB, số sổ ĐKTQ và đối soát kho."""
+
+    def __init__(self, base_dir: str):
+        self.base_dir = os.path.abspath(base_dir or os.getcwd())
+        self.state_path = os.path.join(self.base_dir, "slims_batch_state.json")
+        self._lock = threading.Lock()
+        self._state = self._load_state()
+
+    def _default_state(self) -> dict:
+        import library_standards as lstd
+        hdr = dict(sx.INVOICE_00013695_HEADER)
+        items = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
+        imp_yr, sch_yr = lstd.infer_school_year(hdr.get("invoice_date", ""), "01/NH26-27")
+        return {
+            "so_so_dktq": "01/NH26-27",
+            "dkcb_prefix": str(hdr.get("dkcb_prefix") or "GK"),
+            "next_dkcb_seq": 1,
+            "operation_mode": "conveyor",  # "conveyor" | "desk_scan"
+            "school_name": "THPT NGUYEN THUONG HIEN",
+            "header": hdr,
+            "items": items,
+            "batches_history": [{
+                "invoice_no": hdr.get("invoice_no", ""),
+                "invoice_date": hdr.get("invoice_date", ""),
+                "import_year": imp_yr,
+                "school_year": sch_yr,
+                "so_so_dktq": "01/NH26-27",
+                "titles_count": len(items),
+                "copies_count": sum(int(it.get("qty") or 0) for it in items),
+                "total_amount": int(hdr.get("total_amount") or 0),
+            }],
+            "dktq_registry": {
+                "01/NH26-27": {
+                    "so_so_dktq": "01/NH26-27",
+                    "invoice_no": hdr.get("invoice_no", ""),
+                    "invoice_date": hdr.get("invoice_date", ""),
+                    "supplier": hdr.get("supplier", ""),
+                    "supply_source": hdr.get("supply_source", "Kinh phí"),
+                    "total_qty": sum(int(it.get("qty") or 0) for it in items),
+                    "items": [dict(it) for it in items],
+                },
+            },
+        }
+
+    def _load_state(self) -> dict:
+        default = self._default_state()
+        if not os.path.isfile(self.state_path):
+            return default
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                default.update({k: v for k, v in raw.items() if k in default})
+                if not isinstance(default.get("items"), list) or not default["items"]:
+                    default["items"] = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
+                if not isinstance(default.get("header"), dict):
+                    default["header"] = dict(sx.INVOICE_00013695_HEADER)
+                if not isinstance(default.get("dktq_registry"), dict):
+                    default["dktq_registry"] = {}
+                cur_dktq = str(default.get("so_so_dktq") or "").strip()
+                if cur_dktq and cur_dktq not in default["dktq_registry"]:
+                    hdr_d = default["header"]
+                    its_d = default["items"]
+                    default["dktq_registry"][cur_dktq] = {
+                        "so_so_dktq": cur_dktq,
+                        "invoice_no": hdr_d.get("invoice_no", ""),
+                        "invoice_date": hdr_d.get("invoice_date", ""),
+                        "supplier": hdr_d.get("supplier", ""),
+                        "supply_source": hdr_d.get("supply_source", "Kinh phí"),
+                        "total_qty": sum(int(it.get("qty") or 0) for it in its_d),
+                        "items": [dict(it) for it in its_d],
+                    }
+        except Exception:
+            pass
+        return default
+
+    def _save_state_unlocked(self):
+        try:
+            os.makedirs(self.base_dir, exist_ok=True)
+            tmp = self.state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._state, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.state_path)
+        except Exception:
+            pass
+
+    def get_state(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self._state))
+
+    def update_settings(
+        self,
+        so_so_dktq: str | None = None,
+        dkcb_prefix: str | None = None,
+        next_dkcb_seq: int | None = None,
+        operation_mode: str | None = None,
+        school_name: str | None = None,
+    ) -> dict:
+        with self._lock:
+            if so_so_dktq is not None:
+                self._state["so_so_dktq"] = str(so_so_dktq).strip()[:40]
+            if dkcb_prefix is not None:
+                p = re.sub(r"[^A-Za-z0-9]", "", str(dkcb_prefix).strip().upper())[:6]
+                if p:
+                    self._state["dkcb_prefix"] = p
+                    self._state["header"]["dkcb_prefix"] = p
+            if next_dkcb_seq is not None:
+                try:
+                    self._state["next_dkcb_seq"] = max(1, int(next_dkcb_seq))
+                except (TypeError, ValueError):
+                    pass
+            if operation_mode in ("conveyor", "desk_scan"):
+                self._state["operation_mode"] = operation_mode
+            if school_name is not None and str(school_name).strip():
+                self._state["school_name"] = str(school_name).strip()[:60]
+            self._save_state_unlocked()
+            return json.loads(json.dumps(self._state))
+
+    def load_invoice_pdf(self, pdf_bytes: bytes, so_so_dktq: str = "", prefix: str = "") -> dict:
+        return self.load_voucher_file("invoice.pdf", pdf_bytes, so_so_dktq=so_so_dktq, prefix=prefix)
+
+    def load_voucher_file(self, filename: str, file_bytes: bytes, so_so_dktq: str = "", prefix: str = "") -> dict:
+        parsed = sx.parse_invoice_file_bytes(filename, file_bytes)
+        items = parsed.get("items") or []
+        if not items:
+            raise ValueError(f"Không trích xuất được dòng hàng nào từ tệp chứng từ ({filename})")
+        hdr = parsed.get("header") or {}
+        with self._lock:
+            eff_dktq = str(so_so_dktq or hdr.get("dktq_no") or "").strip()[:40]
+            if eff_dktq:
+                self._state["so_so_dktq"] = eff_dktq
+            if prefix:
+                p = re.sub(r"[^A-Za-z0-9]", "", str(prefix).strip().upper())[:6]
+                if p:
+                    self._state["dkcb_prefix"] = p
+            hdr["dkcb_prefix"] = self._state["dkcb_prefix"]
+            hdr["total_qty"] = sum(int(it.get("qty") or 0) for it in items)
+            hdr["total_amount"] = sum(int(it.get("amount") or (int(it.get("qty") or 0) * int(it.get("price") or 0))) for it in items)
+            self._state["header"] = hdr
+            self._state["items"] = items
+            reg = self._state.setdefault("dktq_registry", {})
+            active_dktq = str(self._state.get("so_so_dktq") or "").strip()
+            # Gom nhóm các dòng có cùng số ĐKTQ riêng (nếu file có cột ĐKTQ)
+            grouped: dict[str, list[dict]] = {}
+            for it in items:
+                k = str(it.get("dktq_no") or active_dktq).strip()
+                if k:
+                    grouped.setdefault(k, []).append(it)
+            if not grouped and active_dktq:
+                grouped[active_dktq] = items
+            for dktq_key, grp_items in grouped.items():
+                first_it = grp_items[0]
+                reg[dktq_key] = {
+                    "so_so_dktq": dktq_key,
+                    "invoice_no": first_it.get("invoice_no") or hdr.get("invoice_no", ""),
+                    "invoice_date": first_it.get("invoice_date") or hdr.get("invoice_date", ""),
+                    "supplier": first_it.get("supplier") or hdr.get("supplier", ""),
+                    "supply_source": first_it.get("supply_source") or hdr.get("supply_source", "Kinh phí"),
+                    "total_qty": sum(int(x.get("qty") or 0) for x in grp_items),
+                    "items": [dict(x) for x in grp_items],
+                }
+            import library_standards as lstd
+            imp_yr, sch_yr = lstd.infer_school_year(hdr.get("invoice_date", ""), self._state.get("so_so_dktq", ""))
+            hist = list(self._state.get("batches_history") or [])
+            hist.append({
+                "invoice_no": hdr.get("invoice_no", ""),
+                "invoice_date": hdr.get("invoice_date", ""),
+                "import_year": imp_yr,
+                "school_year": sch_yr,
+                "so_so_dktq": self._state.get("so_so_dktq", ""),
+                "titles_count": len(items),
+                "copies_count": hdr["total_qty"],
+                "total_amount": hdr["total_amount"],
+                "source_file": os.path.basename(filename or ""),
+            })
+            self._state["batches_history"] = hist[-50:]
+            self._save_state_unlocked()
+            return json.loads(json.dumps(self._state))
+
+    def lookup_by_dktq(self, so_so_dktq: str, title: str = "") -> dict:
+        """Từ Số sổ ĐKTQ (+ tùy chọn Nhan đề) tra ra Số & Ngày chứng từ, Nhà/Nguồn cung cấp và Số bản."""
+        q = str(so_so_dktq or "").strip()
+        if not q:
+            return {"found": False, "so_so_dktq": ""}
+        with self._lock:
+            reg = self._state.get("dktq_registry") or {}
+            entry = reg.get(q)
+            if entry is None:
+                q_low = q.lower()
+                for k, v in reg.items():
+                    if k.lower() == q_low or q_low in k.lower():
+                        entry = v
+                        break
+            if entry is None:
+                return {"found": False, "so_so_dktq": q}
+            items = list(entry.get("items") or [])
+            matched_item = None
+            if title and items:
+                matched_item = sx.match_scanned_book_to_invoice(title, items)
+            copy_count = (
+                int(matched_item.get("qty") or 0)
+                if matched_item
+                else int(entry.get("total_qty") or sum(int(x.get("qty") or 0) for x in items))
+            )
+            return {
+                "found": True,
+                "so_so_dktq": entry.get("so_so_dktq", q),
+                "invoice_no": entry.get("invoice_no", ""),
+                "invoice_date": entry.get("invoice_date", ""),
+                "supplier": entry.get("supplier", ""),
+                "supply_source": entry.get("supply_source", ""),
+                "copy_count": copy_count,
+                "total_qty": int(entry.get("total_qty") or 0),
+                "titles_count": len(items),
+                "matched_item": {
+                    "raw_title": matched_item.get("raw_title", ""),
+                    "qty": int(matched_item.get("qty") or 0),
+                    "price": int(matched_item.get("price") or 0),
+                } if matched_item else None,
+            }
+
+    def peek_next_dkcb(self, copy_count: int = 1) -> dict:
+        """Xem trước dải Số ĐKCB & Mã Đoạn kế tiếp mà chưa tăng bộ đếm."""
+        with self._lock:
+            prefix = str(self._state.get("dkcb_prefix") or "GK").strip().upper() or "GK"
+            seq = max(1, int(self._state.get("next_dkcb_seq") or 1))
+        cnt = max(1, int(copy_count or 1))
+        first = f"{prefix}{seq:05d}"
+        return {
+            "dkcb_prefix": prefix,
+            "start_seq": seq,
+            "dkcb_first": first,
+            "dkcb_range": sx.format_dkcb_range(first, cnt),
+            "next_dkcb_seq": seq + cnt,
+        }
+
+    def allocate_dkcb_range(self, copy_count: int = 1) -> dict:
+        """Cấp phát chính thức dải Số ĐKCB (vd GK00001..GK00009) và tăng next_dkcb_seq."""
+        cnt = max(1, int(copy_count or 1))
+        with self._lock:
+            prefix = str(self._state.get("dkcb_prefix") or "GK").strip().upper() or "GK"
+            seq = max(1, int(self._state.get("next_dkcb_seq") or 1))
+            first = f"{prefix}{seq:05d}"
+            dkcb_list = [f"{prefix}{i:05d}" for i in range(seq, seq + cnt)]
+            self._state["next_dkcb_seq"] = seq + cnt
+            self._save_state_unlocked()
+        return {
+            "dkcb_prefix": prefix,
+            "start_seq": seq,
+            "dkcb_first": first,
+            "dkcb_range": sx.format_dkcb_range(first, cnt),
+            "dkcb_list": dkcb_list,
+            "next_dkcb_seq": seq + cnt,
+        }
+
+    def reconcile_with_db(self, db: Any) -> dict:
+        """Đối soát số lượng sách đã quét/lưu trong LibraryDB với danh mục hóa đơn hiện hành."""
+        st = self.get_state()
+        items = st.get("items") or []
+        hdr = st.get("header") or {}
+
+        scanned_by_code: dict[str, int] = {}
+        unmatched_count = 0
+
+        with db.transaction() as conn:
+            book_rows = conn.execute("SELECT title, total_copies FROM books").fetchall()
+            seen_titles = set()
+            for r in book_rows:
+                t = str(r["title"] or "").strip()
+                if not t:
+                    continue
+                seen_titles.add(sx._norm_text(t))
+                qty = max(1, int(r["total_copies"] or 1))
+                m = sx.match_scanned_book_to_invoice(t, items)
+                if m and m.get("code"):
+                    c = str(m["code"])
+                    scanned_by_code[c] = scanned_by_code.get(c, 0) + qty
+                else:
+                    unmatched_count += qty
+
+            scan_rows = conn.execute(
+                "SELECT ocr_text, COUNT(*) AS cnt FROM scans "
+                "WHERE bin IN ('1R', '2R', 'PASS') AND COALESCE(TRIM(ocr_text), '') != '' "
+                "AND book_id IS NULL GROUP BY LOWER(TRIM(ocr_text))"
+            ).fetchall()
+            for sr in scan_rows:
+                t = str(sr["ocr_text"] or "").strip()
+                nt = sx._norm_text(t)
+                if not nt or nt in seen_titles:
+                    continue
+                cnt = max(1, int(sr["cnt"] or 1))
+                m = sx.match_scanned_book_to_invoice(t, items)
+                if m and m.get("code"):
+                    c = str(m["code"])
+                    scanned_by_code[c] = scanned_by_code.get(c, 0) + cnt
+                else:
+                    unmatched_count += cnt
+
+        rows_out = []
+        tot_expected = 0
+        tot_scanned_matched = 0
+        done_titles = 0
+        for idx, it in enumerate(items, start=1):
+            code = str(it.get("code") or "")
+            exp_q = int(it.get("qty") or 0)
+            sc_q = int(scanned_by_code.get(code, 0))
+            diff = sc_q - exp_q
+            if sc_q == 0:
+                status = "Chưa quét"
+            elif diff == 0:
+                status = "Đủ"
+                done_titles += 1
+            elif diff < 0:
+                status = f"Thiếu {abs(diff)}"
+            else:
+                status = f"Dư +{diff}"
+            tot_expected += exp_q
+            tot_scanned_matched += min(sc_q, exp_q) if exp_q > 0 else sc_q
+            rows_out.append({
+                "stt": it.get("stt", idx),
+                "raw_title": it.get("raw_title", ""),
+                "code": code,
+                "price": int(it.get("price") or 0),
+                "expected_qty": exp_q,
+                "scanned_qty": sc_q,
+                "diff": diff,
+                "status": status,
+            })
+
+        return {
+            "header": hdr,
+            "settings": {
+                "so_so_dktq": st.get("so_so_dktq", "01/NH26-27"),
+                "dkcb_prefix": st.get("dkcb_prefix", "GK"),
+                "next_dkcb_seq": int(st.get("next_dkcb_seq") or 1),
+                "operation_mode": st.get("operation_mode", "conveyor"),
+                "school_name": st.get("school_name", "THPT NGUYEN THUONG HIEN"),
+            },
+            "summary": {
+                "total_titles": len(rows_out),
+                "completed_titles": done_titles,
+                "total_expected_copies": tot_expected,
+                "total_scanned_copies": sum(scanned_by_code.values()),
+                "matched_copies": tot_scanned_matched,
+                "unmatched_copies": unmatched_count,
+                "total_amount": sum(int(it.get("qty") or 0) * int(it.get("price") or 0) for it in items),
+            },
+            "items": rows_out,
+        }
+
+
+# ==============================================================================
+# TRỤ CỘT 2: QUÉT MÃ VẠCH ISBN-13 / ĐKCB + TRANG LƯU CHIỂU CIP + BIÊN MỤC
+# ==============================================================================
+def validate_isbn13(code: str) -> bool:
+    digits = re.sub(r"[^0-9]", "", str(code or ""))
+    if len(digits) != 13 or not digits.startswith(("978", "979")):
+        return False
+    total = sum((int(d) * (1 if i % 2 == 0 else 3)) for i, d in enumerate(digits[:12]))
+    chk = (10 - (total % 10)) % 10
+    return chk == int(digits[12])
+
+
+def decode_isbn_barcode(img_bgr) -> dict | None:
+    """
+    Quét mã vạch ISBN-13 / EAN-13 hoặc mã ĐKCB (GK00001) từ ảnh camera bằng cv2.barcode + QR fallback.
+    """
+    if img_bgr is None or getattr(img_bgr, "size", 0) == 0:
+        return None
+    det = cv2.barcode.BarcodeDetector() if hasattr(cv2, "barcode") else None
+    qr_det = cv2.QRCodeDetector()
+
+    candidates = [img_bgr]
+    try:
+        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(gray)
+        candidates.append(gray)
+        candidates.append(clahe)
+    except Exception:
+        pass
+
+    for im in candidates:
+        if det is not None:
+            try:
+                ok, decoded_info, decoded_type, _ = det.detectAndDecodeWithType(im)
+            except Exception:
+                try:
+                    res = det.detectAndDecode(im)
+                    decoded_info = res[0] if isinstance(res, tuple) else res
+                    decoded_type = []
+                    ok = bool(decoded_info)
+                except Exception:
+                    ok, decoded_info, decoded_type = False, [], []
+            if ok and decoded_info:
+                for idx, val in enumerate(decoded_info):
+                    raw = str(val or "").strip()
+                    if not raw:
+                        continue
+                    digits = re.sub(r"[^0-9]", "", raw)
+                    if validate_isbn13(digits):
+                        return {"raw": raw, "type": "isbn13", "isbn": digits, "dkcb": ""}
+                    if re.fullmatch(r"[A-Za-z]{1,4}\d{4,7}", raw):
+                        return {"raw": raw, "type": "dkcb", "isbn": "", "dkcb": raw.upper()}
+                    btype = str(decoded_type[idx]) if idx < len(decoded_type) else "barcode"
+                    return {"raw": raw, "type": btype.lower(), "isbn": "", "dkcb": ""}
+        try:
+            q_txt, _, _ = qr_det.detectAndDecode(im)
+            if q_txt:
+                q_clean = str(q_txt).strip()
+                digits = re.sub(r"[^0-9]", "", q_clean)
+                if validate_isbn13(digits):
+                    return {"raw": q_clean, "type": "isbn13", "isbn": digits, "dkcb": ""}
+                if re.fullmatch(r"[A-Za-z]{1,4}\d{4,7}", q_clean):
+                    return {"raw": q_clean, "type": "dkcb", "isbn": "", "dkcb": q_clean.upper()}
+        except Exception:
+            pass
+    return None
+
+
+def parse_cip_text(raw_text: str) -> dict:
+    """
+    Trích xuất thông tin biên mục từ Trang lưu chiểu (CIP - Biên mục trên xuất bản phẩm)
+    hoặc trang bản quyền sách Việt Nam. Không tự bịa thông tin không có trong văn bản.
+    """
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return {}
+    out: dict[str, str] = {}
+
+    # ISBN (13 hoặc 10 số có gạch ngang)
+    m_isbn = re.search(r"ISBN\s*[:\-]?\s*([0-9][0-9\-\s]{10,17}[0-9Xx])", txt, flags=re.I)
+    if m_isbn:
+        digits = re.sub(r"[^0-9]", "", m_isbn.group(1))
+        if validate_isbn13(digits) or len(digits) == 10:
+            out["isbn"] = digits
+
+    # Số trang (vd: 176 tr. ; 24 cm hoặc 176 trang)
+    m_pg = re.search(r"\b(\d{2,4})\s*(?:tr\.|trang\b)", txt, flags=re.I)
+    if m_pg:
+        out["page_count"] = m_pg.group(1)
+
+    # Khổ cỡ (vd: 24 cm, 17 x 24 cm, 16x24cm, 14,5 x 20,5 cm)
+    m_sz = re.search(r"\b(\d{1,2}(?:[.,]\d)?(?:\s*[x×]\s*\d{1,2}(?:[.,]\d)?)?)\s*cm\b", txt, flags=re.I)
+    if m_sz:
+        norm_sz = re.sub(r"\s*[x×]\s*", " x ", m_sz.group(1).replace(",", ".").strip())
+        out["size_cm"] = norm_sz
+
+    # Nơi XB & Nhà XB & Năm XB (vd: H. : Giáo dục Việt Nam, 2024 hoặc NXB Giáo dục, 2025)
+    m_pub_line = re.search(
+        r"(?:(H\.|Hà Nội|TP\.?\s*HCM|Đà Nẵng)\s*[:\-]\s*)?(?:NXB|Nhà xuất bản)\s+([^,\n;]{3,60}?)(?:,\s*(?:năm\s*)?(20\d{2}|19\d{2}))?(?=[,\n;.]|$)",
+        txt,
+        flags=re.I,
+    )
+    if m_pub_line:
+        if m_pub_line.group(1):
+            out["publish_place"] = m_pub_line.group(1).strip()
+        out["publisher"] = m_pub_line.group(2).strip(" .:-")
+        if m_pub_line.group(3):
+            out["publish_year"] = m_pub_line.group(3)
+
+    if "publish_year" not in out:
+        m_yr = re.search(r"(?:Năm\s*(?:xuất bản|XB)|In\s*năm)\s*[:\-]?\s*(20\d{2})", txt, flags=re.I)
+        if m_yr:
+            out["publish_year"] = m_yr.group(1)
+
+    # Mã phân loại DDC (vd: DDC 510 hoặc 510.712 hoặc 512 -dc23)
+    m_ddc = re.search(r"(?:DDC|Mã\s*P\.?Loại|Phân loại)\s*[:\-]?\s*(\d{3}(?:\.\d{1,4})?)", txt, flags=re.I)
+    if not m_ddc:
+        m_ddc = re.search(r"\b(\d{3}(?:\.\d{1,4})?)\s*[-–]\s*dc\d{2}\b", txt, flags=re.I)
+    if m_ddc:
+        out["ddc"] = m_ddc.group(1)
+
+    # Tác giả / Đồng tác giả (từ dòng "Tác giả:", "Chủ biên:", hoặc phần "/ Tên tác giả" trong chuẩn ISBD)
+    m_co = re.search(r"(?:Đồng tác giả|Chủ biên|Biên soạn)\s*[:\-]\s*([^\n]+)", txt, flags=re.I)
+    if m_co:
+        out["co_authors"] = m_co.group(1).strip(" .;")
+    m_au = re.search(r"(?:Tác giả(?:\s*chính)?)\s*[:\-]\s*([^\n]+)", txt, flags=re.I)
+    if m_au:
+        out["author"] = m_au.group(1).strip(" .;")
+    else:
+        m_slash = re.search(r"/\s*([^.\n;]{4,80}?)\.\s*-\s*(?:H\.|Hà Nội|TP|Đà Nẵng)", txt)
+        if m_slash:
+            who = m_slash.group(1).strip()
+            if "chủ biên" in who.lower() or "," in who:
+                out["co_authors"] = who
+            else:
+                out["author"] = who
+
+    # Nhan đề ở dòng đầu của khối CIP nếu dạng "<Nhan đề> / <Tác giả>" hoặc "Nhan đề:"
+    m_title = re.search(r"(?:Nhan đề|Tên sách)\s*[:\-]\s*([^\n/]+)", txt, flags=re.I)
+    if m_title:
+        out["title"] = m_title.group(1).strip(" .:")
+    else:
+        for ln in txt.splitlines():
+            ln_c = ln.strip()
+            if "/" in ln_c and not ln_c.lower().startswith(("http", "isbn")):
+                cand_t = ln_c.split("/")[0].strip(" .:")
+                if len(cand_t) >= 3:
+                    out["title"] = cand_t
+                    break
+
+    return out
+
+
+_KNTT_CHIEF_AUTHORS = (
+    (("toan", "dai so", "hinh hoc"), "Hà Huy Khoái"),
+    (("ngu van",), "Bùi Mạnh Hùng"),
+    (("vat li", "vat ly"), "Vũ Văn Hùng"),
+    (("hoa hoc",), "Lê Kim Long"),
+    (("sinh hoc",), "Phạm Văn Lập"),
+    (("lich su",), "Vũ Minh Giang"),
+    (("dia li", "dia ly"), "Lê Huỳnh"),
+    (("kinh te", "phap luat", "gdkt"), "Nguyễn Thị Toan"),
+    (("tin hoc",), "Phạm Thế Long"),
+    (("cong nghe",), "Lê Huy Hoàng"),
+    (("tieng anh", "global success"), "Hoàng Văn Vân"),
+    (("quoc phong", "an ninh", "gdqp"), "Nguyễn Thiện Minh"),
+    (("trai nghiem", "huong nghiep", "hdtn"), "Lưu Thu Thủy"),
+    (("the chat", "giao duc the chat", "gdtc"), "Trịnh Hữu Lộc"),
+)
+
+
+def _lookup_kntt_chief_author(title: str, subject: str = "", series: str = "") -> str:
+    """Tra cứu Tổng Chủ biên chuẩn CT 2018 cho bộ SGK Kết nối tri thức với cuộc sống / Global Success."""
+    norm_all = sx._norm_text(f"{title} {subject} {series}")
+    if "ket noi tri thuc" not in norm_all and "global success" not in norm_all:
+        return ""
+    if any(k in norm_all for k in ("truyen", "tieu thuyet")):
+        return ""
+    for kws, chief in _KNTT_CHIEF_AUTHORS:
+        if any(kw in norm_all for kw in kws):
+            return chief
+    return ""
+
+
+def _parse_price_vnd_safe(raw) -> int:
+    """Chuyển đổi chuỗi/số giá bìa sang số nguyên VNĐ hợp lệ (1.000 - 5.000.000đ)."""
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, (int, float)):
+        v = int(round(raw))
+        return v if 1000 <= v <= 5000000 else 0
+    s = str(raw).strip()
+    m_dec = re.search(r"(\d{4,7})[.,]0{1,2}\b", s)
+    if m_dec:
+        v = int(m_dec.group(1))
+        return v if 1000 <= v <= 5000000 else 0
+    m_sep = re.search(r"\b(\d{1,3}(?:[.,]\d{3})+)\b", s)
+    if m_sep:
+        v = int(re.sub(r"[^\d]", "", m_sep.group(1)))
+        return v if 1000 <= v <= 5000000 else 0
+    digits = re.sub(r"[^0-9]", "", s)
+    if not digits:
+        return 0
+    v = int(digits)
+    return v if 1000 <= v <= 5000000 else 0
+
+
+def _call_lookup_fn_flex(lookup_fn, query: str, title: str = "", publisher: str = "", isbn: str = "", img_bgr=None, author: str = "") -> dict:
+    """Gọi lookup_fn linh hoạt: truyền thêm title/publisher/isbn/img_bgr/author nếu hàm hỗ trợ kwargs, giữ tương thích hàm 1 tham số."""
+    import inspect
+    try:
+        sig = inspect.signature(lookup_fn)
+        params = sig.parameters
+        accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kw = {}
+        if accepts_kw or "title" in params:
+            kw["title"] = title
+        if accepts_kw or "publisher" in params:
+            kw["publisher"] = publisher
+        if accepts_kw or "isbn" in params:
+            kw["isbn"] = isbn
+        if accepts_kw or "img_bgr" in params:
+            kw["img_bgr"] = img_bgr
+        if accepts_kw or "author" in params:
+            kw["author"] = author
+        return lookup_fn(query, **kw) or {}
+    except Exception:
+        try:
+            return lookup_fn(query) or {}
+        except Exception:
+            return {}
+
+
+def digitize_book_image(
+    img_bgr=None,
+    ocr_text: str = "",
+    lookup_fn=None,
+    invoice_items: list[dict] | None = None,
+    invoice_header: dict | None = None,
+    vision_fn=None,
+    so_so_dktq: str = "",
+    dkcb_code: str = "",
+    dkcb_prefix: str = "GK",
+    next_dkcb_seq: int = 1,
+    copy_count: int = 1,
+    web_enrich_fn=None,
+) -> dict:
+    """
+    Hợp nhất nhận diện Bìa (Vision AI) + Mã vạch ISBN-13 + Văn bản trang CIP + Hóa đơn + Tra cứu ngoài
+    thành hồ sơ biên mục SLiMS (37 trường) và phân loại 13 ngăn chuẩn thư viện.
+    """
+    hdr = invoice_header or sx.INVOICE_00013695_HEADER
+    cip = parse_cip_text(ocr_text)
+
+    bc = None
+    vision_fields: dict[str, Any] = {}
+    vision_used = False
+    vision_via = ""
+    vision_ms = 0
+    if img_bgr is not None and vision_fn is not None:
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+        with _TPE(max_workers=2) as _pool:
+            _fut_bc = _pool.submit(decode_isbn_barcode, img_bgr)
+            _fut_vi = _pool.submit(vision_fn, img_bgr)
+            try:
+                bc = _fut_bc.result()
+            except Exception:
+                bc = None
+            try:
+                vres = _fut_vi.result() or {}
+                if isinstance(vres, dict) and vres.get("ok") and isinstance(vres.get("fields"), dict):
+                    vision_fields = vres["fields"]
+                    vision_used = True
+                    vision_via = str(vres.get("via") or "")
+                    vision_ms = int(vres.get("t_api_ms") or 0)
+            except Exception:
+                vision_fields = {}
+    elif img_bgr is not None:
+        bc = decode_isbn_barcode(img_bgr)
+
+    v_isbn = re.sub(r"[^0-9]", "", str(vision_fields.get("isbn") or ""))
+    if v_isbn and not (validate_isbn13(v_isbn) or len(v_isbn) == 10):
+        v_isbn = ""
+
+    isbn = (bc.get("isbn") if bc else "") or cip.get("isbn", "") or v_isbn
+    eff_prefix = str(dkcb_prefix or "GK").strip().upper() or "GK"
+    eff_seq = max(1, int(next_dkcb_seq or 1))
+    eff_copies = max(1, int(copy_count or 1))
+    dkcb_scanned = (bc.get("dkcb", "") if bc else "") or str(dkcb_code or "").strip().upper() or f"{eff_prefix}{eff_seq:05d}"
+    title_seed = cip.get("title") or str(vision_fields.get("nhan_de") or "").strip() or str(ocr_text or "").strip()
+    v_grade = str(vision_fields.get("lop") or "").strip()
+    if title_seed and v_grade in ("10", "11", "12") and not re.search(rf"\b{re.escape(v_grade)}\b", title_seed) and not re.search(r"\b(10|11|12)\b", title_seed):
+        title_seed = f"{title_seed} {v_grade}".strip()
+    v_price = _parse_price_vnd_safe(vision_fields.get("gia_bia"))
+    v_pub = cip.get("publisher") or str(vision_fields.get("nha_xb") or "").strip()
+    v_tap = str(vision_fields.get("tap") or "").strip()
+    v_series = str(vision_fields.get("bo_sach") or "").strip()
+    v_year = str(cip.get("publish_year") or vision_fields.get("nam_xb") or "").strip()
+    has_fast_author = bool(cip.get("author") or vision_fields.get("tac_gia_chinh"))
+    has_fast_pub = bool(v_pub)
+
+    # Fast-path: đối chiếu hóa đơn TRƯỚC khi tra mạng (giảm độ trễ từ 12-18s xuống ~2.5s cho SGK)
+    match_parts = [title_seed] if title_seed else []
+    if v_tap and "tap" not in sx._norm_text(title_seed):
+        match_parts.append(v_tap)
+    if v_series and sx._norm_text(v_series) not in sx._norm_text(title_seed):
+        match_parts.append(v_series)
+    match_query = " ".join(match_parts).strip()
+    v_is_tb = vision_fields.get("la_sgk")
+    allow_inv_match = bool(match_query) and (v_is_tb is not False or not vision_used)
+    inv_match = sx.match_scanned_book_to_invoice(match_query, invoice_items) if allow_inv_match else None
+
+    edition_mismatch = False
+    edition_warning = ""
+    if inv_match:
+        inv_price = int(inv_match.get("price") or 0)
+        inv_year = sx.infer_year_from_code(inv_match.get("code", ""), fallback="")
+        price_conflict = bool(v_price > 0 and inv_price > 0 and v_price != inv_price)
+        year_conflict = bool(v_year and inv_year and v_year != inv_year)
+        if price_conflict or year_conflict:
+            edition_mismatch = True
+            edition_warning = (
+                f"Phát hiện khác ấn bản với hóa đơn hiện hành ({inv_year or '?'}, {inv_price:,}đ) — "
+                f"sách đang quét: năm {v_year or '?'}, giá {v_price:,}đ (không ghi đè từ hóa đơn)."
+            )
+            inv_match = None
+        else:
+            if vision_used and not v_year:
+                edition_warning = (
+                    f"Bìa trước không in năm XB/giá bìa — hãy chụp thêm bìa sau hoặc trang lưu chiểu (CIP) "
+                    f"để phân biệt bản cũ hay tái bản ({inv_year or 'hóa đơn'})."
+                )
+
+    inv_has_price = bool(inv_match and int(inv_match.get("price") or 0) > 0)
+    kntt_pre = _lookup_kntt_chief_author(
+        (inv_match["raw_title"] if inv_match else title_seed),
+        subject=str(vision_fields.get("mon_hoc") or ""),
+        series=v_series,
+    )
+    skip_lookup_fast = (
+        (bool(title_seed) and v_price > 0 and has_fast_author and has_fast_pub)
+        or (
+            invoice_items is None
+            and bool(title_seed)
+            and has_fast_author
+            and has_fast_pub
+            and bool(v_year)
+            and bool(str(vision_fields.get("ma_pl_ddc") or cip.get("ddc") or "").strip())
+            and bool(str(cip.get("page_count") or vision_fields.get("so_trang") or "").strip())
+            and bool(isbn)
+        )
+        or (inv_has_price and (has_fast_author or bool(kntt_pre)))
+    )
+
+    ext_meta: dict[str, Any] = {}
+    v_auth_hint = str(cip.get("author") or vision_fields.get("tac_gia_chinh") or "").strip()
+    if v_auth_hint and v_pub and sx._norm_text(v_auth_hint) == sx._norm_text(v_pub):
+        v_auth_hint = ""
+    if lookup_fn is not None and (isbn or title_seed) and not skip_lookup_fast:
+        ext_meta = _call_lookup_fn_flex(
+            lookup_fn,
+            isbn or title_seed,
+            title=title_seed,
+            publisher=v_pub,
+            isbn=isbn,
+            img_bgr=img_bgr,
+            author=v_auth_hint,
+        )
+
+    if not isbn and ext_meta.get("isbn"):
+        ext_isbn = re.sub(r"[^0-9]", "", str(ext_meta.get("isbn") or ""))
+        if validate_isbn13(ext_isbn) or len(ext_isbn) == 10:
+            isbn = ext_isbn
+
+    final_title_raw = str((inv_match["raw_title"] if inv_match else "") or title_seed or ext_meta.get("title") or "").strip()
+
+    parsed = sx.parse_title_components(final_title_raw)
+    clean_title = parsed["title"] or final_title_raw
+    v_subject = str(vision_fields.get("mon_hoc") or ext_meta.get("subject") or "").strip()
+    v_category = str(vision_fields.get("the_loai") or "").strip()
+    ddc = (
+        cip.get("ddc")
+        or str(vision_fields.get("ma_pl_ddc") or "").strip()
+        or sx.infer_ddc_code(final_title_raw, v_subject, v_category)
+    )
+    code = inv_match["code"] if inv_match else ""
+
+    ext_price = int(ext_meta.get("price_vnd") or 0)
+    inv_price_val = int(inv_match["price"]) if inv_match else 0
+    if v_price > 0:
+        price, price_source = v_price, "cover"
+    elif inv_price_val > 0:
+        price, price_source = inv_price_val, "invoice"
+    elif ext_price > 0:
+        price, price_source = ext_price, str(ext_meta.get("price_source") or "catalog_lookup")
+    else:
+        price, price_source = 0, ""
+
+    publisher = (
+        cip.get("publisher")
+        or str(vision_fields.get("nha_xb") or "").strip()
+        or str(ext_meta.get("publisher") or "").strip()
+        or ("Giáo Dục Việt Nam" if code.startswith("G") else "")
+    )
+    if vision_used:
+        pub_year = v_year or str(ext_meta.get("publish_year") or "").strip()
+    else:
+        pub_year = v_year or str(ext_meta.get("publish_year") or "").strip() or sx.infer_year_from_code(code, fallback="")
+
+    is_tb_flag = vision_fields.get("la_sgk") if isinstance(vision_fields.get("la_sgk"), bool) else None
+    std_bin_13 = sx.classify_standard_13_bins(
+        final_title_raw or clean_title,
+        subject=v_subject,
+        category=v_category,
+        ddc=ddc,
+        is_textbook=is_tb_flag,
+    )
+    if not ddc and std_bin_13.get("ddc"):
+        ddc = std_bin_13["ddc"]
+
+    import library_standards as lstd
+    cip_auth = str(cip.get("author") or "").strip()
+    cov_auth = str(vision_fields.get("tac_gia_chinh") or "").strip()
+    if cov_auth and publisher and sx._norm_text(cov_auth) == sx._norm_text(publisher):
+        cov_auth = ""
+    kntt_auth = _lookup_kntt_chief_author(final_title_raw, subject=v_subject, series=v_series)
+    cat_auth = str(ext_meta.get("author") or "").strip()
+    ai_auth = str(vision_fields.get("tac_gia_goi_y") or "").strip()
+    if cip_auth:
+        raw_author, author_source = cip_auth, "cip"
+    elif cov_auth:
+        raw_author, author_source = cov_auth, "cover"
+    elif kntt_auth:
+        raw_author, author_source = kntt_auth, "kntt_ct2018"
+    elif cat_auth:
+        raw_author, author_source = cat_auth, "catalog_lookup"
+    elif ai_auth:
+        raw_author, author_source = ai_auth, "ai_cover_match"
+    else:
+        raw_author, author_source = "", ""
+    if author_source == "kntt_ct2018":
+        raw_co_authors = cip.get("co_authors", "") or str(vision_fields.get("dong_tac_gia") or "").strip() or str(ext_meta.get("co_authors") or "").strip()
+    else:
+        raw_co_authors = cip.get("co_authors", "") or str(vision_fields.get("dong_tac_gia") or "").strip() or str(ext_meta.get("co_authors") or "").strip() or str(vision_fields.get("dong_tac_gia_goi_y") or "").strip()
+    raw_author, co_authors = lstd.extract_primary_author(raw_author, raw_co_authors)
+    if raw_author and not author_source:
+        if cip.get("co_authors"):
+            author_source = "cip"
+        elif str(vision_fields.get("dong_tac_gia") or "").strip():
+            author_source = "cover"
+        elif str(ext_meta.get("co_authors") or "").strip():
+            author_source = "catalog_lookup"
+        elif str(vision_fields.get("dong_tac_gia_goi_y") or "").strip():
+            author_source = "ai_cover_match"
+
+    # Bước nội suy AI Web-Grounded nếu vẫn còn thiếu tác giả / đồng tác giả / thông số xuất bản
+    eff_page_cnt = cip.get("page_count") or str(vision_fields.get("so_trang") or "").strip() or str(ext_meta.get("page_count") or "").strip()
+    eff_size_cm = cip.get("size_cm", "") or str(vision_fields.get("kho_co_cm") or "").strip() or str(ext_meta.get("size_cm") or "").strip()
+    eff_translator = str(vision_fields.get("dich_gia") or "").strip() or str(ext_meta.get("translator") or "").strip()
+    web_enrich_via = ""
+    web_enrich_src = ""
+    w_pub_place = ""
+    need_web_enrich = (
+        web_enrich_fn is not None
+        and not skip_lookup_fast
+        and bool(title_seed or isbn)
+        and (
+            not raw_author
+            or not publisher
+            or not pub_year
+            or not ddc
+            or (not eff_page_cnt and not isbn)
+            or (invoice_items is not None and price <= 0)
+        )
+    )
+    if need_web_enrich:
+        try:
+            wres = web_enrich_fn(img_bgr, {
+                "title": final_title_raw or clean_title,
+                "author": raw_author,
+                "bo_sach": v_series,
+                "publisher": publisher,
+                "isbn": isbn,
+                "publish_year": pub_year,
+            }) or {}
+            if isinstance(wres, dict) and wres.get("ok") and isinstance(wres.get("fields"), dict):
+                wf = wres["fields"]
+                web_enrich_via = str(wres.get("via") or "")
+                web_enrich_src = str(wf.get("nguon_tra_cuu") or "").strip()
+                w_au = str(wf.get("tac_gia_chinh") or "").strip()
+                w_co = str(wf.get("dong_tac_gia") or "").strip()
+                if w_au or w_co:
+                    w_au_clean, w_co_clean = lstd.extract_primary_author(w_au, w_co)
+                    if not raw_author and w_au_clean:
+                        raw_author = w_au_clean
+                        author_source = "ai_web_search"
+                    elif author_source == "ai_cover_match" and w_au_clean:
+                        raw_author = w_au_clean
+                        author_source = "ai_web_search"
+                    if not co_authors and w_co_clean:
+                        co_authors = w_co_clean
+                if not eff_translator and wf.get("dich_gia"):
+                    eff_translator = str(wf["dich_gia"]).strip()
+                if not publisher and wf.get("nha_xb"):
+                    publisher = str(wf["nha_xb"]).strip()
+                if wf.get("noi_xb"):
+                    w_pub_place = str(wf["noi_xb"]).strip()
+                if not pub_year and wf.get("nam_xb"):
+                    m_wy = re.search(r"\b(19\d{2}|20\d{2})\b", str(wf["nam_xb"]))
+                    if m_wy:
+                        pub_year = m_wy.group(1)
+                if not eff_page_cnt and wf.get("so_trang"):
+                    m_wp = re.search(r"\d{2,4}", str(wf["so_trang"]))
+                    if m_wp:
+                        eff_page_cnt = m_wp.group(0)
+                if not eff_size_cm and wf.get("kho_co_cm"):
+                    eff_size_cm = str(wf["kho_co_cm"]).strip()
+                if eff_size_cm:
+                    eff_size_cm = re.sub(r"\s*cm\s*$", "", eff_size_cm, flags=re.I).strip()
+                if not isbn and wf.get("isbn"):
+                    w_isbn = re.sub(r"[^0-9]", "", str(wf["isbn"]))
+                    if validate_isbn13(w_isbn) or len(w_isbn) == 10:
+                        isbn = w_isbn
+                if not ddc and wf.get("ma_pl_ddc"):
+                    ddc = str(wf["ma_pl_ddc"]).strip()
+                if price <= 0 and wf.get("gia_bia"):
+                    w_pr = _parse_price_vnd_safe(wf["gia_bia"])
+                    if w_pr > 0:
+                        price = w_pr
+                        price_source = "ai_web_search"
+        except Exception:
+            pass
+    if eff_size_cm:
+        eff_size_cm = re.sub(r"\s*cm\s*$", "", eff_size_cm, flags=re.I).strip()
+    if not ddc:
+        ddc = sx.infer_ddc_code(final_title_raw or clean_title, v_subject, f"{v_category} {raw_author}".strip())
+    author_info = lstd.format_aacr2_author(raw_author)
+    is_foreign_auth = bool(vision_fields.get("tac_gia_ngoai")) or bool(author_info.get("is_foreign"))
+    row_19 = lstd.classify_19_rows(final_title_raw or clean_title, subject=v_subject, category=v_category, ddc=ddc)
+    imp_yr, sch_yr = lstd.infer_school_year(
+        date_str=hdr.get("invoice_date", "") if inv_match else "",
+        so_so_dktq=so_so_dktq,
+        publish_year=pub_year,
+    )
+
+    try:
+        from booksort.core.shelf_locator import resolve_shelf_location as _resolve_shelf
+        _shelf_detail = _resolve_shelf(
+            title=clean_title or final_title_raw,
+            subject=v_subject,
+            grade=str(vision_fields.get("lop") or "").strip(),
+            bbk_code=row_19["bbk_code"],
+            category=v_category,
+        ).get("label", "")
+    except Exception:
+        _shelf_detail = ""
+
+    def _infer_publish_place(pub_str: str) -> str:
+        np = sx._norm_text(pub_str)
+        if not np:
+            return ""
+        if any(k in np for k in ("ho chi minh", "tphcm", "tp hcm", "nxb tre", "nha xuat ban tre", "tong hop", "van nghe", "saigon")):
+            return "TP. Hồ Chí Minh"
+        if "da nang" in np:
+            return "Đà Nẵng"
+        if "hue" in np or "thuan hoa" in np:
+            return "Huế"
+        if "can tho" in np:
+            return "Cần Thơ"
+        if "hai phong" in np:
+            return "Hải Phòng"
+        if "nghe an" in np:
+            return "Nghệ An"
+        if "oxford" in np:
+            return "Oxford"
+        if "cambridge" in np:
+            return "Cambridge"
+        if any(k in np for k in ("wiley", "mcgraw", "harper", "penguin", "random house", "simon", "norton", "macmillan", "scribner", "holt", "putnam")):
+            return "New York"
+        if any(k in np for k in ("mit press", "addison", "allyn", "cengage", "course technology", "harvard")):
+            return "Boston"
+        if any(k in np for k in ("routledge", "taylor", "bloomsbury", "puffin", "pan macmillan", "wordsworth")):
+            return "London"
+        if "flammarion" in np:
+            return "Paris"
+        return "H."
+
+    eff_pub_place = cip.get("publish_place") or str(vision_fields.get("noi_xb") or "").strip() or w_pub_place or _infer_publish_place(publisher)
+
+    out_info = {
+        "isbn": isbn,
+        "dkcb_scanned": dkcb_scanned,
+        "barcode_raw": bc.get("raw", "") if bc else "",
+        "barcode_type": bc.get("type", "") if bc else "",
+        "matched_invoice": bool(inv_match),
+        "invoice_code": code,
+        "title": clean_title,
+        "parallel_title": str(vision_fields.get("nhan_de_song_song") or "").strip(),
+        "subtitle": parsed["subtitle"] or str(vision_fields.get("phu_de") or "").strip(),
+        "volume": parsed["volume"] or str(vision_fields.get("tap") or "").strip(),
+        "volume_name": parsed["volume_name"] or str(vision_fields.get("ten_tap") or "").strip(),
+        "series": parsed["series"] or str(vision_fields.get("tung_thu") or "").strip(),
+        "title_cutter": sx.make_title_cutter(clean_title),
+        "author": raw_author,
+        "author_source": author_source,
+        "co_authors": co_authors,
+        "edition_mismatch": edition_mismatch,
+        "edition_warning": edition_warning,
+        "translator": eff_translator,
+        "foreign_author": is_foreign_auth,
+        "foreign_author_code": author_info["formatted"] if is_foreign_auth else "",
+        "author_cutter": author_info.get("cutter", ""),
+        "edition": str(vision_fields.get("lan_xb") or "").strip(),
+        "edition_detail": str(vision_fields.get("chi_tiet_lan_xb") or "").strip(),
+        "publisher": publisher,
+        "publish_place": eff_pub_place,
+        "publish_year": pub_year,
+        "page_count": eff_page_cnt,
+        "illustration": str(vision_fields.get("minh_hoa") or "").strip(),
+        "size_cm": eff_size_cm,
+        "book_size_class": lstd.classify_book_size(eff_size_cm),
+        "accompanying_material": str(vision_fields.get("tai_lieu_kem_theo") or "").strip(),
+        "note1": str(vision_fields.get("phu_chu_1") or "").strip(),
+        "note2": str(vision_fields.get("phu_chu_2") or "").strip(),
+        "subject": v_subject,
+        "grade": str(vision_fields.get("lop") or "").strip(),
+        "category": v_category,
+        "ddc": ddc,
+        "bbk_code": row_19["bbk_code"],
+        "lcc_code": row_19["lcc_code"],
+        "shelf_location": f"Kệ DDC {ddc}" if ddc else "Kệ tổng hợp",
+        "shelf_location_detail": _shelf_detail or (f"Kệ DDC {ddc}" if ddc else "Kệ tổng hợp"),
+        "standard_bin_13": std_bin_13,
+        "standard_row_19": row_19,
+        "import_year": imp_yr,
+        "school_year": sch_yr,
+        "price_vnd": price if price > 0 else "",
+        "price_source": price_source,
+        "invoice_no": hdr.get("invoice_no", "") if inv_match else "",
+        "invoice_date": hdr.get("invoice_date", "") if inv_match else "",
+        "supplier": hdr.get("supplier", "") if inv_match else "",
+        "supply_source": hdr.get("supply_source", "Kinh phí") if inv_match else "",
+        "vision_used": vision_used,
+        "vision_via": vision_via,
+        "vision_ms": vision_ms,
+        "web_match_info": {
+            "source": str(ext_meta.get("web_match_source") or web_enrich_via or ""),
+            "matched_title": str(ext_meta.get("matched_title") or ""),
+            "url": str(ext_meta.get("web_match_url") or web_enrich_src or ""),
+            "cover_similarity": float(ext_meta.get("cover_similarity") or 0.0),
+        } if (ext_meta.get("web_match_source") or web_enrich_via) else None,
+    }
+    slims_rec = sx.build_single_slims_record(
+        out_info,
+        dkcb_code=dkcb_scanned,
+        so_so_dktq=so_so_dktq,
+        copy_count=eff_copies,
+    )
+    out_info["slims_record"] = slims_rec
+    out_info["isbd_card"] = lstd.format_isbd_card(slims_rec, isbn=isbn)
+    out_info["marc21_mrk"] = lstd.build_marc21_text(slims_rec, isbn=isbn, bbk_code=row_19["bbk_code"], row_19_id=row_19["row_id"])
+    return out_info
+
+
+def merge_slims_scans(
+    base_info: dict,
+    patch_info: dict,
+    so_so_dktq: str = "",
+    dkcb_code: str = "",
+    copy_count: int = 1,
+) -> dict:
+    """
+    Gộp kết quả quét bổ sung (vd: bìa sau có ISBN/giá bìa hoặc trang lưu chiểu CIP có tác giả/số trang)
+    vào hồ sơ sách đang mở và dựng lại SLiMS 37 trường + ISBD + MARC21.
+    """
+    import library_standards as lstd
+    base = dict(base_info or {})
+    patch = dict(patch_info or {})
+    if not base:
+        return patch
+    if not patch:
+        return base
+
+    merged = dict(base)
+    # Ưu tiên giữ nhan đề từ lần quét gốc nếu đã có, chỉ điền nếu gốc còn thiếu
+    for k in (
+        "title", "parallel_title", "subtitle", "volume", "volume_name", "series",
+        "subject", "grade", "category", "ddc", "edition", "edition_detail",
+        "illustration", "accompanying_material", "note1", "note2",
+        "translator", "invoice_code", "invoice_no", "invoice_date", "supplier", "supply_source",
+    ):
+        if not merged.get(k) and patch.get(k):
+            merged[k] = patch[k]
+
+    # Các trường hay nằm ở bìa sau / trang CIP: ưu tiên giá trị mới xác thực nếu gốc thiếu hoặc patch có nguồn tốt hơn
+    if patch.get("isbn") and not merged.get("isbn"):
+        merged["isbn"] = patch["isbn"]
+    if patch.get("barcode_raw") and not merged.get("barcode_raw"):
+        merged["barcode_raw"] = patch["barcode_raw"]
+        merged["barcode_type"] = patch.get("barcode_type", "")
+
+    p_price = _parse_price_vnd_safe(patch.get("price_vnd"))
+    b_price = _parse_price_vnd_safe(merged.get("price_vnd"))
+    if p_price > 0 and (b_price <= 0 or patch.get("price_source") == "cover"):
+        merged["price_vnd"] = p_price
+        merged["price_source"] = patch.get("price_source") or "cover"
+
+    # Tác giả: nguồn cip/cover ưu tiên hơn ai_cover_match/catalog_lookup
+    _auth_rank = {"cip": 4, "cover": 3, "catalog_lookup": 2, "ai_cover_match": 1, "": 0}
+    b_rank = _auth_rank.get(str(merged.get("author_source") or ""), 0)
+    p_rank = _auth_rank.get(str(patch.get("author_source") or ""), 0)
+    if patch.get("author") and (not merged.get("author") or p_rank > b_rank):
+        merged["author"] = patch["author"]
+        merged["author_source"] = patch.get("author_source", "")
+        if patch.get("co_authors"):
+            merged["co_authors"] = patch["co_authors"]
+    elif patch.get("co_authors") and not merged.get("co_authors"):
+        merged["co_authors"] = patch["co_authors"]
+
+    for k in ("publisher", "publish_place", "publish_year", "page_count", "size_cm"):
+        if patch.get(k) and not merged.get(k):
+            merged[k] = patch[k]
+
+    clean_title = str(merged.get("title") or "").strip()
+    if clean_title:
+        merged["title_cutter"] = sx.make_title_cutter(clean_title)
+    if merged.get("author"):
+        author_info = lstd.format_aacr2_author(str(merged["author"]))
+        merged["author_cutter"] = author_info.get("cutter", "")
+        is_foreign = bool(merged.get("foreign_author")) or bool(author_info.get("is_foreign"))
+        merged["foreign_author"] = is_foreign
+        merged["foreign_author_code"] = author_info["formatted"] if is_foreign else ""
+    if merged.get("size_cm"):
+        merged["book_size_class"] = lstd.classify_book_size(str(merged["size_cm"]))
+
+    ddc_eff = str(merged.get("ddc") or sx.infer_ddc_code(clean_title, str(merged.get("subject") or ""), str(merged.get("category") or ""))).strip()
+    merged["ddc"] = ddc_eff
+    merged["shelf_location"] = f"Kệ DDC {ddc_eff}" if ddc_eff else "Kệ tổng hợp"
+    merged["standard_bin_13"] = sx.classify_standard_13_bins(
+        clean_title,
+        subject=str(merged.get("subject") or ""),
+        category=str(merged.get("category") or ""),
+        ddc=ddc_eff,
+    )
+    row_19 = lstd.classify_19_rows(
+        clean_title,
+        subject=str(merged.get("subject") or ""),
+        category=str(merged.get("category") or ""),
+        ddc=ddc_eff,
+    )
+    merged["standard_row_19"] = row_19
+    merged["bbk_code"] = row_19["bbk_code"]
+    merged["lcc_code"] = row_19["lcc_code"]
+    merged["edition_warning"] = "" if (merged.get("publish_year") and merged.get("price_vnd")) else merged.get("edition_warning", "")
+
+    dkcb_eff = str(dkcb_code or merged.get("dkcb_scanned") or "").strip()
+    dktq_eff = str(so_so_dktq or (merged.get("slims_record") or {}).get("Số sổ ĐKTQ") or "").strip()
+    slims_rec = sx.build_single_slims_record(
+        merged,
+        dkcb_code=dkcb_eff,
+        so_so_dktq=dktq_eff,
+        copy_count=copy_count,
+    )
+    merged["slims_record"] = slims_rec
+    merged["isbd_card"] = lstd.format_isbd_card(slims_rec, isbn=str(merged.get("isbn") or ""))
+    merged["marc21_mrk"] = lstd.build_marc21_text(
+        slims_rec,
+        isbn=str(merged.get("isbn") or ""),
+        bbk_code=row_19["bbk_code"],
+        row_19_id=row_19["row_id"],
+    )
+    return merged
+
+
+# ==============================================================================
+# TRỤ CỘT 3: CODE128-B THUẦN PYTHON & XUẤT PDF A4 IN NHÃN GÁY / MÃ VẠCH ĐKCB
+# ==============================================================================
+# Bảng mẫu 107 ký hiệu chuẩn ISO/IEC 15417 Code128 (mỗi phần tử là 6 độ rộng bar-space-bar-space-bar-space)
+_CODE128_PATTERNS = [
+    "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212", "221213",
+    "221312", "231212", "112232", "122132", "122231", "113222", "123122", "123221", "223211", "221132",
+    "221231", "213212", "223112", "312131", "311222", "321122", "321221", "312212", "322112", "322211",
+    "212123", "212321", "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313",
+    "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121", "313121", "211331",
+    "231131", "213113", "213311", "213131", "311123", "311321", "331121", "312113", "312311", "332111",
+    "314111", "221411", "431111", "111224", "111422", "121124", "121421", "141122", "141221", "112214",
+    "112412", "122114", "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111",
+    "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112", "421211", "212141",
+    "214121", "412121", "111143", "111341", "131141", "114113", "114311", "411113", "411311", "113141",
+    "114131", "311141", "411131", "211412", "211214", "211232", "2331112",
+]
+
+
+def _widths_to_bits(pattern: str) -> str:
+    bits = []
+    for idx, ch in enumerate(pattern):
+        bits.append(("1" if idx % 2 == 0 else "0") * int(ch))
+    return "".join(bits)
+
+
+def encode_code128b(text: str) -> str:
+    """Mã hóa chuỗi ASCII (32..126) sang chuỗi bit ('1'=vạch đen, '0'=khoảng trắng) chuẩn Code128-B."""
+    clean = "".join(ch for ch in str(text or "") if 32 <= ord(ch) <= 126)
+    if not clean:
+        clean = "GK00001"
+    start_val = 104  # Start Code B
+    checksum = start_val
+    codes = [start_val]
+    for pos, ch in enumerate(clean, start=1):
+        val = ord(ch) - 32
+        codes.append(val)
+        checksum += pos * val
+    codes.append(checksum % 103)
+    codes.append(106)  # Stop
+    return "".join(_widths_to_bits(_CODE128_PATTERNS[c]) for c in codes)
+
+
+def _ascii_safe(s: str) -> str:
+    n = unicodedata.normalize("NFKD", str(s or "").replace("Đ", "D").replace("đ", "d"))
+    return "".join(ch for ch in n if not unicodedata.combining(ch))
+
+
+def generate_spine_labels_pdf(
+    dkcb_rows: list[dict],
+    school_name: str = "THPT NGUYEN THUONG HIEN",
+    cols: int = 4,
+    rows_per_page: int = 10,
+    max_labels: int = 200,
+) -> bytes:
+    """
+    Xuất tệp PDF khổ A4 (595 x 842 pt) chia lưới nhãn gáy + mã vạch Code128-B Số ĐKCB
+    sẵn sàng in ra giấy decal A4 (mặc định 4x10 = 40 nhãn/trang).
+    """
+    import pymupdf as fitz
+
+    items = list(dkcb_rows or [])
+    if max_labels and max_labels > 0:
+        items = items[:int(max_labels)]
+
+    doc = fitz.open()
+    page_w, page_h = 595.0, 842.0
+    margin_x, margin_y = 20.0, 22.0
+    gap_x, gap_y = 6.0, 4.0
+    cell_w = (page_w - 2 * margin_x - (cols - 1) * gap_x) / cols
+    cell_h = (page_h - 2 * margin_y - (rows_per_page - 1) * gap_y) / rows_per_page
+    per_page = max(1, cols * rows_per_page)
+
+    font_reg_path = r"C:\Windows\Fonts\arial.ttf"
+    font_bld_path = r"C:\Windows\Fonts\arialbd.ttf"
+    use_ttf = os.path.isfile(font_reg_path) and os.path.isfile(font_bld_path)
+
+    if not items:
+        items = [{"Số ĐKCB": "GK00001", "Tên Sách": "Chưa có dữ liệu", "Mã P.Loại": "000", "Tập": ""}]
+
+    for page_idx in range(0, len(items), per_page):
+        page = doc.new_page(width=page_w, height=page_h)
+        if use_ttf:
+            page.insert_font(fontname="FReg", fontfile=font_reg_path)
+            page.insert_font(fontname="FBld", fontfile=font_bld_path)
+            f_reg, f_bld = "FReg", "FBld"
+        else:
+            f_reg, f_bld = "helv", "hebo"
+
+        chunk = items[page_idx:page_idx + per_page]
+        for local_i, row in enumerate(chunk):
+            r_idx = local_i // cols
+            c_idx = local_i % cols
+            x0 = margin_x + c_idx * (cell_w + gap_x)
+            y0 = margin_y + r_idx * (cell_h + gap_y)
+            rect = fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
+
+            # Viền nhãn bo nhẹ & dải tiêu đề trường
+            page.draw_rect(rect, color=(0.55, 0.62, 0.72), width=0.55)
+            hdr_rect = fitz.Rect(x0, y0, x0 + cell_w, y0 + 11.5)
+            page.draw_rect(hdr_rect, color=None, fill=(0.11, 0.21, 0.36))
+
+            sch_txt = school_name if use_ttf else _ascii_safe(school_name)
+            page.insert_text((x0 + 4, y0 + 8.5), sch_txt[:24], fontname=f_bld, fontsize=5.6, color=(1, 1, 1))
+
+            ddc = str(row.get("Mã P.Loại") or "---").strip() or "---"
+            title = str(row.get("Tên Sách") or "").strip()
+            cutter = sx.make_title_cutter(title)
+            vol = str(row.get("Tập") or "").strip()
+            call_no = f"{ddc}  {cutter}" + (f" ({vol})" if vol else "")
+            if not use_ttf:
+                call_no = _ascii_safe(call_no)
+                title = _ascii_safe(title)
+            page.insert_text((x0 + 5, y0 + 22.0), call_no[:22], fontname=f_bld, fontsize=8.4, color=(0.06, 0.09, 0.16))
+
+            # Vẽ mã vạch Code128-B vector sắc nét
+            dkcb_code = str(row.get("Số ĐKCB") or "GK00001").strip()
+            bits = encode_code128b(dkcb_code)
+            bc_margin = 10.0
+            bc_w_avail = cell_w - 2 * bc_margin
+            mod_w = bc_w_avail / max(1, len(bits))
+            bc_top = y0 + 25.5
+            bc_bot = y0 + 50.5
+            shape = page.new_shape()
+            run_start = None
+            for bi, bit in enumerate(bits + "0"):
+                if bit == "1" and run_start is None:
+                    run_start = bi
+                elif bit == "0" and run_start is not None:
+                    bx0 = x0 + bc_margin + run_start * mod_w
+                    bx1 = x0 + bc_margin + bi * mod_w
+                    shape.draw_rect(fitz.Rect(bx0, bc_top, bx1, bc_bot))
+                    run_start = None
+            shape.finish(color=None, fill=(0, 0, 0))
+            shape.commit()
+
+            # Số ĐKCB & Nhan đề rút gọn phía dưới
+            page.insert_text((x0 + cell_w / 2 - len(dkcb_code) * 2.5, y0 + 60.0), dkcb_code, fontname=f_bld, fontsize=8.5, color=(0.06, 0.09, 0.16))
+            short_t = (title[:24] + "...") if len(title) > 26 else title
+            page.insert_text((x0 + 5, y0 + 70.5), short_t, fontname=f_reg, fontsize=6.0, color=(0.30, 0.36, 0.45))
+
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+if __name__ == "__main__":
+    _, dkcb = sx.build_slims_from_invoice()
+    pdf_bytes = generate_spine_labels_pdf(dkcb, max_labels=80)
+    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slims_exports")
+    os.makedirs(out_dir, exist_ok=True)
+    out_pdf = os.path.join(out_dir, "NhanGay_MaVach_HD00013695_Mau80.pdf")
+    with open(out_pdf, "wb") as f:
+        f.write(pdf_bytes)
+    print(f"Generated 80 spine labels (2 A4 pages): {out_pdf} ({len(pdf_bytes):,} bytes)")

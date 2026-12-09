@@ -1,0 +1,7 @@
+CompileFlags:
+  Add:
+    - -xc++
+    - -Wno-everything
+Diagnostics:
+  Suppress: ["*"]
+
