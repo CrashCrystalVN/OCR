@@ -11,3 +11,4 @@ ignore = ["F401"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["BLE", "S110"]
+"cad_*/*" = ["BLE", "S110"]

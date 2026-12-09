@@ -53,8 +53,8 @@ for g in TARGETS:
         try:
             with open(p, "rb") as f:
                 seen_hashes.add(hashlib.md5(f.read()).hexdigest())
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] Bỏ qua ảnh lỗi {p}: {exc}")
 
 session = requests.Session()
 session.headers.update({"User-Agent": "BookSortAI/1.0"})

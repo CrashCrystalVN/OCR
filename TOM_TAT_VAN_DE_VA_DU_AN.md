@@ -6,7 +6,7 @@
 - **Cloud Vision (`gemini_vision.py`)**: Google Gemini API & OpenRouter API (`google/gemma-4-26b-a4b-it`, `qwen/qwen3.8-flash`), dự phòng chéo & Circuit Breaker.
 - **Phần cứng (`esp32_firmware/esp32_firmware.ino`)**: ESP32-S3 điều khiển 2 servo gạt (`GPIO 11/9`), còi (`GPIO 14`), driver động cơ BTS7960 (`GPIO 3/8`), 3 cảm biến (`GPIO 18/17/16`).
 - **Web Dashboard & CSDL**: `dashboard_server.py`, `library_db.py` (SQLite WAL), `firebase_sync.py`.
-- **Kiểm thử phần mềm**: `python -m unittest discover -s tests -v` -> **`73/73` tests pass** (`9.515s`).
+- **Kiểm thử phần mềm**: `python -m unittest discover -s tests -v` -> **`152/152` tests pass**.
 
 ---
 
