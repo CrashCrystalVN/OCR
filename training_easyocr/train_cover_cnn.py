@@ -155,8 +155,8 @@ def main():
             ck = torch.load(OUT_PATH, map_location=device, weights_only=True)
             model.load_state_dict(ck.get("state_dict", ck))
             print(f"[INIT] Warm-start tu {OUT_PATH}")
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] Không thể warm-start từ {OUT_PATH}: {exc}")
     crit = nn.CrossEntropyLoss(label_smoothing=0.05)
     opt = torch.optim.AdamW(model.parameters(), lr=2e-4 if warm else 3e-4, weight_decay=1e-4)
     n_epochs = 12 if warm else 18

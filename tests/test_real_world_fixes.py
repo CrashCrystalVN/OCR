@@ -3326,7 +3326,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             app_m3._get_frame = lambda: (frame_book, 1)
             app_m3._ocr_one = lambda fr, custom_roi=None: {"text": "Doraemon Tập 1", "conf": 0.90, "crop": fr, "box": None}
             sent_m3 = []
-            app_m3.send_cmd = lambda c: sent_m3.append(c) or True
+            app_m3.send_cmd = lambda c, _s=sent_m3: _s.append(c) or True
             app_m3.trigger_q = queue.Queue()
             app_m3._pending_timers = set()
             app_m3._pending_timers_lock = threading.Lock()
