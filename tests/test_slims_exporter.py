@@ -131,6 +131,23 @@ class TestSlimsExporter(unittest.TestCase):
         self.assertEqual(rec["Mã P.Loại"], "512")
         self.assertEqual(rec["Số bản"], 9)
 
+    def test_export_maubmmoi_xlsx_31_cols_no_ref_errors(self):
+        import io
+        from openpyxl import load_workbook
+
+        biblio, _ = sx.build_slims_from_invoice(items=sx.INVOICE_00013695_ITEMS[:3])
+        xlsx_bytes = sx.export_maubmmoi_xlsx_bytes(biblio)
+        wb = load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+        ws = wb["Sheet1"]
+        headers = [ws.cell(row=4, column=c).value for c in range(1, 32)]
+        self.assertEqual(headers, sx.MAUBMMOI_HEADERS)
+        self.assertEqual(ws.cell(row=5, column=3).value, "Toán 10")
+        self.assertEqual(ws.cell(row=5, column=6).value, "Tập 1")
+        for r in range(5, 8):
+            for c in range(1, 32):
+                v = str(ws.cell(row=r, column=c).value or "")
+                self.assertNotIn("#REF!", v)
+
 
 if __name__ == "__main__":
     unittest.main()

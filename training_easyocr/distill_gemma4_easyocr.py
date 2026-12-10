@@ -101,7 +101,10 @@ def collate_fn(batch):
     max_w = max(t.shape[2] for t in tensors)
     padded = torch.zeros(len(tensors), 1, 64, max_w, dtype=torch.float32)
     for i, t in enumerate(tensors):
-        padded[i, :, :, : t.shape[2]] = t
+        w = t.shape[2]
+        padded[i, :, :, :w] = t
+        if w < max_w:
+            padded[i, :, :, w:] = t[:, :, w - 1 : w].expand(1, 64, max_w - w)
     return padded, list(labels)
 
 

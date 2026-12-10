@@ -268,6 +268,34 @@ class TestCt2006AndReprintEditionGuard(unittest.TestCase):
         self.assertAlmostEqual(bw, 210, delta=25)
         self.assertAlmostEqual(bh, 210, delta=25)
 
+    def test_ct2018_without_bo_sach_not_misclassified_as_ct2006(self):
+        fake_img = np.full((240, 180, 3), 200, dtype=np.uint8)
+
+        def fake_vision(_im):
+            return {
+                "ok": True,
+                "fields": {
+                    "nhan_de": "Hóa học 10",
+                    "lop": "10",
+                    "la_sgk": True,
+                    "bo_sach": "",
+                    "chuong_trinh": "",
+                },
+                "via": "mock",
+                "t_api_ms": 10,
+            }
+
+        info = ld.digitize_book_image(
+            img_bgr=fake_img,
+            vision_fn=fake_vision,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
+        )
+        self.assertTrue(info["matched_invoice"])
+        self.assertFalse(info["edition_mismatch"])
+        self.assertEqual(info["price_vnd"], 14900)
+        self.assertEqual(info["author"], "Lê Kim Long")
+
 
 if __name__ == "__main__":
     unittest.main()

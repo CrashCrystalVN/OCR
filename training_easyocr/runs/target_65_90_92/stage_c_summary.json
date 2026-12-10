@@ -1,0 +1,10 @@
+{
+  "ep": 2,
+  "ex_1": 73.18181818181819,
+  "ch_1": 92.5316046280694,
+  "g4_pct": 86.36363636363636,
+  "g4_ok": 76,
+  "g4_tot": 88,
+  "meets": false,
+  "path": "C:\\Users\\huy83\\Downloads\\OCR\\training_easyocr\\runs\\target_65_90_92\\stage_c_ep02_ema.pth"
+}

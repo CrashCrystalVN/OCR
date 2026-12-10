@@ -190,68 +190,46 @@ STANDARD_13_BINS = [
 ]
 
 
-def infer_ddc_code(title: str, subject: str = "", category: str = "") -> str:
-    """Suy ra Mã phân loại DDC (Mã P.Loại trong SLiMS) theo môn học và nội dung thư viện."""
-    t = _norm_text(f"{title} {subject} {category}")
-    if "toan" in t or "dai so" in t or "hinh hoc" in t:
-        return "510"
-    if "vat li" in t or "vat ly" in t:
-        return "530"
-    if "hoa hoc" in t:
-        return "540"
-    if "sinh hoc" in t:
-        return "570"
-    if "ngu van" in t or "van hoc" in t:
-        return "895.922"
-    if "lich su" in t:
-        return "959.7"
-    if "dia li" in t or "dia ly" in t:
-        return "910"
-    if "kinh te" in t or "phap luat" in t or "gdkt" in t:
-        return "330"
-    if "tin hoc" in t:
-        return "004"
-    if "cong nghe" in t:
-        return "600"
-    if "tieng anh" in t or "global success" in t:
-        return "428"
-    if "the chat" in t or "bong ro" in t or "cau long" in t:
-        return "796"
-    if "quoc phong" in t or "an ninh" in t or "gdqp" in t:
-        return "355"
-    if "trai nghiem" in t or "huong nghiep" in t or "hdtn" in t:
-        return "370"
-
-    # Mở rộng DDC tổng quát cho sách thư viện ngoài SGK THPT
-    if any(k in t for k in ("lap trinh", "tri tue nhan tao", "may tinh", "du lieu", "thuat toan", "python", "java", "software")):
-        return "005"
-    if any(k in t for k in ("bach khoa", "thong tin", "thu vien", "ai cho nguoi")):
-        return "004"
-    if any(k in t for k in ("tam ly", "triet hoc", "tu duy", "dac nhan tam", "ky nang song", "hat giong tam hon")):
-        return "158"
-    if any(k in t for k in ("ton giao", "phat giao", "thien chua", "dao duc ton giao")):
-        return "200"
-    if any(k in t for k in ("xa hoi hoc", "chinh tri", "quan tri", "kinh doanh", "tai chinh", "khoi nghiep", "giao duc", "luat")):
-        return "300"
-    if any(k in t for k in ("tu dien", "ngu phap", "grammar", "english", "tieng phap", "tieng nhat", "tieng trung", "tieng han")):
-        return "400"
-    if any(k in t for k in ("thien van", "khoa hoc tu nhien", "khtn", "vat ly", "hoa", "sinh")):
-        return "500"
-    if any(k in t for k in ("y hoc", "suc khoe", "nong nghiep", "co khi", "dien tu", "ky thuat", "nau an")):
-        return "600"
-    if any(k in t for k in ("nghe thuat", "am nhac", "my thuat", "hoi hoa", "kien truc", "the thao", "bong da", "nhiep anh")):
-        return "700"
-    if any(k in t for k in (
+_DDC_RULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    # (ddc_code, substring_keywords, optional_regex_pattern)
+    ("510", ("toan", "dai so", "hinh hoc"), ""),
+    ("530", ("vat li", "vat ly"), ""),
+    ("540", ("hoa hoc",), ""),
+    ("570", ("sinh hoc",), ""),
+    ("895.922", ("ngu van", "van hoc"), ""),
+    ("959.7", ("lich su",), ""),
+    ("910", ("dia li", "dia ly"), ""),
+    ("330", ("kinh te", "phap luat", "gdkt"), ""),
+    ("004", ("tin hoc", "bach khoa", "thong tin", "thu vien", "ai cho nguoi"), ""),
+    ("600", ("cong nghe", "y hoc", "suc khoe", "nong nghiep", "co khi", "dien tu", "ky thuat", "nau an"), ""),
+    ("428", ("tieng anh", "global success"), ""),
+    ("796", ("the chat", "bong ro", "cau long"), ""),
+    ("355", ("quoc phong", "an ninh", "gdqp"), ""),
+    ("370", ("trai nghiem", "huong nghiep", "hdtn"), ""),
+    ("005", ("lap trinh", "tri tue nhan tao", "may tinh", "du lieu", "thuat toan", "python", "java", "software"), ""),
+    ("158", ("tam ly", "triet hoc", "tu duy", "dac nhan tam", "ky nang song", "hat giong tam hon"), ""),
+    ("200", ("ton giao", "phat giao", "thien chua", "dao duc ton giao"), ""),
+    ("300", ("xa hoi hoc", "chinh tri", "quan tri", "kinh doanh", "tai chinh", "khoi nghiep", "giao duc", "luat"), ""),
+    ("400", ("tu dien", "ngu phap", "grammar", "english", "tieng phap", "tieng nhat", "tieng trung", "tieng han"), ""),
+    ("500", ("thien van", "khoa hoc tu nhien", "khtn"), r"\b(vat ly|vat li|hoa hoc|sinh hoc)\b"),
+    ("700", ("nghe thuat", "am nhac", "my thuat", "hoi hoa", "kien truc", "the thao", "bong da", "nhiep anh"), ""),
+    ("895.922", (
         "nguyen nhat anh", "to hoai", "nam cao", "ngo tat to", "vu trong phung",
         "nguyen du", "ho xuan huong", "thach lam", "xuan dieu", "to huu", "nguyen tuan",
         "leu chong", "vo nhat", "chi pheo", "so do", "tat den", "truyen kieu",
         "truyen viet", "tuyen tap van hoc", "van hoc viet nam", "tieu thuyet viet nam",
-    )):
-        return "895.922"
-    if any(k in t for k in ("truyen", "tieu thuyet", "tho ", "ky su", "tac pham", "alchemist", "nha gia kim", "novel", "fiction", "literature")):
-        return "800"
-    if any(k in t for k in ("du ky", "tieu su", "danh nhan", "atlat", "lich su", "dia ly")):
-        return "900"
+    ), ""),
+    ("800", ("truyen", "tieu thuyet", "tho ", "ky su", "tac pham", "alchemist", "nha gia kim", "novel", "fiction", "literature"), ""),
+    ("900", ("du ky", "tieu su", "danh nhan", "atlat"), ""),
+)
+
+
+def infer_ddc_code(title: str, subject: str = "", category: str = "") -> str:
+    """Suy ra Mã phân loại DDC (Mã P.Loại trong SLiMS) theo bảng quy tắc chuẩn."""
+    t = _norm_text(f"{title} {subject} {category}")
+    for code, kws, rx in _DDC_RULES:
+        if any(k in t for k in kws) or (rx and re.search(rx, t)):
+            return code
     return ""
 
 
@@ -276,16 +254,24 @@ def classify_standard_13_bins(
     )
     has_grade = bool(re.search(r"\b(1[0-2]|[1-9])\b", t))
     has_story_kw = any(k in t for k in ("truyen", "tieu thuyet", "co tich", "truyen tranh"))
+    ref_kws = (
+        "chuyen de", "sach bai tap", "sbt", "tham khao", "on thi", "boi duong", "de thi",
+        "bai tap", "giao trinh", "nang cao", "hoc tot", "giai bai tap", "huong dan",
+        "luyen thi", "tai lieu", "cam nang", "phuong phap giai", "tong on", "trac nghiem",
+        "chinh phuc", "bo de", "kiem tra",
+    )
 
     selected_code = ""
-    if any(k in t for k in ("chuyen de", "sach bai tap", "sbt", "tham khao", "on thi", "boi duong", "de thi", "bai tap", "giao trinh", "nang cao")):
+    if any(k in t for k in ref_kws):
         selected_code = "N12"
-    elif (
+    elif is_textbook is not False and (
         is_textbook is True
         or any(k in t for k in ("sach giao khoa", "sgk", "ket noi tri thuc", "chan troi sang tao", "canh dieu", "global success"))
         or (any(s in t for s in school_subjects) and has_grade and not has_story_kw)
     ):
         selected_code = "N11"
+    elif is_textbook is False and any(s in t for s in school_subjects) and has_grade and not has_story_kw:
+        selected_code = "N12"
     elif any(k in t for k in ("thieu nhi", "truyen tranh", "co tich", "doraemon", "conan", "ky nang song", "hat giong tam hon")) or (
         any(k in t for k in ("truyen dai", "truyen ngan")) and "thieu nhi" in t
     ):
@@ -458,12 +444,36 @@ def parse_title_components(raw_title: str) -> dict:
     }
 
 
+_SIG_SUBJ_RULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("toan", ("toan", "dai so", "hinh hoc"), ""),
+    ("tieng anh", ("tieng anh", "global success"), ""),
+    ("ngu van", ("ngu van",), r"\bvan\b"),
+    ("vat li", ("vat li", "vat ly"), ""),
+    ("hoa hoc", ("hoa hoc",), r"\bhoa\b"),
+    ("lich su", ("lich su",), r"\bsu\b"),
+    ("dia li", ("dia li", "dia ly"), r"\bdia\b"),
+    ("gdkt", ("kinh te", "phap luat", "gdkt"), ""),
+    ("tin hoc", ("tin hoc",), ""),
+    ("cong nghe", ("cong nghe",), ""),
+    ("the chat", ("the chat", "bong ro", "cau long"), ""),
+    ("gdqp", ("quoc phong", "an ninh", "gdqp"), ""),
+    ("hdtn", ("trai nghiem", "huong nghiep", "hdtn"), ""),
+)
+
+
 def _match_signature(text: str) -> dict:
     t = _norm_text(text)
     t = t.replace("tap mot", "tap 1").replace("tap hai", "tap 2")
     is_cd = "chuyen de" in t
-    is_sbt = bool(re.search(r"\b(sbt|sach bai tap|bai tap|tham khao|on thi|luyen thi|de thi|nang cao|boi duong)\b", t))
-    is_ct2006 = bool(re.search(r"\b(dai so|hinh hoc|giai tich|ct2006|chuong trinh cu|giao duc cong dan|gdcd)\b", t))
+    is_sbt = bool(re.search(
+        r"\b(sbt|sach bai tap|bai tap|tham khao|on thi|luyen thi|de thi|nang cao|boi duong|"
+        r"hoc tot|giai bai tap|huong dan|tai lieu|cam nang|phuong phap|tong on|trac nghiem|chinh phuc|bo de|kiem tra|giao trinh)\b",
+        t,
+    ))
+    has_ct18_series = any(s in t for s in ("ket noi tri thuc", "chan troi sang tao", "canh dieu"))
+    is_ct2006 = bool(re.search(r"\b(dai so|hinh hoc|giai tich|ct2006|chuong trinh cu|giao duc cong dan|gdcd)\b", t)) or (
+        not has_ct18_series and bool(re.search(r"\bco ban\b", t))
+    )
     series = ""
     if "ket noi tri thuc" in t:
         series = "kntt"
@@ -476,34 +486,13 @@ def _match_signature(text: str) -> dict:
     vol_m = re.search(r"\btap\s*([12])\b", t)
     vol = vol_m.group(1) if vol_m else ""
     subj = ""
-    if "toan" in t or "dai so" in t or "hinh hoc" in t:
-        subj = "toan"
-    elif "tieng anh" in t or "global success" in t:
-        subj = "tieng anh"
-    elif "ngu van" in t or re.search(r"\bvan\b", t):
-        subj = "ngu van"
-    elif "vat li" in t or "vat ly" in t:
-        subj = "vat li"
-    elif "hoa hoc" in t or re.search(r"\bhoa\b", t):
-        subj = "hoa hoc"
-    elif "sinh hoc" in t or (re.search(r"\bsinh\b", t) and "hoc sinh" not in t):
+    if "sinh hoc" in t or (re.search(r"\bsinh\b", t) and "hoc sinh" not in t):
         subj = "sinh hoc"
-    elif "lich su" in t or re.search(r"\bsu\b", t):
-        subj = "lich su"
-    elif "dia li" in t or "dia ly" in t or re.search(r"\bdia\b", t):
-        subj = "dia li"
-    elif "kinh te" in t or "phap luat" in t or "gdkt" in t:
-        subj = "gdkt"
-    elif "tin hoc" in t:
-        subj = "tin hoc"
-    elif "cong nghe" in t:
-        subj = "cong nghe"
-    elif "the chat" in t or "bong ro" in t or "cau long" in t:
-        subj = "the chat"
-    elif "quoc phong" in t or "an ninh" in t or "gdqp" in t:
-        subj = "gdqp"
-    elif "trai nghiem" in t or "huong nghiep" in t or "hdtn" in t:
-        subj = "hdtn"
+    else:
+        for s_code, kws, rx in _SIG_SUBJ_RULES:
+            if any(k in t for k in kws) or (rx and re.search(rx, t)):
+                subj = s_code
+                break
 
     sub_topic = ""
     for kw in ("bong ro", "cau long", "thiet ke", "trong trot", "chan nuoi", "lam nghiep", "thuy san"):
@@ -604,6 +593,21 @@ def build_slims_from_invoice(
         publisher = "Giáo Dục Việt Nam" if code.startswith("G") else ""
         note1 = f"Mã hàng: {code}" if code else ""
         note2 = f"ĐVT: {it.get('unit', 'Bản')}" if it.get("unit") else ""
+        chief_author = ""
+        co_authors_str = ""
+        author_cutter = ""
+        try:
+            import library_digitization as _ld
+            import library_standards as _lstd
+            kntt_ent = _ld._lookup_kntt_catalog_entry(it.get("raw_title", ""), series=series)
+            chief_author = kntt_ent.get("chief", "")
+            co_authors_str = kntt_ent.get("co", "")
+            if chief_author:
+                author_cutter = _lstd.vn_cutter_code(chief_author, mode="author")
+        except Exception:
+            chief_author = ""
+            co_authors_str = ""
+            author_cutter = ""
 
         biblio_rows.append({
             "Mã ĐKCB": first_code,
@@ -614,10 +618,10 @@ def build_slims_from_invoice(
             "Mô tả bổ sung (Phụ đề)": subtitle,
             "Tập": volume,
             "Tên Tập": volume_name,
-            "Tác giả chính": "",
-            "Đồng tác giả": "",
+            "Tác giả chính": chief_author,
+            "Đồng tác giả": co_authors_str,
             "Ký hiệu TG (nước ngoài)": "",
-            "Mã hóa T.Giả": "",
+            "Mã hóa T.Giả": author_cutter,
             "Dịch giả": "",
             "Lần X. bản": "",
             "Chi tiết lần XB": "",
@@ -701,6 +705,14 @@ def build_slims_from_db(
                         slims_saved = parsed_sj
             except Exception:
                 slims_saved = {}
+            if inv_m:
+                saved_yr = str(r["publish_year"] or slims_saved.get("Năm XB") or "").strip()
+                saved_pr = int(r["price_vnd"] or 0)
+                if not saved_pr and str(slims_saved.get("Giá Bìa") or "").isdigit():
+                    saved_pr = int(slims_saved["Giá Bìa"])
+                inv_pr = int(inv_m.get("price") or 0)
+                if (saved_yr.isdigit() and int(saved_yr) <= 2021) or (saved_pr > 0 and inv_pr > 0 and saved_pr != inv_pr):
+                    inv_m = None
             records.append({
                 "raw_title": inv_m["raw_title"] if inv_m else title_raw,
                 "author": str(r["author"] or "").strip(),
@@ -791,7 +803,7 @@ def build_slims_from_db(
             "Mã P.Loại": ddc,
             "Mã Thư Mục": code or rec["isbn"],
             "Giá Bìa": price if price > 0 else "",
-            "Số sổ ĐKTQ": "",
+            "Số sổ ĐKTQ": str(hdr.get("so_so_dktq") or "").strip(),
             "Số Chứng từ": hdr.get("invoice_no", "") if matched else "",
             "Ngày Chứng từ": hdr.get("invoice_date", "") if matched else "",
             "Nhà C. cấp": hdr.get("supplier", "") if matched else "",
@@ -915,6 +927,92 @@ def export_slims_xlsx_bytes(
         ws3.append(["", "TỔNG", "", "", tot.get("titles_count", 0), tot.get("copies_count", 0), tot.get("total_amount_vnd", 0)])
         for col_idx, w in enumerate((8, 12, 14, 46, 14, 14, 20), start=1):
             ws3.column_dimensions[get_column_letter(col_idx)].width = w
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+MAUBMMOI_HEADERS = [
+    "Stt", "Mã Bắt đầu", "Tên sách", "Tên sách sóng đôi", "Mô tả sách - Phụ đề",
+    "Tập", "Tên tập", "Tác Giả Chính", "Đồng Tác Giả", "Dịch Giả",
+    "Nơi XB", "Nhà XB", "Năm XB", "Lần XB", "Giá C. cấp", "Giá Bìa",
+    "Mã P. Loại", "Số trang", "Khổ cỡ", "Số bản in", "ĐT Bạn đọc",
+    "Số sổ ĐKTQ", "Tùng thư", "Phụ chú", "Tài liệu kèm theo", "Mã Thư mục",
+    "TG ngoại", "Ghi chú", "Mã ĐKCB", "So sánh", "Mã Đoạn",
+]
+
+
+def export_maubmmoi_xlsx_bytes(
+    biblio_rows: list[dict],
+    school_title: str = "BẢNG LIỆT KÊ SÁCH THƯ VIỆN",
+) -> bytes:
+    """Xuất file Excel 31 cột chuẩn mẫu MAUBMMOI của thư viện trường (sạch lỗi #REF!)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+
+    ws.append([school_title])
+    ws["A1"].font = Font(name="Times New Roman", bold=True, size=14)
+    ws.append([])
+    ws.append([])
+    ws.append(MAUBMMOI_HEADERS)
+
+    hdr_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    hdr_font = Font(name="Times New Roman", bold=True, color="FFFFFF", size=10)
+    for col_idx in range(1, len(MAUBMMOI_HEADERS) + 1):
+        c = ws.cell(row=4, column=col_idx)
+        c.fill = hdr_fill
+        c.font = hdr_font
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for idx, r in enumerate(biblio_rows, start=1):
+        row_num = idx + 4
+        dkcb = str(r.get("Mã ĐKCB") or "").strip()
+        ma_doan = str(r.get("Mã Đoạn") or "").strip()
+        price = r.get("Giá Bìa", "")
+        note = " | ".join(x for x in (str(r.get("Phụ chú 1") or "").strip(), str(r.get("Phụ chú 2") or "").strip()) if x)
+        ws.append([
+            idx,
+            dkcb,
+            r.get("Nhan đề (Tên sách)", ""),
+            r.get("Nhan đề song song", ""),
+            r.get("Mô tả bổ sung (Phụ đề)", ""),
+            r.get("Tập", ""),
+            r.get("Tên Tập", ""),
+            r.get("Tác giả chính", ""),
+            r.get("Đồng tác giả", ""),
+            r.get("Dịch giả", ""),
+            r.get("Nơi XB", ""),
+            r.get("Nhà XB", ""),
+            r.get("Năm XB", ""),
+            r.get("Lần X. bản", ""),
+            price,
+            price,
+            r.get("Mã P.Loại", ""),
+            r.get("Số trang", ""),
+            r.get("Khổ cỡ (cm)", ""),
+            r.get("Số bản", 1),
+            "GV & HS",
+            r.get("Số sổ ĐKTQ", ""),
+            r.get("Tùng Thư", ""),
+            note,
+            r.get("Tài liệu kèm theo", ""),
+            r.get("Mã Thư Mục", ""),
+            r.get("Tác Giả Ngoại", ""),
+            "",
+            dkcb,
+            f'=IF(AND(B{row_num}<>"",AC{row_num}<>""),IF(B{row_num}=AC{row_num},"OK","LỆCH"),"")',
+            ma_doan,
+        ])
+
+    ws.freeze_panes = "A5"
+    for col_idx, h in enumerate(MAUBMMOI_HEADERS, start=1):
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(38, max(10, len(str(h)) + 4))
 
     out = io.BytesIO()
     wb.save(out)

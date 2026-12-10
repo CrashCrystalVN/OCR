@@ -2114,9 +2114,18 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 has_key = bool(str(vcfg.get("openrouter_api_key") or "").strip() or str(vcfg.get("gemini_api_key") or "").strip())
                 if not has_key:
                     return None
-                return _gv.extract_slims_metadata(im, cfg=vcfg, timeout=25.0)
+                return _gv.extract_slims_metadata(im, cfg=vcfg, timeout=15.0, grounded_web=False)
             except Exception:
                 return None
+
+        def _local_ocr_wrap(im):
+            try:
+                import app_gui_ocr as core
+                if hasattr(core, "rapidocr_fallback_read"):
+                    return core.rapidocr_fallback_read(im, mode_key="mode7")
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi _local_ocr_wrap", exc_info=True)
+            return None
 
         def _web_enrich_wrap(im, init_fields):
             try:
@@ -2125,7 +2134,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 has_key = bool(str(vcfg.get("openrouter_api_key") or "").strip() or str(vcfg.get("gemini_api_key") or "").strip())
                 if not has_key:
                     return None
-                return _gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=vcfg, timeout=12.0)
+                return _gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=vcfg, timeout=5.5)
             except Exception:
                 return None
 
@@ -2141,6 +2150,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             next_dkcb_seq=int(st.get("next_dkcb_seq") or 1),
             copy_count=max(1, _safe_int(request.form.get("copy_count") if request.form else body.get("copy_count"), 1)),
             web_enrich_fn=_web_enrich_wrap if (img_bgr is not None and use_vision) else None,
+            use_cover_cache=True,
+            local_ocr_fn=_local_ocr_wrap if (img_bgr is not None and not ocr_text) else None,
         )
         def _save_slims_book(book_payload: dict, slims_rec: dict, copy_cnt: int) -> dict:
             isbn_val = str(book_payload.get("isbn") or "").strip() or None

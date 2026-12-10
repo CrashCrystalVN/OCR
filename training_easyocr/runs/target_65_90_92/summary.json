@@ -1,0 +1,64 @@
+{
+  "winner": {
+    "tag": "A_ep10_ema",
+    "path": "C:\\Users\\huy83\\Downloads\\OCR\\training_easyocr\\runs\\target_65_90_92\\cand_A_ep10_ema.pth",
+    "ex_b": 73.63636363636363,
+    "ch_b": 92.38009781747107,
+    "ex_1": 72.72727272727273,
+    "ch_1": 92.1394020901443,
+    "g4_pct": 85.22727272727273,
+    "g4_ok": 75,
+    "g4_tot": 88,
+    "meets": false
+  },
+  "all": [
+    {
+      "tag": "A_ep10_ema",
+      "path": "C:\\Users\\huy83\\Downloads\\OCR\\training_easyocr\\runs\\target_65_90_92\\cand_A_ep10_ema.pth",
+      "ex_b": 73.63636363636363,
+      "ch_b": 92.38009781747107,
+      "ex_1": 72.72727272727273,
+      "ch_1": 92.1394020901443,
+      "g4_pct": 85.22727272727273,
+      "g4_ok": 75,
+      "g4_tot": 88,
+      "meets": false
+    },
+    {
+      "tag": "A_ep02_raw",
+      "path": "C:\\Users\\huy83\\Downloads\\OCR\\training_easyocr\\runs\\target_65_90_92\\cand_A_ep02_raw.pth",
+      "ex_b": 73.63636363636363,
+      "ch_b": 92.32673478770066,
+      "ex_1": 73.63636363636363,
+      "ch_1": 92.09877233725018,
+      "g4_pct": 84.0909090909091,
+      "g4_ok": 74,
+      "g4_tot": 88,
+      "meets": false
+    },
+    {
+      "tag": "A_ep08_raw",
+      "path": "C:\\Users\\huy83\\Downloads\\OCR\\training_easyocr\\runs\\target_65_90_92\\cand_A_ep08_raw.pth",
+      "ex_b": 73.63636363636363,
+      "ch_b": 92.39111710121762,
+      "ex_1": 73.18181818181819,
+      "ch_1": 92.0799918034613,
+      "g4_pct": 84.0909090909091,
+      "g4_ok": 74,
+      "g4_tot": 88,
+      "meets": false
+    },
+    {
+      "tag": "A_ep08_ema",
+      "path": "C:\\Users\\huy83\\Downloads\\OCR\\training_easyocr\\runs\\target_65_90_92\\cand_A_ep08_ema.pth",
+      "ex_b": 74.0909090909091,
+      "ch_b": 92.64290799325242,
+      "ex_1": 71.81818181818181,
+      "ch_1": 92.05106519552726,
+      "g4_pct": 84.0909090909091,
+      "g4_ok": 74,
+      "g4_tot": 88,
+      "meets": false
+    }
+  ]
+}

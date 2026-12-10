@@ -2298,7 +2298,18 @@ def extract_slims_metadata(
     gm_mod = str(conf.get("gemini_model") or "").strip()
 
     attempts = []
-    if provider == "gemini":
+    # SLiMS ưu tiên slims_openrouter_model (mặc định google/gemini-3.1-flash-lite) khi có OpenRouter Key,
+    # trừ khi gemini_model đang cấu hình trực tiếp đúng dòng 3.1-flash-lite ở chế độ gemini.
+    prefer_slims_or = bool(or_key) and (
+        provider != "gemini"
+        or bool(conf.get("slims_openrouter_model"))
+        and "3.1-flash-lite" not in gm_mod.lower()
+    )
+    if prefer_slims_or:
+        attempts.append(("openrouter", or_key, or_mod))
+        if gm_key:
+            attempts.append(("gemini", gm_key, gm_mod))
+    elif provider == "gemini":
         if gm_key:
             attempts.append(("gemini", gm_key, gm_mod))
         if or_key:
