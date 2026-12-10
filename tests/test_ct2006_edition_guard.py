@@ -296,6 +296,35 @@ class TestCt2006AndReprintEditionGuard(unittest.TestCase):
         self.assertEqual(info["price_vnd"], 14900)
         self.assertEqual(info["author"], "Lê Kim Long")
 
+    def test_ct2018_vat_li_with_kntt_author_overrides_false_ct2006_prompt(self):
+        fake_img = np.full((240, 180, 3), 200, dtype=np.uint8)
+
+        def fake_vision(_im):
+            return {
+                "ok": True,
+                "fields": {
+                    "nhan_de": "Vật lí 10",
+                    "lop": "10",
+                    "la_sgk": True,
+                    "bo_sach": "",
+                    "chuong_trinh": "ct2006",
+                    "tac_gia_chinh": "Vũ Văn Hùng",
+                },
+                "via": "mock",
+                "t_api_ms": 10,
+            }
+
+        info = ld.digitize_book_image(
+            img_bgr=fake_img,
+            vision_fn=fake_vision,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
+        )
+        self.assertTrue(info["matched_invoice"])
+        self.assertFalse(info["edition_mismatch"])
+        self.assertEqual(info["price_vnd"], 17100)
+        self.assertEqual(info["author"], "Vũ Văn Hùng")
+
 
 if __name__ == "__main__":
     unittest.main()

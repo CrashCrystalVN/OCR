@@ -21,14 +21,32 @@
  *      chống nhiễu EMI từ động cơ BTS7960, tay gạt Servo và bìa bóng.
  *   3. Lưu cấu hình vĩnh viễn vào bộ nhớ Flash (Preferences NVS): góc Servo, cực tính
  *      cảm biến, tốc độ băng tải, thời gian giữ tay gạt -> Mất điện không bị lệch góc 0°.
+ * Nâng cấp V2.7.0 (từ V2.6.6 — OCR II): Tích hợp đầu đọc RFID MFRC522 (SPI, non-blocking)
+ *   và hỗ trợ chỉnh Debounce / Preset cảm biến Omron E3Z-LS61 (lưu NVS Flash).
  * =========================================================================================
  */
 
 #include <Arduino.h>
 #include <Preferences.h>
 #include "hw_pins.h"
+#if ENABLE_RFID_MFRC522
+#include <SPI.h>
+#include <MFRC522.h>
+#endif
 
 Preferences prefs;
+
+#if ENABLE_RFID_MFRC522
+MFRC522 rfidReader(PIN_RFID_SS, PIN_RFID_RST);
+bool rfidReady = false;
+uint8_t rfidVersion = 0;
+bool rfidEnabled = true;
+unsigned long rfidCooldownMs = 1500;
+const unsigned long RFID_POLL_INTERVAL_MS = 60;
+unsigned long lastRfidPollMs = 0;
+unsigned long lastRfidReadMs = 0;
+String lastRfidUid = "";
+#endif
 
 // ---------- 1. CẤU HÌNH CHÂN PHẦN CỨNG (Định nghĩa trong hw_pins.h) ----------
 bool s1Attached = false;
@@ -61,7 +79,7 @@ const unsigned long REJECT_REARM_COOL_MS   = 2500;  // Khóa mù sau khi đảo 
 const unsigned long REJECT_CLEAR_DEBOUNCE_MS = 1500; // Chờ cảm biến Trạm 1 trống liên tục 1.5s mới cho phép quét tiếp
 const unsigned long REJECT_POST_CLEAR_MS     = 950;   // Chạy lùi thêm 950ms sau khi vật lạ thoát ngược qua CB18 để rơi hẳn khỏi đầu băng tải
 const unsigned long REJECT_MAX_SAFETY_MS     = 7500;  // Trần tối đa bảo vệ khi đảo ngược đóng vòng
-const unsigned long SENSOR_FILTER_MS       = 25;    // Lọc nhiễu xung điện 25ms
+unsigned long sensorFilterMs             = 25;    // Lọc nhiễu xung điện có thể cấu hình (5..200ms)
 
 // ---------- 2. BỘ LỌC CHỐNG NHIỄU CẢM BIẾN (DEBOUNCE + RISING EDGE + CHỐNG KẸT) ----------
 struct SensorFilter {
@@ -93,7 +111,7 @@ struct SensorFilter {
       lastRaw = raw;
       lastChangeMs = now;
     }
-    if ((now - lastChangeMs) >= SENSOR_FILTER_MS && raw != stableState) {
+    if ((now - lastChangeMs) >= sensorFilterMs && raw != stableState) {
       stableState = raw;
       if (!stableState) {
         blockedAccumMs = 0;
@@ -322,6 +340,11 @@ void loadConfigNVS() {
   rejectRevMs        = constrain(prefs.getULong("rej_ms", 3000), 800, 10000);
   s1DelayMs          = constrain(prefs.getULong("s1_dly", 0), 0, 2000);
   s2DelayMs          = constrain(prefs.getULong("s2_dly", 0), 0, 2000);
+  sensorFilterMs     = constrain(prefs.getULong("s_flt", 25), 5, 200);
+#if ENABLE_RFID_MFRC522
+  rfidEnabled        = prefs.getBool("rfid_en", true);
+  rfidCooldownMs     = constrain(prefs.getULong("rfid_cd", 1500), 300, 10000);
+#endif
   prefs.end();
 }
 
@@ -342,6 +365,11 @@ void saveConfigNVS() {
   prefs.putULong("rej_ms", rejectRevMs);
   prefs.putULong("s1_dly", s1DelayMs);
   prefs.putULong("s2_dly", s2DelayMs);
+  prefs.putULong("s_flt", sensorFilterMs);
+#if ENABLE_RFID_MFRC522
+  prefs.putBool("rfid_en", rfidEnabled);
+  prefs.putULong("rfid_cd", rfidCooldownMs);
+#endif
   prefs.end();
 }
 
@@ -609,6 +637,50 @@ void startRejectReverse(unsigned long reqMs, unsigned long now) {
   Serial.print(revSpd);
   Serial.println(" | CB18-CLOSED-LOOP)");
   Serial.println("REJECT_START");
+}
+
+// ---------- 6B. HÀM ĐIỀU KHIỂN RFID MFRC522 (NON-BLOCKING) ----------
+void initRfid() {
+#if ENABLE_RFID_MFRC522
+  SPI.begin(PIN_RFID_SCK, PIN_RFID_MISO, PIN_RFID_MOSI, PIN_RFID_SS);
+  rfidReader.PCD_Init();
+  rfidVersion = rfidReader.PCD_ReadRegister(MFRC522::VersionReg);
+  rfidReady = (rfidVersion != 0x00 && rfidVersion != 0xFF);
+#endif
+}
+
+void updateRfid(unsigned long now) {
+#if ENABLE_RFID_MFRC522
+  if (!rfidEnabled || !rfidReady) return;
+  if ((now - lastRfidPollMs) < RFID_POLL_INTERVAL_MS) return;
+  lastRfidPollMs = now;
+
+  if (!rfidReader.PICC_IsNewCardPresent() || !rfidReader.PICC_ReadCardSerial()) {
+    return;
+  }
+
+  String uid = "";
+  uid.reserve(rfidReader.uid.size * 2);
+  char buf[3];
+  for (byte i = 0; i < rfidReader.uid.size; i++) {
+    snprintf(buf, sizeof(buf), "%02X", rfidReader.uid.uidByte[i]);
+    uid += buf;
+  }
+
+  rfidReader.PICC_HaltA();
+  rfidReader.PCD_StopCrypto1();
+
+  if (uid.length() == 0) return;
+  if (uid == lastRfidUid && lastRfidReadMs > 0 && (now - lastRfidReadMs) < rfidCooldownMs) {
+    return;
+  }
+
+  lastRfidUid = uid;
+  lastRfidReadMs = now;
+  startBeep(45, 1);
+  Serial.print("RFID:");
+  Serial.println(uid);
+#endif
 }
 
 // ---------- 7. XỬ LÝ LỆNH TỪ PC ----------
@@ -892,6 +964,75 @@ void handleCommand(String cmd) {
     saveConfigNVS();
     Serial.println("ACK: POLARITY=LOW (Đã lưu Flash)");
   }
+  else if (cmd.startsWith("DEBOUNCE:") || cmd.startsWith("SENSOR_DEBOUNCE:")) {
+    int colonPos = cmd.indexOf(':');
+    sensorFilterMs = constrain(cmd.substring(colonPos + 1).toInt(), 5, 200);
+    saveConfigNVS();
+    Serial.print("ACK: DEBOUNCE=");
+    Serial.println(sensorFilterMs);
+  }
+  else if (cmd == "SENSOR_PRESET:OMRON") {
+    sensorActiveLow = true;
+    sensorFilterMs = 15;
+    saveConfigNVS();
+    Serial.println("ACK: SENSOR_PRESET=OMRON (POL=LOW, DEBOUNCE=15ms)");
+  }
+  else if (cmd == "SENSOR_PRESET:IR") {
+    sensorActiveLow = false;
+    sensorFilterMs = 25;
+    saveConfigNVS();
+    Serial.println("ACK: SENSOR_PRESET=IR (POL=HIGH, DEBOUNCE=25ms)");
+  }
+  else if (cmd == "RFID:ON") {
+#if ENABLE_RFID_MFRC522
+    rfidEnabled = true;
+    saveConfigNVS();
+#endif
+    Serial.println("ACK: RFID=ON");
+  }
+  else if (cmd == "RFID:OFF") {
+#if ENABLE_RFID_MFRC522
+    rfidEnabled = false;
+    saveConfigNVS();
+#endif
+    Serial.println("ACK: RFID=OFF");
+  }
+  else if (cmd.startsWith("RFID_COOLDOWN:")) {
+#if ENABLE_RFID_MFRC522
+    rfidCooldownMs = constrain(cmd.substring(14).toInt(), 300, 10000);
+    saveConfigNVS();
+    Serial.print("ACK: RFID_COOLDOWN=");
+    Serial.println(rfidCooldownMs);
+#else
+    Serial.println("ACK: RFID_COOLDOWN=0");
+#endif
+  }
+  else if (cmd == "RFID_REINIT") {
+#if ENABLE_RFID_MFRC522
+    initRfid();
+    Serial.print("ACK: RFID_REINIT (READY=");
+    Serial.print(rfidReady ? "1" : "0");
+    Serial.print(", VER=0x");
+    Serial.print(rfidVersion, HEX);
+    Serial.println(")");
+#else
+    Serial.println("ACK: RFID_REINIT (READY=0, VER=0x0)");
+#endif
+  }
+  else if (cmd == "RFID_TEST") {
+#if ENABLE_RFID_MFRC522
+    Serial.print("RFID_STATUS:READY=");
+    Serial.print(rfidReady ? "1" : "0");
+    Serial.print("|EN=");
+    Serial.print(rfidEnabled ? "1" : "0");
+    Serial.print("|VER=0x");
+    Serial.print(rfidVersion, HEX);
+    Serial.print("|LAST=");
+    Serial.println(lastRfidUid.length() > 0 ? lastRfidUid : "NONE");
+#else
+    Serial.println("RFID_STATUS:READY=0|EN=0|VER=0x0|LAST=NONE");
+#endif
+  }
   // 10. Cực tính BTS7960 (lưu Flash)
   else if (cmd == "CONV_INV:0") {
     conveyorActiveLow = false;
@@ -1077,7 +1218,16 @@ void handleCommand(String cmd) {
     Serial.print(SERVO1_CLOSE_ANGLE); Serial.print(",");
     Serial.print(SERVO1_OPEN_ANGLE);  Serial.print(",");
     Serial.print(SERVO2_CLOSE_ANGLE); Serial.print(",");
-    Serial.println(SERVO2_OPEN_ANGLE);
+    Serial.print(SERVO2_OPEN_ANGLE);
+    Serial.print("|FLT:");
+    Serial.print(sensorFilterMs);
+    Serial.print("|RFID:");
+#if ENABLE_RFID_MFRC522
+    Serial.print(rfidReady ? "1," : "0,");
+    Serial.println(rfidEnabled ? "1" : "0");
+#else
+    Serial.println("0,0");
+#endif
   }
   else if (cmd == "RESET") {
     station1Queue.clear();
@@ -1117,6 +1267,7 @@ void setup() {
 
   // Tải cấu hình góc Servo & thông số từ Flash NVS
   loadConfigNVS();
+  initRfid();
 
   // Cấu hình cảm biến & bộ lọc
   pinMode(PIN_SENSOR_TR1, INPUT_PULLUP);
@@ -1143,9 +1294,17 @@ void setup() {
 
   lastLoopMs = millis();
   Serial.println("=================================================");
-  Serial.println("ESP32-S3 BOOK SORTING V2.6.6 READY (AI-PENDING-FIFO + MANUAL-M-CMD + ADAPTIVE-RESCUE + S1S2-DELAY + NONBLOCK-MOTOR + NVS)");
+  Serial.println("ESP32-S3 BOOK SORTING V2.7.0 READY (OCR-II + MFRC522-RFID + OMRON-E3Z + AI-PENDING-FIFO + NVS)");
   Serial.print("Limits: S1("); Serial.print(SERVO1_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO1_OPEN_ANGLE);
   Serial.print(") S2("); Serial.print(SERVO2_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO2_OPEN_ANGLE); Serial.println(")");
+#if ENABLE_RFID_MFRC522
+  Serial.print("RFID MFRC522: ");
+  Serial.print(rfidReady ? "READY" : "NOT_FOUND");
+  Serial.print(" | VER=0x");
+  Serial.print(rfidVersion, HEX);
+  Serial.print(" | EN=");
+  Serial.println(rfidEnabled ? "ON" : "OFF");
+#endif
   Serial.println("=================================================");
 }
 
@@ -1158,6 +1317,7 @@ void loop() {
   updateBuzzer();
   updateServos();
   updateConveyorDeadtime(now);
+  updateRfid(now);
 
   // 1. Đọc lệnh Serial không chặn (bộ đệm tĩnh chống phân mảnh heap)
   while (Serial.available() > 0) {

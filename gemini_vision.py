@@ -163,6 +163,8 @@ def load_app_config(config_path: str = None) -> dict:
         "openrouter_model": DEFAULT_OPENROUTER_MODEL,
         "slims_openrouter_model": DEFAULT_SLIMS_OPENROUTER_MODEL,
         "google_books_api_key": "",
+        "serper_api_key": "",
+        "web_search_backend": "auto",
         "drive_sync_enabled": False,
         "drive_webhook_url": "",
         "drive_webhook_token": "",
@@ -2095,7 +2097,9 @@ _SLIMS_EXTRACT_SYSTEM_PROMPT = (
     "- 'noi_xb','ma_pl_ddc': điền nơi xuất bản (vd 'Hà Nội', 'TP. Hồ Chí Minh', 'New York') và mã phân loại DDC chuẩn (vd '510', '530', '004', '158', '895.922', '800', '959.7') phù hợp nội dung sách.\n"
     "- 'tac_gia_chinh': CHỈ ghi DUY NHẤT 1 tên người thấy RÕ trên ảnh (Tổng Chủ biên/Chủ biên/Tác giả, bỏ chức danh trong ngoặc); người khác ghi vào 'dong_tac_gia'.\n"
     "- 'tac_gia_goi_y': Nếu bìa trước SGK không in tác giả nhưng chắc chắn nhận diện ĐÚNG 100% cả tên sách, lớp và đúng chương trình (CT 2006 vs CT 2018), điền 1 tên Tổng Chủ biên; nếu không chắc chắn 100% thì ĐỂ TRỐNG \"\". TUYỆT ĐỐI không gán tác giả bộ Kết nối tri thức cho SGK chương trình cũ (2006).\n"
-    "- 'chuong_trinh': Nếu là SGK Việt Nam, ghi 'ct2006' khi là SGK chương trình cũ (trước 2022: bìa 'BỘ GIÁO DỤC VÀ ĐÀO TẠO' kiểu cũ, KHÔNG có logo Kết nối tri thức / Chân trời sáng tạo / Cánh diều, hoặc các môn tách riêng như Đại số / Hình học / Giải tích / GDCD / Nâng cao / Cơ bản); ghi 'ct2018' khi thấy RÕ bộ Kết nối tri thức / Chân trời sáng tạo / Cánh diều / Global Success; sách không phải SGK để \"\".\n"
+    "- 'chuong_trinh': Lưu ý QUAN TRỌNG: SGK CT 2018 bộ 'Kết nối tri thức với cuộc sống' CŨNG in dòng chữ 'BỘ GIÁO DỤC VÀ ĐÀO TẠO' ở mép trên và KHÔNG in tên tác giả ở bìa trước, nên việc thấy 'BỘ GIÁO DỤC VÀ ĐÀO TẠO' mà không thấy tên tác giả KHÔNG phải dấu hiệu của CT 2006! "
+    "Ghi 'ct2018' khi thấy logo/chữ Kết nối tri thức / Chân trời sáng tạo / Cánh diều / Global Success, HOẶC thiết kế bìa hiện đại CT 2018 (ví dụ số lớp 10/11/12 nằm trong hình tròn/huy hiệu màu đặc trưng của KNTT, minh họa vector/đồ họa hiện đại, hoặc có in tên tác giả/Tổng Chủ biên ở bìa trước), HOẶC năm XB >= 2022. "
+    "CHỈ ghi 'ct2006' khi thấy dấu hiệu KHÔNG THỂ NHẦM của CT 2006: tên môn/phân ban cũ (Đại số / Hình học / Giải tích / GDCD / Giáo dục công dân / Nâng cao / Cơ bản), HOẶC năm XB <= 2021, HOẶC bố cục bìa cũ trước 2018 (không có huy hiệu số lớp hình tròn màu). Nếu logo đáy bị tay che/cắt mất và không chắc 100%, ĐỂ TRỐNG \"\".\n"
     "Trả về đúng 1 JSON:\n"
     '{"nhan_de":"","nhan_de_song_song":"","phu_de":"","tap":"","ten_tap":"",'
     '"bo_sach":"","chuong_trinh":"","tac_gia_chinh":"","dong_tac_gia":"","tac_gia_goi_y":"","dong_tac_gia_goi_y":"",'
@@ -2383,8 +2387,8 @@ _SLIMS_WEB_ENRICH_PROMPT = (
     "- NẾU thông tin đầu vào ghi 'Chương trình: ct2006' (SGK chương trình cũ trước 2022) hoặc bìa là ấn bản cũ trước tái bản: CHỈ tìm đúng ấn bản cũ đó (TUYỆT ĐỐI KHÔNG lấy tác giả, năm XB hay giá bìa của bộ Kết nối tri thức / Chân trời sáng tạo / Cánh diều hoặc bản tái bản mới).\n"
     "- 'tac_gia_chinh': CHỈ ghi 1 tên người (Tổng Chủ biên/Chủ biên/Tác giả đầu tiên, không kèm học hàm/chức danh).\n"
     "- 'dong_tac_gia': các đồng tác giả/chủ biên khác cách nhau bởi dấu phẩy.\n"
-    "- 'so_trang': chỉ ghi số trang (vd '240'); 'kho_co_cm': khổ sách (vd '14 x 20.5 cm'); 'isbn': 10 hoặc 13 chữ số.\n"
-    "- 'gia_bia': CHỈ điền số nguyên VNĐ (vd '16200') khi xác nhận đúng giá của ĐÚNG ấn bản/năm in này; nếu không chắc chắn đúng ấn bản thì ĐỂ TRỐNG \"\" (không đoán theo giá tái bản mới).\n"
+    "- 'so_trang': chỉ ghi số trang (vd '240'); 'kho_co_cm': khổ sách theo cm (vd '14 x 20.5 cm', nếu nguồn ghi inch như '5.5 x 8.5 in' hãy quy đổi sang cm x 2.54); 'isbn': ưu tiên 13 chữ số (hoặc 10 chữ số) từ snippet/ấn bản chuẩn, tuyệt đối không bịa sai chữ số kiểm tra.\n"
+    "- 'gia_bia': ghi số nguyên VNĐ (vd '16200' hoặc '135000') từ giá bìa/giá tham khảo trên snippet (nếu nguồn ghi USD/EUR/GBP thì quy đổi sang VNĐ); riêng sách 'ct2006' tuyệt đối KHÔNG lấy giá của bản tái bản CT 2018 mới.\n"
     "- Chỉ trả về đúng 1 JSON:\n"
     '{"tac_gia_chinh":"","dong_tac_gia":"","dich_gia":"","nha_xb":"","noi_xb":"","nam_xb":"",'
     '"so_trang":"","kho_co_cm":"","gia_bia":"","isbn":"","ma_pl_ddc":"","nguon_tra_cuu":""}'
@@ -2415,9 +2419,11 @@ def enrich_slims_with_web_search(
     cfg: dict | None = None,
     timeout: float = 25.0,
     post_fn=None,
+    search_backend: str | None = None,
+    bypass_cache: bool = False,
 ) -> dict:
     """
-    Dùng AI kết hợp Web Search (OpenRouter `plugins: [{"id": "web"}]` hoặc Gemini `google_search`)
+    Dùng AI kết hợp Web Search (Serper.dev, Free Search Tiki+GBooks+DDG, hoặc Gemini/OpenRouter)
     để nội suy tác giả, đồng tác giả, NXB, năm XB, số trang, khổ cỡ cho cuốn sách giống bìa.
     """
     t0 = time.time()
@@ -2428,11 +2434,13 @@ def enrich_slims_with_web_search(
     or_mod = DEFAULT_SLIMS_OPENROUTER_MODEL if (not raw_or_mod or "decision" in raw_or_mod.lower()) else raw_or_mod
     gm_key = str(conf.get("gemini_api_key") or "").strip()
     gm_mod = (str(conf.get("gemini_model") or DEFAULT_GEMINI_MODEL).strip().replace("models/", "") or DEFAULT_GEMINI_MODEL)
+    serper_key = str(conf.get("serper_api_key") or "").strip()
+    eff_backend = str(search_backend or conf.get("web_search_backend") or "auto").strip().lower()
 
     init = initial_fields if isinstance(initial_fields, dict) else {}
     cache_obj = None
     cache_key = ""
-    if post_fn is None and str(init.get("title") or "").strip():
+    if post_fn is None and not bypass_cache and str(init.get("title") or "").strip():
         try:
             import book_lookup as _bl
             cache_obj = _bl.get_default_cache()
@@ -2448,7 +2456,118 @@ def enrich_slims_with_web_search(
         if v:
             hints.append(f"{lbl}: {v}")
     hint_txt = " | ".join(hints) if hints else "Chưa rõ tên sách"
-    user_txt = f"Thông tin đã đọc từ bìa: {hint_txt}. Hãy tìm đúng cuốn sách giống ảnh bìa này trên web và trả JSON bổ sung."
+
+    snippets: list[dict] = []
+    snippet_src = ""
+    fallback_isbn = ""
+
+    def _valid_isbn13_chk(digs: str) -> bool:
+        if len(digs) != 13 or not digs.isdigit() or not digs.startswith(("978", "979")):
+            return False
+        s = sum(int(d) * (1 if idx % 2 == 0 else 3) for idx, d in enumerate(digs[:12]))
+        return ((10 - (s % 10)) % 10) == int(digs[12])
+
+    if post_fn is None and eff_backend in ("auto", "serper", "free", "vn_book_api"):
+        try:
+            import book_lookup as _bl
+            q_parts = [str(init.get("title") or "").strip()]
+            if init.get("bo_sach"):
+                q_parts.append(str(init["bo_sach"]).strip())
+            if init.get("publisher"):
+                q_parts.append(str(init["publisher"]).strip())
+            if init.get("author"):
+                q_parts.append(str(init["author"]).strip())
+            if str(init.get("chuong_trinh") or "").strip().lower() == "ct2006":
+                q_parts.append("NXB Giáo dục cũ")
+            q_str = " ".join(p for p in q_parts if p).strip()
+            if q_str:
+                if eff_backend == "serper":
+                    if serper_key:
+                        snippets = _bl.search_web_snippets_serper(f"{q_str} sách tác giả NXB năm xuất bản", serper_key, num=4, timeout=3.0)
+                        snippet_src = "Serper"
+                elif eff_backend in ("free", "vn_book_api"):
+                    snippets = _bl.vietnam_book_search(
+                        title=str(init.get("title") or ""),
+                        publisher=str(init.get("publisher") or ""),
+                        author=str(init.get("author") or ""),
+                        curriculum=str(init.get("chuong_trinh") or ""),
+                        timeout=1.25,
+                        use_cache=(not bypass_cache),
+                    )
+                    snippet_src = "VNBookAPI"
+                else:  # auto: chạy song song VNBookAPI + SerperISBN cho sách VN chưa có ISBN
+                    is_vn_s = any(ord(ch) > 127 for ch in q_str)
+                    need_isbn_par = bool(serper_key and not str(init.get("isbn") or "").strip() and is_vn_s)
+                    if need_isbn_par:
+                        from concurrent.futures import ThreadPoolExecutor as _TPEW
+                        isbn_prefix = "978-604-0" if "giao duc" in _bl._norm(str(init.get("publisher") or "")) else "978"
+                        isbn_q = f'{init.get("title", "")} {init.get("bo_sach") or init.get("publisher") or ""} ISBN {isbn_prefix}'.strip()
+                        with _TPEW(max_workers=2) as _pw:
+                            _fv = _pw.submit(
+                                _bl.vietnam_book_search,
+                                title=str(init.get("title") or ""),
+                                publisher=str(init.get("publisher") or ""),
+                                author=str(init.get("author") or ""),
+                                curriculum=str(init.get("chuong_trinh") or ""),
+                                timeout=1.25,
+                                use_cache=(not bypass_cache),
+                            )
+                            _fs = _pw.submit(_bl.search_web_snippets_serper, isbn_q, serper_key, 4, 2.8)
+                            try:
+                                snippets = _fv.result() or []
+                            except Exception:
+                                snippets = []
+                            try:
+                                s_isbn = _fs.result() or []
+                            except Exception:
+                                s_isbn = []
+                        if s_isbn:
+                            if snippets:
+                                snippets = [snippets[0]] + list(s_isbn[:2]) + list(snippets[1:])
+                                snippet_src = "VNBookAPI+SerperISBN"
+                            else:
+                                snippets = list(s_isbn)
+                                snippet_src = "Serper"
+                        elif snippets:
+                            snippet_src = "VNBookAPI"
+                        for _si in snippets:
+                            _txt = f"{_si.get('title', '')} {_si.get('snippet', '')}"
+                            for _m in re.findall(r"97[89][-\s]?\d{1,5}[-\s]?\d{1,7}[-\s]?\d{1,7}[-\s]?\d", _txt):
+                                _dig = re.sub(r"[^0-9]", "", _m)
+                                if _valid_isbn13_chk(_dig):
+                                    fallback_isbn = _dig
+                                    break
+                            if fallback_isbn:
+                                break
+                    else:
+                        snippets = _bl.vietnam_book_search(
+                            title=str(init.get("title") or ""),
+                            publisher=str(init.get("publisher") or ""),
+                            author=str(init.get("author") or ""),
+                            curriculum=str(init.get("chuong_trinh") or ""),
+                            timeout=1.25,
+                            use_cache=(not bypass_cache),
+                        )
+                        if snippets:
+                            snippet_src = "VNBookAPI"
+                        elif serper_key:
+                            snippets = _bl.search_web_snippets_serper(f"{q_str} sách tác giả NXB năm xuất bản ISBN", serper_key, num=4, timeout=3.0)
+                            if snippets:
+                                snippet_src = "Serper"
+            snippet_txt = _bl.format_web_snippets_for_prompt(snippets, max_chars=2200) if snippets else ""
+        except Exception:
+            snippet_txt = ""
+    else:
+        snippet_txt = ""
+
+    if snippet_txt:
+        user_txt = (
+            f"Thông tin đã đọc từ bìa: {hint_txt}.\n"
+            f"Kết quả tìm kiếm web:\n{snippet_txt}\n\n"
+            "Hãy đối chiếu ảnh bìa với kết quả tìm kiếm trên và trả JSON bổ sung."
+        )
+    else:
+        user_txt = f"Thông tin đã đọc từ bìa: {hint_txt}. Hãy tìm đúng cuốn sách giống ảnh bìa này trên web và trả JSON bổ sung."
 
     img_url_obj = None
     b64_jpeg = ""
@@ -2464,7 +2583,7 @@ def enrich_slims_with_web_search(
         if not or_key:
             return {"ok": False, "fields": {}, "via": "Thiếu OpenRouter Key", "error": "no key"}
         content = [{"type": "text", "text": user_txt}]
-        if img_url_obj is not None:
+        if img_url_obj is not None and (not snippet_txt or not str(init.get("title") or "").strip()):
             content.append({"type": "image_url", "image_url": img_url_obj})
         payload = {
             "model": or_mod,
@@ -2477,7 +2596,7 @@ def enrich_slims_with_web_search(
             ],
         }
         if use_plugin:
-            payload["plugins"] = [{"id": "web", "max_results": 2}]
+            payload["plugins"] = [{"id": "web", "max_results": 1}]
         else:
             payload["response_format"] = {"type": "json_object"}
         headers = {
@@ -2499,22 +2618,38 @@ def enrich_slims_with_web_search(
             data = _parse_json_dict_safe(raw_text)
             if not isinstance(data, dict):
                 return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter Web JSON lỗi", "error": "invalid json"}
-            return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"OpenRouter Web ({or_mod})", "error": ""}
+            if not str(data.get("isbn") or "").strip() and fallback_isbn:
+                data["isbn"] = fallback_isbn
+            via_lbl = f"{snippet_src}+OR ({or_mod})" if (not use_plugin and snippet_src) else f"OpenRouter Web ({or_mod})"
+            return {
+                "ok": True,
+                "fields": data,
+                "t_api_ms": ms,
+                "via": via_lbl,
+                "error": "",
+                "snippet_count": len(snippets),
+                "snippet_backend": snippet_src or eff_backend,
+                "used_or_plugin": bool(use_plugin),
+            }
         except Exception as e:
             return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "OpenRouter Web lỗi", "error": str(e)}
 
-    def _call_gemini_grounding() -> dict:
+    def _call_gemini_grounding(use_search_tool: bool = True) -> dict:
         if not gm_key:
             return {"ok": False, "fields": {}, "via": "Thiếu Gemini Key", "error": "no key"}
         parts = [{"text": user_txt}]
-        if b64_jpeg:
+        if b64_jpeg and (not snippet_txt or not str(init.get("title") or "").strip()):
             parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}})
+        gen_cfg = {"temperature": 0.0, "maxOutputTokens": 700}
+        if not use_search_tool:
+            gen_cfg["responseMimeType"] = "application/json"
         payload = {
             "systemInstruction": {"parts": [{"text": _SLIMS_WEB_ENRICH_PROMPT}]},
             "contents": [{"parts": parts}],
-            "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 700},
+            "generationConfig": gen_cfg,
         }
+        if use_search_tool:
+            payload["tools"] = [{"google_search": {}}]
         try:
             url = GEMINI_API_URL_TEMPLATE.format(model=gm_mod)
             resp = sender(f"{url}?key={gm_key}", json=payload, timeout=float(timeout or 25.0))
@@ -2529,35 +2664,67 @@ def enrich_slims_with_web_search(
             data = _parse_json_dict_safe(raw_text)
             if not isinstance(data, dict):
                 return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini Web JSON lỗi", "error": "invalid json"}
-            return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"Gemini Google Search ({gm_mod})", "error": ""}
+            if not str(data.get("isbn") or "").strip() and fallback_isbn:
+                data["isbn"] = fallback_isbn
+            via_lbl = f"{snippet_src}+Gemini ({gm_mod})" if (not use_search_tool and snippet_src) else f"Gemini Google Search ({gm_mod})"
+            return {
+                "ok": True,
+                "fields": data,
+                "t_api_ms": ms,
+                "via": via_lbl,
+                "error": "",
+                "snippet_count": len(snippets),
+                "snippet_backend": snippet_src or eff_backend,
+                "used_or_plugin": False,
+            }
         except Exception as e:
             return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Web lỗi", "error": str(e)}
 
-    if provider == "gemini":
+    def _save_cache(out_res: dict) -> dict:
+        if not bypass_cache and cache_obj is not None and cache_key and out_res.get("ok"):
+            cache_obj.put(cache_key, out_res, ttl=30.0 * 86400.0)
+        return out_res
+
+    if eff_backend in ("serper", "free", "vn_book_api", "auto"):
+        if provider == "gemini" and gm_key and post_fn is None:
+            res = _call_gemini_grounding(use_search_tool=False)
+            if res.get("ok"):
+                return _save_cache(res)
+            if or_key:
+                r_or = _call_openrouter_web(use_plugin=False)
+                if r_or.get("ok"):
+                    return _save_cache(r_or)
+            return res
+        elif or_key:
+            res = _call_openrouter_web(use_plugin=False)
+            if res.get("ok"):
+                return _save_cache(res)
+            if gm_key:
+                r_gm = _call_gemini_grounding(use_search_tool=False)
+                if r_gm.get("ok"):
+                    return _save_cache(r_gm)
+            return res
+        elif gm_key:
+            res = _call_gemini_grounding(use_search_tool=False)
+            return _save_cache(res) if res.get("ok") else res
+    elif provider == "gemini":
         res = _call_gemini_grounding()
         if res.get("ok"):
-            if cache_obj is not None and cache_key:
-                cache_obj.put(cache_key, res, ttl=30.0 * 86400.0)
-            return res
+            return _save_cache(res)
         if or_key:
-            r_or = _call_openrouter_web(use_plugin=True)
+            r_or = _call_openrouter_web(use_plugin=(eff_backend == "openrouter_plugin"))
             if r_or.get("ok"):
-                if cache_obj is not None and cache_key:
-                    cache_obj.put(cache_key, r_or, ttl=30.0 * 86400.0)
-                return r_or
+                return _save_cache(r_or)
         return res
     else:
-        res = _call_openrouter_web(use_plugin=True)
+        res = _call_openrouter_web(use_plugin=(eff_backend == "openrouter_plugin"))
         if res.get("ok"):
-            if cache_obj is not None and cache_key:
-                cache_obj.put(cache_key, res, ttl=30.0 * 86400.0)
-            return res
+            return _save_cache(res)
         if gm_key:
             r_gm = _call_gemini_grounding()
             if r_gm.get("ok"):
-                if cache_obj is not None and cache_key:
-                    cache_obj.put(cache_key, r_gm, ttl=30.0 * 86400.0)
-                return r_gm
-        # Fallback: thử lại OpenRouter không plugin nếu plugin web bị từ chối
-        r_fb = _call_openrouter_web(use_plugin=False)
-        return r_fb if r_fb.get("ok") else res
+                return _save_cache(r_gm)
+        if eff_backend == "openrouter_plugin":
+            r_fb = _call_openrouter_web(use_plugin=False)
+            return r_fb if r_fb.get("ok") else res
+        return res

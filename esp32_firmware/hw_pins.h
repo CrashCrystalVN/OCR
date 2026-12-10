@@ -22,7 +22,15 @@ inline uint32_t angleToDuty(int angle) {
 const int PIN_BTS_LPWM      = 3;
 const int PIN_BTS_RPWM      = 8;
 
-// 3 Cảm biến IR
+// 3 Cảm biến IR / Omron E3Z-LS61
 const int PIN_SENSOR_TR1    = 18;  // Trạm 1: Sách đến camera
 const int PIN_SENSOR_1R     = 17;  // Ngăn 1: Sách đến vị trí tay gạt 1
 const int PIN_SENSOR_2R     = 16;  // Ngăn 2: Sách đến vị trí tay gạt 2
+
+// ---------- MODULE RFID MFRC522 (SPI - CHỈ CẤP NGUỒN 3.3V, TUYỆT ĐỐI KHÔNG CẤP 5V) ----------
+#define ENABLE_RFID_MFRC522 1
+const int PIN_RFID_SS       = 10;  // SDA / CS
+const int PIN_RFID_SCK      = 12;
+const int PIN_RFID_MOSI     = 13;
+const int PIN_RFID_MISO     = 15;
+const int PIN_RFID_RST      = 4;

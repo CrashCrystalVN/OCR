@@ -1354,7 +1354,7 @@ def lookup_slims_web_match(
         url = f"https://tiki.vn/api/v2/products?limit=6&category=8322&q={q_enc}"
         out = []
         try:
-            resp = getter(url, headers=hdrs, timeout=min(eff_to, 1.8))
+            resp = getter(url, headers=hdrs, timeout=min(eff_to, 1.3))
             if int(getattr(resp, "status_code", 0) or 0) != 200:
                 return out
             data = resp.json() if hasattr(resp, "json") else {}
@@ -1435,7 +1435,7 @@ def lookup_slims_web_match(
                 f"https://openlibrary.org/search.json?q={q_enc}&limit=3"
                 "&fields=title,author_name,publisher,first_publish_year,number_of_pages_median,isbn"
             )
-            resp = getter(url, headers=hdrs, timeout=min(eff_to, 2.2))
+            resp = getter(url, headers=hdrs, timeout=min(eff_to, 1.4))
             if int(getattr(resp, "status_code", 0) or 0) != 200:
                 return {}
             docs = (resp.json() or {}).get("docs") or []
@@ -1462,17 +1462,18 @@ def lookup_slims_web_match(
         return {}
 
     is_vn_q = _is_vietnamese_text(eff_title) if eff_title else True
+    is_sgk_q = (q_curr in ("ct2006", "ct2018")) or ("giao duc" in pub_norm)
     with ThreadPoolExecutor(max_workers=5) as pool:
         f_tiki = pool.submit(_search_tiki)
-        f_kd = pool.submit(_search_sapo, "nxbkimdong.com.vn", "NXB Kim Đồng") if is_vn_q else None
-        f_nn = pool.submit(_search_sapo, "nhanam.vn", "Nhã Nam") if is_vn_q else None
-        f_ol = pool.submit(_search_openlibrary_meta) if (get_fn is None) else None
+        f_kd = pool.submit(_search_sapo, "nxbkimdong.com.vn", "NXB Kim Đồng") if (is_vn_q and not is_sgk_q) else None
+        f_nn = pool.submit(_search_sapo, "nhanam.vn", "Nhã Nam") if (is_vn_q and not is_sgk_q) else None
+        f_ol = pool.submit(_search_openlibrary_meta) if (get_fn is None and not is_vn_q) else None
         f_meta = pool.submit(
             lookup_book_metadata,
             q_for_meta,
             google_books_api_key=google_books_api_key,
             cache=cache,
-            timeout=min(eff_to, 3.0),
+            timeout=min(eff_to, 1.5),
             gb_get_fn=get_fn,
             ppdvn_get_fn=get_fn,
         )
@@ -1534,7 +1535,7 @@ def lookup_slims_web_match(
     best_cand = max(cands, key=lambda c: c["total_score"]) if cands else None
     tiki_detail = {}
     if best_cand and best_cand.get("source") == "tiki.vn" and best_cand.get("product_id"):
-        tiki_detail = _fetch_tiki_product_detail(best_cand["product_id"], timeout=2.5, get_fn=get_fn)
+        tiki_detail = _fetch_tiki_product_detail(best_cand["product_id"], timeout=1.2, get_fn=get_fn)
 
     out: dict = {
         "found": bool(best_cand or (meta_res and meta_res.get("found")) or ol_res),
@@ -2119,3 +2120,483 @@ def evaluate_mode3_with_metadata(ocr_text: str, metadata: dict, custom_rules: di
         tag = "PPDVN" if (isinstance(metadata, dict) and metadata.get("ppdvn_verified")) else "Google Books"
         return best_code, f"{tag} → {best_name}"
     return None
+
+
+def search_web_snippets_serper(
+    query: str,
+    api_key: str,
+    num: int = 4,
+    timeout: float = 3.0,
+) -> list[dict]:
+    """Tra cứu Google Search snippets qua Serper.dev API (thay thế plugin web OpenRouter)."""
+    q = str(query or "").strip()
+    key = str(api_key or "").strip()
+    if not q or not key:
+        return []
+    try:
+        r = requests.post(
+            "https://google.serper.dev/search",
+            headers={"X-API-KEY": key, "Content-Type": "application/json"},
+            json={"q": q, "gl": "vn", "hl": "vi", "num": max(1, min(8, int(num or 4)))},
+            timeout=float(timeout or 3.0),
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json() or {}
+        out: list[dict] = []
+        ab = data.get("answerBox")
+        if isinstance(ab, dict):
+            ans = str(ab.get("answer") or ab.get("snippet") or "").strip()
+            if ans:
+                out.append({
+                    "source": "Serper-Answer",
+                    "title": str(ab.get("title") or q).strip(),
+                    "snippet": ans,
+                    "link": str(ab.get("link") or "").strip(),
+                })
+        kg = data.get("knowledgeGraph")
+        if isinstance(kg, dict):
+            desc = str(kg.get("description") or "").strip()
+            attrs = kg.get("attributes") if isinstance(kg.get("attributes"), dict) else {}
+            attr_s = "; ".join(f"{k}: {v}" for k, v in list(attrs.items())[:5] if v)
+            comb = " | ".join(x for x in (desc, attr_s) if x)
+            if comb:
+                out.append({
+                    "source": "Serper-KG",
+                    "title": str(kg.get("title") or q).strip(),
+                    "snippet": comb,
+                    "link": "",
+                })
+        for it in (data.get("organic") or [])[: max(1, int(num or 4))]:
+            if not isinstance(it, dict):
+                continue
+            t = str(it.get("title") or "").strip()
+            sn = str(it.get("snippet") or "").strip()
+            if t or sn:
+                out.append({
+                    "source": "Serper",
+                    "title": t,
+                    "snippet": sn,
+                    "link": str(it.get("link") or "").strip(),
+                })
+        return out
+    except Exception:
+        return []
+
+
+_VN_SEARCH_SESSION = requests.Session()
+_VN_SEARCH_SESSION.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=16))
+_VN_SEARCH_SESSION.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
+_VN_SEARCH_POOL = ThreadPoolExecutor(max_workers=12)
+
+
+def _score_vn_snippet(
+    sn: dict,
+    q_title_norm: str,
+    q_tokens: set[str],
+    q_grade: str,
+    pub_norm: str,
+    auth_norm: str,
+) -> float:
+    t = _norm(sn.get("title") or "")
+    body = _norm(sn.get("snippet") or "")
+    comb = f"{t} {body}".strip()
+    if not comb:
+        return -10.0
+
+    score = 0.0
+    if q_title_norm and q_title_norm in t:
+        score += 3.0
+    t_tokens = set(re.findall(r"[a-z0-9]+", comb))
+    score += 2.0 * len(q_tokens & t_tokens)
+    if pub_norm and pub_norm in comb:
+        score += 1.5
+    if auth_norm and auth_norm in comb:
+        score += 1.5
+    if any(k in body for k in ("tac gia:", "nxb:", "gia:", "isbn:")):
+        score += 1.0
+
+    for noise in ("giai bai tap", "sach bai tap", "de kiem tra", "on thi", "van mau"):
+        if noise in t and noise not in q_title_norm:
+            score -= 2.5
+
+    if q_grade:
+        t_no_tap = re.sub(r"\btap\s+[123]\b", " ", t)
+        grades_found = re.findall(r"\b(1[0-2]|[1-9])\b", t_no_tap)
+        if grades_found and q_grade not in grades_found:
+            score -= 2.0
+    return score
+
+
+def vietnam_book_search(
+    title: str,
+    publisher: str = "",
+    author: str = "",
+    curriculum: str = "",
+    timeout: float = 1.25,
+    max_results: int = 5,
+    use_cache: bool = True,
+) -> list[dict]:
+    """
+    Vietnam Book Search API nội bộ (0đ):
+    Truy vấn song song Tiki Books + Google Books + OpenLibrary + Cục Xuất Bản (PPDVN),
+    chấm điểm liên quan, loại trùng và thoát sớm theo ngân sách thời gian.
+    """
+    from concurrent.futures import FIRST_COMPLETED, wait
+
+    t_clean = str(title or "").strip()
+    if not t_clean:
+        return []
+
+    q_parts = [t_clean]
+    if author:
+        q_parts.append(str(author).strip())
+    if publisher:
+        q_parts.append(str(publisher).strip())
+    if str(curriculum or "").strip().lower() == "ct2006":
+        q_parts.append("NXB Giáo dục cũ")
+    full_q = " ".join(q_parts).strip()
+
+    cache_obj = None
+    cache_key = ""
+    if use_cache:
+        try:
+            cache_obj = get_default_cache()
+            cache_key = f"vn_book_search::{_norm(full_q)}::{int(max_results or 5)}"
+            cached = cache_obj.get(cache_key)
+            if isinstance(cached, list) and cached:
+                return cached
+        except Exception:
+            cache_obj = None
+
+    budget = max(0.75, float(timeout or 1.25))
+    req_to = min(0.95, budget)
+    t0 = time.time()
+
+    def _from_tiki() -> list[dict]:
+        res: list[dict] = []
+        try:
+            r = _VN_SEARCH_SESSION.get(
+                "https://tiki.vn/api/v2/products",
+                params={"limit": 4, "q": full_q, "category": "8322"},
+                timeout=req_to,
+            )
+            if r.status_code == 200:
+                for it in (r.json().get("data") or [])[:4]:
+                    name = str(it.get("name") or "").strip()
+                    price = int(it.get("price") or it.get("original_price") or 0)
+                    au = str(it.get("author_name") or "").strip()
+                    short_d = re.sub(r"<[^>]+>", " ", str(it.get("short_description") or "")).strip()
+                    parts = [
+                        p
+                        for p in (
+                            f"Tác giả: {au}" if au else "",
+                            f"Giá: {price}đ" if price > 0 else "",
+                            short_d[:180],
+                        )
+                        if p
+                    ]
+                    if name:
+                        res.append(
+                            {
+                                "source": "Tiki",
+                                "product_id": it.get("id"),
+                                "title": name,
+                                "snippet": " | ".join(parts),
+                                "link": f"https://tiki.vn/{it.get('url_path', '')}",
+                            }
+                        )
+        except Exception:
+            pass
+        return res
+
+    def _from_gbooks() -> list[dict]:
+        res: list[dict] = []
+        try:
+            r = _VN_SEARCH_SESSION.get(
+                "https://www.googleapis.com/books/v1/volumes",
+                params={"q": full_q, "maxResults": 3},
+                timeout=req_to,
+            )
+            if r.status_code == 200:
+                for it in (r.json().get("items") or [])[:3]:
+                    vi = it.get("volumeInfo") or {}
+                    bt = str(vi.get("title") or "").strip()
+                    aus = ", ".join(vi.get("authors") or [])
+                    pub = str(vi.get("publisher") or "").strip()
+                    pd = str(vi.get("publishedDate") or "").strip()
+                    pg = str(vi.get("pageCount") or "").strip()
+                    isbns = [
+                        str(x.get("identifier") or "")
+                        for x in (vi.get("industryIdentifiers") or [])
+                        if x.get("identifier")
+                    ]
+                    dims = vi.get("dimensions") if isinstance(vi.get("dimensions"), dict) else {}
+                    dim_s = " x ".join(str(dims.get(k) or "").strip() for k in ("width", "height") if dims.get(k))
+                    si = it.get("saleInfo") or {}
+                    lp = si.get("listPrice") or si.get("retailPrice") or {}
+                    gb_price_s = ""
+                    if isinstance(lp, dict) and lp.get("amount"):
+                        try:
+                            amt = float(lp["amount"])
+                            cur = str(lp.get("currencyCode") or "").upper()
+                            if cur == "VND" and amt >= 1000:
+                                gb_price_s = f"Giá bìa: {int(round(amt))}đ"
+                            elif cur == "USD" and amt > 0:
+                                gb_price_s = f"Giá tham khảo: {int(round(amt * 25000))}đ"
+                            elif cur == "EUR" and amt > 0:
+                                gb_price_s = f"Giá tham khảo: {int(round(amt * 27000))}đ"
+                            elif cur == "GBP" and amt > 0:
+                                gb_price_s = f"Giá tham khảo: {int(round(amt * 32000))}đ"
+                        except Exception:
+                            pass
+                    meta = " | ".join(
+                        p
+                        for p in (
+                            f"Tác giả: {aus}" if aus else "",
+                            f"NXB: {pub}" if pub else "",
+                            f"Năm XB: {pd}" if pd else "",
+                            f"Số trang: {pg}" if pg else "",
+                            f"Khổ cỡ: {dim_s}" if dim_s else "",
+                            f"ISBN: {isbns[0]}" if isbns else "",
+                            gb_price_s,
+                        )
+                        if p
+                    )
+                    if bt:
+                        res.append({"source": "GoogleBooks", "title": bt, "snippet": meta, "link": ""})
+        except Exception:
+            pass
+        return res
+
+    def _from_openlibrary() -> list[dict]:
+        res: list[dict] = []
+        try:
+            r = _VN_SEARCH_SESSION.get(
+                "https://openlibrary.org/search.json",
+                params={
+                    "q": t_clean,
+                    "limit": 2,
+                    "fields": "title,author_name,publisher,first_publish_year,isbn,number_of_pages_median,physical_dimensions",
+                },
+                timeout=req_to,
+            )
+            if r.status_code == 200:
+                for doc in (r.json().get("docs") or [])[:2]:
+                    bt = str(doc.get("title") or "").strip()
+                    aus = ", ".join((doc.get("author_name") or [])[:2])
+                    pubs = ", ".join((doc.get("publisher") or [])[:1])
+                    yr = str(doc.get("first_publish_year") or "").strip()
+                    pg = str(doc.get("number_of_pages_median") or "").strip()
+                    pdim = str(doc.get("physical_dimensions") or "").strip()
+                    isbns = [str(x) for x in (doc.get("isbn") or [])[:1] if x]
+                    meta = " | ".join(
+                        p
+                        for p in (
+                            f"Tác giả: {aus}" if aus else "",
+                            f"NXB: {pubs}" if pubs else "",
+                            f"Năm XB: {yr}" if yr else "",
+                            f"Số trang: {pg}" if pg else "",
+                            f"Khổ cỡ: {pdim}" if pdim else "",
+                            f"ISBN: {isbns[0]}" if isbns else "",
+                        )
+                        if p
+                    )
+                    if bt:
+                        res.append({"source": "OpenLibrary", "title": bt, "snippet": meta, "link": ""})
+        except Exception:
+            pass
+        return res
+
+    def _from_ppdvn() -> list[dict]:
+        res: list[dict] = []
+        try:
+            pm = lookup_ppdvn(t_clean, timeout=min(1.5, budget))
+            if isinstance(pm, dict) and pm.get("found"):
+                bt = str(pm.get("title") or t_clean).strip()
+                au = str(pm.get("author") or "").strip()
+                pub = str(pm.get("publisher") or "").strip()
+                yr = str(pm.get("publish_year") or "").strip()
+                pg = str(pm.get("page_count") or "").strip()
+                isbn_p = str(pm.get("isbn") or "").strip()
+                meta = " | ".join(
+                    p
+                    for p in (
+                        f"Tác giả: {au}" if au else "",
+                        f"NXB: {pub}" if pub else "",
+                        f"Năm XB: {yr}" if yr else "",
+                        f"Số trang: {pg}" if pg else "",
+                        f"ISBN: {isbn_p}" if isbn_p else "",
+                    )
+                    if p
+                )
+                res.append({"source": "PPDVN", "title": bt, "snippet": meta, "link": ""})
+        except Exception:
+            pass
+        return res
+
+    t_low = t_clean.lower()
+    is_clearly_vn = any(ord(ch) > 127 for ch in t_clean) or any(
+        kw in t_low for kw in ("lop ", "toan ", "ngu van", "vat li", "hoa hoc", "sinh hoc", "lich su", "dia li", "nxb")
+    )
+    raw_results: list[dict] = []
+    pending = {
+        _VN_SEARCH_POOL.submit(_from_tiki),
+        _VN_SEARCH_POOL.submit(_from_gbooks),
+        _VN_SEARCH_POOL.submit(_from_ppdvn),
+    }
+    if not is_clearly_vn:
+        pending.add(_VN_SEARCH_POOL.submit(_from_openlibrary))
+    try:
+        while pending:
+            elapsed = time.time() - t0
+            rem = budget - elapsed
+            if rem <= 0.02 or (elapsed >= 0.25 and len(raw_results) >= 2):
+                break
+            done, pending = wait(pending, timeout=rem, return_when=FIRST_COMPLETED)
+            if not done:
+                break
+            for fut in done:
+                try:
+                    raw_results.extend(fut.result() or [])
+                except Exception:
+                    pass
+    finally:
+        for fut in pending:
+            fut.cancel()
+
+    q_title_norm = _norm(t_clean)
+    q_no_tap = re.sub(r"\btap\s+[123]\b", " ", q_title_norm)
+    q_tokens = {tok for tok in re.findall(r"[a-z0-9]+", q_no_tap) if len(tok) >= 2}
+    g_m = re.findall(r"\b(1[0-2]|[1-9])\b", q_no_tap)
+    q_grade = g_m[0] if g_m else ""
+    pub_norm = _norm(publisher)
+    auth_norm = _norm(author)
+
+    scored: list[tuple[float, dict]] = []
+    seen_titles: set[str] = set()
+    for sn in raw_results:
+        nt = _norm(sn.get("title") or "")
+        if not nt:
+            continue
+        dedup_k = f"{sn.get('source')}::{nt[:60]}"
+        if dedup_k in seen_titles:
+            continue
+        seen_titles.add(dedup_k)
+        sc = _score_vn_snippet(sn, q_title_norm, q_tokens, q_grade, pub_norm, auth_norm)
+        sn_copy = dict(sn)
+        sn_copy["score"] = round(sc, 2)
+        scored.append((sc, sn_copy))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    top_n = [x[1] for x in scored[: max(1, int(max_results or 5))]]
+
+    # Làm giàu chi tiết sản phẩm Tiki hàng đầu (tác giả, NXB, năm XB, số trang, khổ cỡ, ISBN, giá)
+    if top_n and top_n[0].get("source") == "Tiki" and top_n[0].get("product_id"):
+        try:
+            td = _fetch_tiki_product_detail(
+                top_n[0]["product_id"],
+                timeout=0.85,
+                get_fn=_VN_SEARCH_SESSION.get,
+            )
+            if isinstance(td, dict) and td:
+                top_n[0]["detail"] = td
+                extra_parts = [
+                    p
+                    for p in (
+                        f"Tác giả: {td['author']}" if td.get("author") else "",
+                        f"Đồng tác giả: {td['co_authors']}" if td.get("co_authors") else "",
+                        f"Dịch giả: {td['translator']}" if td.get("translator") else "",
+                        f"NXB: {td['publisher']}" if td.get("publisher") else "",
+                        f"Năm XB: {td['publish_year']}" if td.get("publish_year") else "",
+                        f"Số trang: {td['page_count']}" if td.get("page_count") else "",
+                        f"Khổ cỡ: {td['size_cm']} cm" if td.get("size_cm") else "",
+                        f"ISBN: {td['isbn']}" if td.get("isbn") else "",
+                        f"Giá bìa: {td['price_vnd']}đ" if int(td.get("price_vnd") or 0) > 0 else "",
+                    )
+                    if p
+                ]
+                if extra_parts:
+                    top_n[0]["snippet"] = " | ".join(extra_parts)
+        except Exception:
+            pass
+
+    # Fallback DuckDuckGo HTML khi thiếu kết quả hoặc thiếu ISBN / giá bìa
+    comb_sn = _norm(" ".join(f"{x.get('title', '')} {x.get('snippet', '')}" for x in top_n))
+    has_isbn_sn = bool(re.search(r"\b(?:isbn|978\d{10}|979\d{10})\b", comb_sn))
+    has_price_sn = bool(re.search(r"\b(?:gia bia|gia tham khao|gia:|\d{4,6}\s*d\b)", comb_sn))
+    if len(top_n) < 2 or not has_isbn_sn or not has_price_sn:
+        try:
+            import html as _html
+            ddg_q = (
+                f"{t_clean} {publisher} ISBN 978 giá bìa".strip()
+                if is_clearly_vn
+                else f"{t_clean} {author} ISBN dimensions price".strip()
+            )
+            r_ddg = _VN_SEARCH_SESSION.get(
+                "https://html.duckduckgo.com/html/",
+                params={"q": ddg_q},
+                timeout=0.95,
+            )
+            if r_ddg.status_code == 200 and r_ddg.text:
+                titles = re.findall(r'<a[^>]*class="result__a"[^>]*>(.*?)</a>', r_ddg.text, flags=re.S | re.I)
+                snips = re.findall(r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>', r_ddg.text, flags=re.S | re.I)
+                for idx in range(min(3, len(titles))):
+                    t_txt = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", titles[idx]))).strip()
+                    s_txt = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", snips[idx]))).strip() if idx < len(snips) else ""
+                    if t_txt or s_txt:
+                        top_n.append({"source": "DuckDuckGo", "title": t_txt, "snippet": s_txt, "link": "", "score": 0.5})
+        except Exception:
+            pass
+
+    if use_cache and cache_obj is not None and cache_key and top_n:
+        try:
+            cache_obj.put(cache_key, top_n, ttl=30.0 * 86400.0)
+        except Exception:
+            pass
+    return top_n
+
+
+def search_web_snippets_free(
+    title: str,
+    publisher: str = "",
+    author: str = "",
+    curriculum: str = "",
+    timeout: float = 1.6,
+) -> list[dict]:
+    """Alias tương thích ngược gọi Vietnam Book Search API nội bộ."""
+    return vietnam_book_search(
+        title=title,
+        publisher=publisher,
+        author=author,
+        curriculum=curriculum,
+        timeout=timeout,
+        use_cache=False,
+    )
+
+
+def format_web_snippets_for_prompt(snippets: list[dict], max_chars: int = 1800) -> str:
+    """Định dạng danh sách snippet tìm kiếm thành văn bản gọn đưa vào prompt LLM."""
+    if not snippets:
+        return ""
+    lines: list[str] = []
+    total = 0
+    for idx, sn in enumerate(snippets, 1):
+        if not isinstance(sn, dict):
+            continue
+        src = str(sn.get("source") or "Web").strip()
+        title = str(sn.get("title") or "").strip()
+        body = str(sn.get("snippet") or "").strip()
+        line = f"[{idx}] ({src}) {title}" + (f" — {body}" if body else "")
+        line = re.sub(r"\s+", " ", line).strip()
+        if not line:
+            continue
+        if total + len(line) + 1 > max_chars:
+            rem = max_chars - total - 4
+            if rem > 40:
+                lines.append(line[:rem] + "...")
+            break
+        lines.append(line)
+        total += len(line) + 1
+    return "\n".join(lines)
+

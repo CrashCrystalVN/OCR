@@ -4,11 +4,13 @@
 SERIAL_CRITICAL_CMDS = frozenset({
     "1R", "2R", "PASS", "M1R", "M2R", "MPASS", "CANCEL", "PENDING",
     "REJECT_REV", "CONV_OFF", "CONV_PAUSE", "CONV_ON", "ESTOP", "RESET", "CLEAR_QUEUE",
+    "RFID:ON", "RFID:OFF", "RFID_REINIT", "SENSOR_PRESET:OMRON", "SENSOR_PRESET:IR",
 })
 
 _CRITICAL_PREFIXES = (
     "REJECT_REV:", "SET_LIMITS:", "SET_DELAYS:", "S1_DELAY:",
     "S2_DELAY:", "SPEED:", "SWEEP_HOLD:", "REJECT_MS:",
+    "DEBOUNCE:", "SENSOR_DEBOUNCE:", "RFID_COOLDOWN:",
 )
 
 
@@ -29,7 +31,16 @@ def parse_esp_status_line(line: str) -> dict:
         if k == "SENSORS":
             bits = [x.strip() for x in v.split(",")]
             result["sensors"] = bits
-        elif k in ("SPD", "SWEEP", "S1_DELAY", "S2_DELAY", "REJECT_MS"):
+        elif k == "RFID":
+            bits = [x.strip() for x in v.split(",")]
+            if len(bits) >= 2:
+                result["rfid"] = {
+                    "ready": bits[0] == "1",
+                    "enabled": bits[1] == "1",
+                }
+            else:
+                result["rfid"] = v
+        elif k in ("SPD", "SWEEP", "S1_DELAY", "S2_DELAY", "REJECT_MS", "FLT"):
             try:
                 result[k.lower()] = int(v)
             except ValueError:
@@ -66,6 +77,10 @@ def classify_esp_line_event(clean: str) -> tuple:
         return ("state", {"state": msg.split(":", 1)[1]})
     if msg.startswith("SENSORS:"):
         return ("status", parse_esp_status_line(msg))
+    if msg.startswith("RFID:"):
+        return ("rfid", {"uid": msg.split(":", 1)[1].strip().upper()})
+    if msg.startswith("RFID_STATUS:"):
+        return ("rfid_status", parse_esp_status_line(msg))
     if msg.startswith("UNKNOWN_CMD:"):
         return ("unknown_cmd", {"cmd": msg.split(":", 1)[1].strip()})
     return ("other", {"raw": msg})
