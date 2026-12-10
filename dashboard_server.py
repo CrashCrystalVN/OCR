@@ -1421,6 +1421,37 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         meta = blookup.lookup_book_metadata(query, google_books_api_key=gkey)
         return jsonify({"ok": True, "meta": meta})
 
+    @app.get("/api/book-search")
+    def api_vietnam_book_search():
+        q = str(request.args.get("q") or "").strip()
+        if not q:
+            return jsonify({"ok": False, "error": "Thiếu tham số ?q="}), 400
+        pub = str(request.args.get("publisher") or "").strip()
+        auth = str(request.args.get("author") or "").strip()
+        curr = str(request.args.get("curriculum") or "").strip()
+        try:
+            limit = max(1, min(10, int(request.args.get("limit") or 5)))
+        except Exception:
+            limit = 5
+        nocache = str(request.args.get("nocache") or "").strip().lower() in ("1", "true", "yes")
+        t_s = time.time()
+        res = blookup.vietnam_book_search(
+            title=q,
+            publisher=pub,
+            author=auth,
+            curriculum=curr,
+            timeout=1.8,
+            max_results=limit,
+            use_cache=not nocache,
+        )
+        return jsonify({
+            "ok": True,
+            "query": q,
+            "elapsed_ms": int((time.time() - t_s) * 1000),
+            "count": len(res),
+            "results": res,
+        })
+
     # ---------------- SCANS HISTORY, RICH BOOK DOSSIER & VERIFICATION ----------------
     def _decorate_scan(item: dict) -> dict:
         if "metadata" not in item:

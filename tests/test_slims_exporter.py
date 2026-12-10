@@ -148,6 +148,156 @@ class TestSlimsExporter(unittest.TestCase):
                 v = str(ws.cell(row=r, column=c).value or "")
                 self.assertNotIn("#REF!", v)
 
+    def test_sanitize_curriculum_year_bounds(self):
+        import library_digitization as ld
+        self.assertEqual(ld._sanitize_curriculum_year("1994", "ct2006"), "")
+        self.assertEqual(ld._sanitize_curriculum_year("2018", "ct2006"), "2018")
+        self.assertEqual(ld._sanitize_curriculum_year("2015", "ct2018"), "")
+        self.assertEqual(ld._sanitize_curriculum_year("2026", "ct2018"), "2026")
+
+    def test_occluded_kntt_front_cover_matches_invoice(self):
+        import numpy as np
+        import library_digitization as ld
+        dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
+        res = ld.digitize_book_image(
+            img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
+            vision_fn=lambda _im: {
+                "ok": True,
+                "via": "mock",
+                "fields": {
+                    "nhan_de": "Vật lí 10",
+                    "lop": "10",
+                    "bo_sach": "",
+                    "chuong_trinh": "",
+                    "la_sgk": True,
+                },
+            },
+            use_cover_cache=False,
+        )
+        self.assertTrue(res["matched_invoice"])
+        self.assertEqual(res["invoice_code"], "G1HHXL001h26")
+        self.assertEqual(res["author"], "Vũ Văn Hùng")
+        self.assertEqual(res["price_vnd"], 17100)
+        self.assertNotEqual(res["author"], "Lương Duyên Bình")
+
+    def test_ct2006_rejects_1994_and_accepts_web_price(self):
+        import numpy as np
+        import library_digitization as ld
+        dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
+        res = ld.digitize_book_image(
+            img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
+            vision_fn=lambda _im: {
+                "ok": True,
+                "via": "mock",
+                "fields": {
+                    "nhan_de": "Vật lí 10",
+                    "lop": "10",
+                    "chuong_trinh": "ct2006",
+                    "la_sgk": True,
+                },
+            },
+            web_enrich_fn=lambda _im, _init: {
+                "ok": True,
+                "via": "mock_web",
+                "fields": {
+                    "nam_xb": "1994",
+                    "gia_bia": "14000",
+                    "nha_xb": "Nhà xuất bản Giáo dục Việt Nam",
+                },
+            },
+            use_cover_cache=False,
+        )
+        self.assertFalse(res["matched_invoice"])
+        self.assertEqual(res["author"], "Lương Duyên Bình")
+        self.assertEqual(res["publish_year"], "")
+        self.assertEqual(res["price_vnd"], 14000)
+
+    def test_merge_slims_scans_and_export_maubmmoi_no_ref(self):
+        import io
+        import numpy as np
+        from openpyxl import load_workbook
+        import library_digitization as ld
+
+        dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
+        front = ld.digitize_book_image(
+            img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
+            vision_fn=lambda _im: {
+                "ok": True,
+                "via": "mock",
+                "fields": {
+                    "nhan_de": "Vật lí 10",
+                    "lop": "10",
+                    "bo_sach": "Kết nối tri thức với cuộc sống",
+                    "chuong_trinh": "ct2018",
+                    "la_sgk": True,
+                },
+            },
+            use_cover_cache=False,
+        )
+        back = ld.digitize_book_image(
+            img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
+            vision_fn=lambda _im: {
+                "ok": True,
+                "via": "mock",
+                "fields": {
+                    "nhan_de": "Vật lí 10",
+                    "lop": "10",
+                    "isbn": "9786040310927",
+                    "nam_xb": "2026",
+                    "gia_bia": "17100",
+                    "la_sgk": True,
+                },
+            },
+            use_cover_cache=False,
+        )
+        merged = ld.merge_slims_scans(front, back, so_so_dktq="01/NH26-27", copy_count=1)
+        self.assertEqual(merged["isbn"], "9786040310927")
+        self.assertEqual(merged["publish_year"], "2026")
+        self.assertEqual(merged["price_vnd"], 17100)
+        self.assertEqual(merged.get("edition_warning", ""), "")
+
+        xlsx_bytes = sx.export_maubmmoi_xlsx_bytes([merged["slims_record"]])
+        wb = load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+        ws = wb["Sheet1"]
+        headers = [ws.cell(row=4, column=c).value for c in range(1, 32)]
+        self.assertEqual(headers, sx.MAUBMMOI_HEADERS)
+        for c in range(1, 32):
+            v = str(ws.cell(row=5, column=c).value or "")
+            self.assertNotIn("#REF!", v)
+
+    def test_garbled_local_ocr_with_slash_does_not_override_vision_title(self):
+        import numpy as np
+        import library_digitization as ld
+
+        self.assertEqual(ld.parse_cip_text("pan navding / tig cho t&k"), {})
+
+        dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
+        info = ld.digitize_book_image(
+            img_bgr=dummy_img,
+            local_ocr_fn=lambda _im: "pan navding / tig cho t&k",
+            vision_fn=lambda _im: {
+                "ok": True,
+                "via": "mock",
+                "fields": {
+                    "nhan_de": "Toán 10",
+                    "bo_sach": "Chân trời sáng tạo",
+                    "la_sgk": True,
+                    "chuong_trinh": "ct2018",
+                    "nha_xb": "Nhà xuất bản Giáo dục Việt Nam",
+                },
+            },
+            use_cover_cache=False,
+        )
+        self.assertEqual(info["title"], "Toán 10")
+
 
 if __name__ == "__main__":
     unittest.main()

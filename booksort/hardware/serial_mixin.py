@@ -255,6 +255,21 @@ class SerialHardwareMixin:
                 ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_SENSOR_JAM", dbg, {"sensor": sname})
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:254)", __name__, exc_info=True)
+        elif clean.startswith("RFID:"):
+            uid = clean.split(":", 1)[1].strip().upper()
+            if uid:
+                ts_now = time.time()
+                self._last_rfid_uid = uid
+                self._last_rfid_time = ts_now
+                self.log_esp(f"[RFID] Đã quét thẻ UID: {uid}")
+                self.ui_q.put(("rfid_scan", {"uid": uid, "ts": ts_now}))
+                try:
+                    ldb.get_db().log_event(
+                        "INFO", "HARDWARE", "RFID_SCAN",
+                        f"Quét thẻ RFID UID={uid}", {"uid": uid},
+                    )
+                except Exception:
+                    _LOG.debug("Bỏ qua lỗi ghi log RFID (%s)", __name__, exc_info=True)
         elif clean == "STATE:ESTOP":
             self._reject_block_until = 0.0
             self.conveyor_running = False
@@ -311,6 +326,21 @@ class SerialHardwareMixin:
                             hw_info["limits"] = lvals
                     except Exception:
                         _LOG.debug("Bỏ qua lỗi (%s:310)", __name__, exc_info=True)
+                elif part.startswith("FLT:"):
+                    try:
+                        hw_info["flt"] = max(5, min(200, int(part[4:])))
+                    except Exception:
+                        _LOG.debug("Bỏ qua lỗi (%s:flt)", __name__, exc_info=True)
+                elif part.startswith("RFID:"):
+                    try:
+                        rvals = [x.strip() for x in part[5:].split(",")]
+                        if len(rvals) >= 2:
+                            hw_info["rfid"] = {
+                                "ready": rvals[0] == "1",
+                                "enabled": rvals[1] == "1",
+                            }
+                    except Exception:
+                        _LOG.debug("Bỏ qua lỗi (%s:rfid)", __name__, exc_info=True)
                 elif part.startswith("Q:"):
                     qv = part[2:].split(",")
                     if len(qv) >= 2:

@@ -1947,7 +1947,7 @@ class ModernBookSortApp(
                       command=self._save_servo_limits).grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
         # Card 4: Cảm biến IR & Cực tính
-        c4 = self._make_card(page, "Giám sát 3 Cảm biến IR (Debounce 25ms)", 1, 1)
+        c4 = self._make_card(page, "Giám sát Cảm biến (IR / Omron E3Z-LS61) & RFID MFRC522", 1, 1)
         srow = ctk.CTkFrame(c4, fg_color="transparent")
         srow.pack(fill="x", padx=14, pady=10)
         srow.grid_columnconfigure((0, 1, 2), weight=1)
@@ -1970,6 +1970,41 @@ class ModernBookSortApp(
         self.btn_pol_low = ctk.CTkButton(prow, text="Active LOW", width=0, corner_radius=9, fg_color=C_SURFACE,
                                          hover_color=C_HOVER, command=lambda: self.send_cmd("POLARITY:LOW"))
         self.btn_pol_low.grid(row=0, column=2, sticky="ew", padx=(4, 0))
+
+        preset_row = ctk.CTkFrame(c4, fg_color="transparent")
+        preset_row.pack(fill="x", padx=14, pady=(0, 6))
+        preset_row.grid_columnconfigure((0, 1), weight=1)
+        ctk.CTkButton(
+            preset_row, text="Preset Omron E3Z-LS61", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: (self.send_cmd("SENSOR_PRESET:OMRON"), self.send_cmd("STATUS")),
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        ctk.CTkButton(
+            preset_row, text="Preset IR thường", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: (self.send_cmd("SENSOR_PRESET:IR"), self.send_cmd("STATUS")),
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        deb_row = ctk.CTkFrame(c4, fg_color="transparent")
+        deb_row.pack(fill="x", padx=14, pady=2)
+        ctk.CTkLabel(deb_row, text="Lọc nhiễu (Debounce)", width=118, anchor="w", text_color=C_MUTED,
+                     font=ctk.CTkFont("Segoe UI", 11)).pack(side="left")
+        init_deb = min(100, max(5, int(getattr(self, "sensor_debounce_ms", 25))))
+        self.debounce_lbl = ctk.CTkLabel(deb_row, text=f"{init_deb} ms", width=58,
+                                         font=ctk.CTkFont("Consolas", 11, "bold"), text_color=C_EMERALD)
+        self.debounce_lbl.pack(side="right")
+
+        def _on_debounce_ms(v):
+            ms = int(round(v))
+            if ms == getattr(self, "sensor_debounce_ms", 25):
+                return
+            self.sensor_debounce_ms = ms
+            self.debounce_lbl.configure(text=f"{ms} ms")
+            self._debounce_ui("sensor_debounce_ms", 250, lambda val=ms: self.send_cmd(f"DEBOUNCE:{val}"))
+
+        self.debounce_slider = ctk.CTkSlider(deb_row, from_=5, to=100, number_of_steps=19,
+                                             button_color=C_EMERALD, progress_color=C_EMERALD,
+                                             command=_on_debounce_ms)
+        self.debounce_slider.set(init_deb)
+        self.debounce_slider.pack(side="left", fill="x", expand=True, padx=6)
 
         # Chỉnh độ trễ từ lúc Cảm biến 1 (Ngăn 1) & Cảm biến 2 (Ngăn 2) kích tới khi gạt
         ctk.CTkFrame(c4, height=1, fg_color=C_BORDER).pack(fill="x", padx=14, pady=(2, 8))
@@ -2042,6 +2077,28 @@ class ModernBookSortApp(
         ctk.CTkButton(d_btns, text="Lưu trễ vào Flash ESP32", width=0, corner_radius=9, fg_color=C_INDIGO,
                       hover_color=C_INDIGO_H, font=ctk.CTkFont("Segoe UI", 11, "bold"),
                       command=self._save_sensor_delays).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        ctk.CTkFrame(c4, height=1, fg_color=C_BORDER).pack(fill="x", padx=14, pady=(2, 8))
+        self.rfid_status_lbl = ctk.CTkLabel(
+            c4, text="RFID MFRC522: Chờ ESP32 | UID: —",
+            font=ctk.CTkFont("Consolas", 11, "bold"), text_color=C_MUTED, anchor="w",
+        )
+        self.rfid_status_lbl.pack(fill="x", padx=14, pady=(0, 6))
+        rfid_btns = ctk.CTkFrame(c4, fg_color="transparent")
+        rfid_btns.pack(fill="x", padx=14, pady=(0, 12))
+        rfid_btns.grid_columnconfigure((0, 1, 2), weight=1)
+        ctk.CTkButton(
+            rfid_btns, text="Bật RFID", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: (self.send_cmd("RFID:ON"), self.send_cmd("STATUS")),
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        ctk.CTkButton(
+            rfid_btns, text="Tắt RFID", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: (self.send_cmd("RFID:OFF"), self.send_cmd("STATUS")),
+        ).grid(row=0, column=1, sticky="ew", padx=3)
+        ctk.CTkButton(
+            rfid_btns, text="Khởi tạo lại", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: (self.send_cmd("RFID_REINIT"), self.send_cmd("STATUS")),
+        ).grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
     def _make_card(self, parent, title, row, col):
         card = ctk.CTkFrame(parent, fg_color=C_CARD, corner_radius=16,
@@ -3249,6 +3306,26 @@ class ModernBookSortApp(
         except Exception as exc:
             self.slims_year_lbl.configure(text=f"Lỗi tải thống kê: {exc}")
 
+    def _write_slims_export_file(self, path: str, data: bytes, title: str, ok_msg: str, open_file: bool = False):
+        try:
+            with open(path, "wb") as f:
+                f.write(data)
+        except PermissionError:
+            messagebox.showerror(
+                title,
+                f"Không thể ghi đè tệp vì tệp đang được mở ở ứng dụng khác:\n{path}\n\nVui lòng đóng Excel / trình xem PDF rồi thử lại.",
+            )
+            return
+        except Exception as exc:
+            messagebox.showerror(title, f"Lỗi khi xuất tệp:\n{exc}")
+            return
+        if open_file:
+            try:
+                os.startfile(path)
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi mở tệp (%s)", path, exc_info=True)
+        messagebox.showinfo(title, ok_msg)
+
     def _slims_export_xlsx(self):
         import slims_exporter as sx
         p = filedialog.asksaveasfilename(
@@ -3261,9 +3338,7 @@ class ModernBookSortApp(
             return
         biblio_rows, dkcb_rows = self._get_slims_rows_for_export()
         data = sx.export_slims_xlsx_bytes(biblio_rows, dkcb_rows, include_19_row_sheet=True)
-        with open(p, "wb") as f:
-            f.write(data)
-        messagebox.showinfo("Xuất Excel SLiMS", f"Đã lưu file Excel 3 sheet:\n{p}")
+        self._write_slims_export_file(p, data, "Xuất Excel SLiMS", f"Đã lưu file Excel 3 sheet:\n{p}")
 
     def _slims_export_maubmmoi_xlsx(self):
         import slims_exporter as sx
@@ -3277,9 +3352,7 @@ class ModernBookSortApp(
             return
         biblio_rows, _ = self._get_slims_rows_for_export()
         data = sx.export_maubmmoi_xlsx_bytes(biblio_rows)
-        with open(p, "wb") as f:
-            f.write(data)
-        messagebox.showinfo("Xuất Mẫu 31 cột", f"Đã lưu {len(biblio_rows)} đầu sách theo mẫu MAUBMMOI:\n{p}")
+        self._write_slims_export_file(p, data, "Xuất Mẫu 31 cột", f"Đã lưu {len(biblio_rows)} đầu sách theo mẫu MAUBMMOI:\n{p}")
 
     def _slims_export_marc21(self):
         import library_standards as lstd
@@ -3293,9 +3366,7 @@ class ModernBookSortApp(
             return
         biblio_rows, _ = self._get_slims_rows_for_export()
         data = lstd.export_marc21_bytes(biblio_rows)
-        with open(p, "wb") as f:
-            f.write(data)
-        messagebox.showinfo("Xuất MARC21", f"Đã lưu {len(biblio_rows)} biểu ghi MARC21:\n{p}")
+        self._write_slims_export_file(p, data, "Xuất MARC21", f"Đã lưu {len(biblio_rows)} biểu ghi MARC21:\n{p}")
 
     def _slims_export_labels_pdf(self):
         import library_digitization as ld
@@ -3309,13 +3380,7 @@ class ModernBookSortApp(
             return
         _, dkcb_rows = self._get_slims_rows_for_export()
         pdf_bytes = ld.generate_spine_labels_pdf(dkcb_rows[:120])
-        with open(p, "wb") as f:
-            f.write(pdf_bytes)
-        try:
-            os.startfile(p)
-        except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:3338)", __name__, exc_info=True)
-        messagebox.showinfo("In Nhãn gáy PDF", f"Đã tạo file PDF nhãn gáy:\n{p}")
+        self._write_slims_export_file(p, pdf_bytes, "In Nhãn gáy PDF", f"Đã tạo file PDF nhãn gáy:\n{p}", open_file=True)
 
     # ============================ ĐIỀU HƯỚNG & SỰ KIỆN UI ============================
     def _switch_page(self, key):
@@ -5014,6 +5079,35 @@ class ModernBookSortApp(
                         lvals = info["limits"]
                         for sl, val in zip((self.s1_c, self.s1_o, self.s2_c, self.s2_o), lvals):
                             sl.set(val)
+                    if "flt" in info and hasattr(self, "debounce_lbl") and hasattr(self, "debounce_slider"):
+                        flt = max(5, min(100, int(info["flt"])))
+                        self.sensor_debounce_ms = flt
+                        self.debounce_lbl.configure(text=f"{flt} ms")
+                        self.debounce_slider.set(flt)
+                    if "rfid" in info and isinstance(info["rfid"], dict):
+                        r_ready = bool(info["rfid"].get("ready"))
+                        r_en = bool(info["rfid"].get("enabled"))
+                        self.rfid_ready = r_ready
+                        self.rfid_enabled = r_en
+                        if hasattr(self, "rfid_status_lbl"):
+                            last_uid = getattr(self, "last_rfid_uid", "") or "—"
+                            if r_ready and r_en:
+                                r_txt, r_col = f"RFID MFRC522: Sẵn sàng | UID: {last_uid}", C_EMERALD
+                            elif r_ready and not r_en:
+                                r_txt, r_col = f"RFID MFRC522: Đang tắt | UID: {last_uid}", C_AMBER
+                            else:
+                                r_txt, r_col = f"RFID MFRC522: Chưa kết nối | UID: {last_uid}", C_ROSE
+                            self.rfid_status_lbl.configure(text=r_txt, text_color=r_col)
+                elif kind == "rfid_scan":
+                    uid = str((payload or {}).get("uid") or "").strip()
+                    if uid:
+                        self.last_rfid_uid = uid
+                        if hasattr(self, "rfid_status_lbl"):
+                            self.rfid_status_lbl.configure(
+                                text=f"RFID MFRC522: Sẵn sàng | UID: {uid}",
+                                text_color=C_EMERALD,
+                            )
+                        self.bin_badge.configure(text=f"RFID: {uid}", fg_color=C_SKY, text_color="#FFFFFF")
                 elif kind == "badge":
                     self.bin_badge.configure(text=payload[0], fg_color=payload[1], text_color="#FFFFFF")
                 elif kind == "result":

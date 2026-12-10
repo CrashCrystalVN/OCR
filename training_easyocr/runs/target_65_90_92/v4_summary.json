@@ -1,0 +1,19 @@
+{
+  "baseline_v3": {
+    "ex_1": 73.18181818181819,
+    "ch_1": 92.52180087242434,
+    "g4_pct": 88.63636363636364,
+    "g4_ok": 78,
+    "g4_tot": 88
+  },
+  "best_v4": {
+    "ep": 0,
+    "ex_1": 73.18181818181819,
+    "ch_1": 92.52180087242434,
+    "g4_pct": 88.63636363636364,
+    "g4_ok": 78,
+    "g4_tot": 88,
+    "path": "C:\\Users\\huy83\\Downloads\\OCR\\training_easyocr\\runs\\target_65_90_92\\best_v3.pth",
+    "improved": false
+  }
+}

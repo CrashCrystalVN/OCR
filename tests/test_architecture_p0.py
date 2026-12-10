@@ -112,6 +112,44 @@ class TestArchitectureP0(unittest.TestCase):
         self.assertEqual(ev_type, "status")
         self.assertEqual(ev_data["spd"], 68)
 
+    def test_ocr2_rfid_and_omron_protocol(self):
+        import queue
+        from booksort.hardware.serial_mixin import SerialHardwareMixin
+
+        for cmd in ("RFID:ON", "RFID:OFF", "RFID_REINIT", "SENSOR_PRESET:OMRON", "SENSOR_PRESET:IR", "DEBOUNCE:15", "RFID_COOLDOWN:1500"):
+            self.assertTrue(is_critical_serial_cmd(cmd), f"Expected critical cmd: {cmd}")
+
+        parsed = parse_esp_status_line("SENSORS:0,1,0|POL:LOW|CONV:OFF|SPD:68|SWEEP:380|FLT:15|RFID:1,1")
+        self.assertEqual(parsed["flt"], 15)
+        self.assertEqual(parsed["rfid"], {"ready": True, "enabled": True})
+
+        self.assertEqual(classify_esp_line_event("RFID:A1B2C3D4"), ("rfid", {"uid": "A1B2C3D4"}))
+        ev_type, ev_data = classify_esp_line_event("RFID_STATUS:READY=1|EN=1")
+        self.assertEqual(ev_type, "rfid_status")
+        self.assertIsInstance(ev_data, dict)
+
+        class _DummySerialApp(SerialHardwareMixin):
+            def __init__(self):
+                self.ui_q = queue.Queue()
+                self.logs = []
+
+            def log_esp(self, msg):
+                self.logs.append(msg)
+
+        app = _DummySerialApp()
+        app._on_esp_line("RFID:a1b2c3d4")
+        self.assertEqual(app._last_rfid_uid, "A1B2C3D4")
+        q_items = []
+        while not app.ui_q.empty():
+            q_items.append(app.ui_q.get_nowait())
+        self.assertTrue(any(k == "rfid_scan" and p.get("uid") == "A1B2C3D4" for k, p in q_items))
+
+        app._on_esp_line("SENSORS:0,0,0|POL:LOW|CONV:OFF|SPD:68|FLT:15|RFID:1,1")
+        hw_items = [p for k, p in iter(lambda: app.ui_q.get_nowait() if not app.ui_q.empty() else None, None) if k == "hw_status"]
+        self.assertTrue(hw_items)
+        self.assertEqual(hw_items[-1]["flt"], 15)
+        self.assertEqual(hw_items[-1]["rfid"], {"ready": True, "enabled": True})
+
     def test_library_db_sync_legacy_prunes_events_to_1000(self):
         with tempfile.TemporaryDirectory() as td:
             db_path = os.path.join(td, "test_lib.db")
