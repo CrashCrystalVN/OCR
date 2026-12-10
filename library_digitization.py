@@ -536,21 +536,29 @@ def parse_cip_text(raw_text: str) -> dict:
     return out
 
 
-_KNTT_CHIEF_AUTHORS = (
-    (("toan", "dai so", "hinh hoc"), "Hà Huy Khoái"),
-    (("ngu van",), "Bùi Mạnh Hùng"),
-    (("vat li", "vat ly"), "Vũ Văn Hùng"),
-    (("hoa hoc",), "Lê Kim Long"),
-    (("sinh hoc",), "Phạm Văn Lập"),
-    (("lich su",), "Vũ Minh Giang"),
-    (("dia li", "dia ly"), "Lê Huỳnh"),
-    (("kinh te", "phap luat", "gdkt"), "Nguyễn Thị Toan"),
-    (("tin hoc",), "Phạm Thế Long"),
-    (("cong nghe",), "Lê Huy Hoàng"),
-    (("tieng anh", "global success"), "Hoàng Văn Vân"),
-    (("quoc phong", "an ninh", "gdqp"), "Nguyễn Thiện Minh"),
-    (("trai nghiem", "huong nghiep", "hdtn"), "Lưu Thu Thủy"),
-    (("the chat", "giao duc the chat", "gdtc"), "Trịnh Hữu Lộc"),
+_KNTT_CATALOG: tuple[dict[str, Any], ...] = (
+    # Khối mục đặc thù (khớp cụ thể theo phân môn / khối lớp trước)
+    {"kws": ("kinh te", "phap luat", "gdkt"), "grades": ("11", "12"), "chief": "Nguyễn Minh Đoan", "co": "Trần Thị Mai Phương"},
+    {"kws": ("kinh te", "phap luat", "gdkt"), "grades": ("10",), "chief": "Trần Thị Mai Phương", "co": "Nguyễn Hà An, Phạm Thị Kim Dung, Nguyễn Thị Toan"},
+    {"kws": ("kinh te", "phap luat", "gdkt"), "grades": (), "chief": "Trần Thị Mai Phương", "co": ""},
+    {"kws": ("the chat", "giao duc the chat", "gdtc"), "sub_kws": ("cau long",), "chief": "Nguyễn Duy Quyết", "co": "Ngô Việt Hoàn"},
+    {"kws": ("the chat", "giao duc the chat", "gdtc"), "sub_kws": ("bong da",), "chief": "Nguyễn Duy Quyết", "co": "Hồ Đắc Sơn"},
+    {"kws": ("the chat", "giao duc the chat", "gdtc"), "sub_kws": ("bong ro", "bong chuyen"), "chief": "Trịnh Hữu Lộc", "co": "Nguyễn Văn Hùng"},
+    {"kws": ("the chat", "giao duc the chat", "gdtc"), "grades": (), "chief": "Trịnh Hữu Lộc", "co": ""},
+    {"kws": ("cong nghe",), "sub_kws": ("trong trot",), "chief": "Lê Huy Hoàng", "co": "Đồng Huy Giới"},
+    # Khối mục chung theo môn học (lớp 10, 11, 12)
+    {"kws": ("toan", "dai so", "hinh hoc"), "chief": "Hà Huy Khoái", "co": "Cung Thế Anh, Trần Văn Tấn, Đặng Hùng Thắng"},
+    {"kws": ("ngu van",), "chief": "Bùi Mạnh Hùng", "co": ""},
+    {"kws": ("vat li", "vat ly"), "chief": "Vũ Văn Hùng", "co": "Bùi Gia Thịnh"},
+    {"kws": ("hoa hoc",), "chief": "Lê Kim Long", "co": "Đặng Xuân Thư"},
+    {"kws": ("sinh hoc",), "chief": "Phạm Văn Lập", "co": ""},
+    {"kws": ("lich su",), "chief": "Vũ Minh Giang", "co": ""},
+    {"kws": ("dia li", "dia ly"), "chief": "Lê Huỳnh", "co": ""},
+    {"kws": ("tin hoc",), "chief": "Phạm Thế Long", "co": "Đào Kiến Quốc"},
+    {"kws": ("cong nghe",), "chief": "Lê Huy Hoàng", "co": ""},
+    {"kws": ("tieng anh", "global success"), "chief": "Hoàng Văn Vân", "co": ""},
+    {"kws": ("quoc phong", "an ninh", "gdqp"), "chief": "Nguyễn Thiện Minh", "co": ""},
+    {"kws": ("trai nghiem", "huong nghiep", "hdtn"), "chief": "Lưu Thu Thủy", "co": "Nguyễn Thanh Bình"},
 )
 
 
@@ -582,17 +590,29 @@ def _lookup_ct2006_chief_author(title: str, subject: str = "") -> str:
     return ""
 
 
-def _lookup_kntt_chief_author(title: str, subject: str = "", series: str = "") -> str:
-    """Tra cứu Tổng Chủ biên chuẩn CT 2018 cho bộ SGK Kết nối tri thức với cuộc sống / Global Success."""
+def _lookup_kntt_catalog_entry(title: str, subject: str = "", series: str = "") -> dict[str, str]:
+    """Tra cứu Tổng Chủ biên & Đồng Chủ biên chuẩn CT 2018 theo bảng dữ liệu (không hard-code if/else)."""
     norm_all = sx._norm_text(f"{title} {subject} {series}")
     if "ket noi tri thuc" not in norm_all and "global success" not in norm_all:
-        return ""
+        return {"chief": "", "co": ""}
     if any(k in norm_all for k in ("truyen", "tieu thuyet")):
-        return ""
-    for kws, chief in _KNTT_CHIEF_AUTHORS:
-        if any(kw in norm_all for kw in kws):
-            return chief
-    return ""
+        return {"chief": "", "co": ""}
+    for entry in _KNTT_CATALOG:
+        if not any(kw in norm_all for kw in entry["kws"]):
+            continue
+        sub_kws = entry.get("sub_kws") or ()
+        if sub_kws and not any(sk in norm_all for sk in sub_kws):
+            continue
+        grades = entry.get("grades") or ()
+        if grades and not any(re.search(rf"\b{re.escape(g)}\b", norm_all) for g in grades):
+            continue
+        return {"chief": entry["chief"], "co": entry.get("co", "")}
+    return {"chief": "", "co": ""}
+
+
+def _lookup_kntt_chief_author(title: str, subject: str = "", series: str = "") -> str:
+    """Tra cứu Tổng Chủ biên chuẩn CT 2018 cho bộ SGK Kết nối tri thức với cuộc sống / Global Success."""
+    return _lookup_kntt_catalog_entry(title, subject=subject, series=series)["chief"]
 
 
 def _parse_price_vnd_safe(raw) -> int:
@@ -722,6 +742,7 @@ def digitize_book_image(
     web_enrich_fn=None,
     use_cover_cache: bool = False,
     on_partial=None,
+    local_ocr_fn=None,
 ) -> dict:
     """
     Hợp nhất nhận diện Bìa (Vision AI) + Mã vạch ISBN-13 + Văn bản trang CIP + Hóa đơn + Tra cứu ngoài
@@ -783,12 +804,32 @@ def digitize_book_image(
         except Exception:
             barcode_fast_path = False
 
+    local_fast_path = False
+    if img_bgr is not None and not barcode_fast_path and not str(ocr_text or "").strip() and callable(local_ocr_fn):
+        try:
+            lres = local_ocr_fn(img_bgr)
+            if isinstance(lres, dict):
+                ltxt = str(lres.get("text") or "").strip()
+            else:
+                ltxt = str(lres or "").strip()
+            if ltxt:
+                ocr_text = ltxt
+                cip = parse_cip_text(ocr_text)
+                lnorm = sx._norm_text(ltxt)
+                has_ct18_kw = any(k in lnorm for k in ("ket noi tri thuc", "chan troi sang tao", "canh dieu", "global success", "friends global", "i learn smart"))
+                if has_ct18_kw and invoice_items is not None:
+                    inv_pre = sx.match_scanned_book_to_invoice(ltxt, invoice_items)
+                    if inv_pre and int(inv_pre.get("price") or 0) > 0:
+                        local_fast_path = True
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi local_ocr_fn", exc_info=True)
+
     vision_fields: dict[str, Any] = {}
     vision_used = False
     vision_grounded = False
-    vision_via = "ISBN Barcode Fast-Path" if barcode_fast_path else ""
+    vision_via = "ISBN Barcode Fast-Path" if barcode_fast_path else ("Local RapidOCR + Hóa đơn" if local_fast_path else "")
     vision_ms = 0
-    if img_bgr is not None and vision_fn is not None and not barcode_fast_path:
+    if img_bgr is not None and vision_fn is not None and not barcode_fast_path and not local_fast_path:
         try:
             vres = vision_fn(img_bgr) or {}
             if isinstance(vres, dict) and vres.get("ok") and isinstance(vres.get("fields"), dict):
@@ -834,7 +875,8 @@ def digitize_book_image(
         v_curr == "ct2006"
         or has_ct2006_marker
         or (
-            vision_used
+            v_year.isdigit()
+            and int(v_year) <= 2021
             and v_is_tb is True
             and not v_series
             and not has_ct2018_series
@@ -959,8 +1001,6 @@ def digitize_book_image(
             not has_fast_author
             or not has_fast_pub
             or not v_year
-            or not pre_has_ddc
-            or (not pre_has_page and not isbn)
             or (invoice_items is not None and v_price <= 0 and not inv_has_price and not is_ct2006)
         )
     )
@@ -1080,26 +1120,29 @@ def digitize_book_image(
     cov_auth = str(vision_fields.get("tac_gia_chinh") or "").strip()
     if cov_auth and publisher and sx._norm_text(cov_auth) == sx._norm_text(publisher):
         cov_auth = ""
-    kntt_auth = "" if is_ct2006 else _lookup_kntt_chief_author(final_title_raw, subject=v_subject, series=v_series)
+    kntt_entry = {"chief": "", "co": ""} if is_ct2006 else _lookup_kntt_catalog_entry(final_title_raw, subject=v_subject, series=v_series)
+    kntt_auth = kntt_entry["chief"]
     ct2006_auth = _lookup_ct2006_chief_author(final_title_raw, subject=v_subject) if is_ct2006 else ""
     cat_auth = str(ext_meta.get("author") or "").strip()
     ai_auth = str(vision_fields.get("tac_gia_goi_y") or "").strip()
     if cip_auth:
         raw_author, author_source = cip_auth, "cip"
-    elif cov_auth:
-        raw_author, author_source = cov_auth, "cover"
     elif ct2006_auth:
         raw_author, author_source = ct2006_auth, "ct2006_sgk"
     elif kntt_auth:
         raw_author, author_source = kntt_auth, "kntt_ct2018"
+    elif cov_auth:
+        raw_author, author_source = cov_auth, "cover"
     elif cat_auth:
         raw_author, author_source = cat_auth, "catalog_lookup"
     elif ai_auth:
         raw_author, author_source = ai_auth, "ai_cover_match"
     else:
         raw_author, author_source = "", ""
-    if author_source == "kntt_ct2018":
-        raw_co_authors = cip.get("co_authors", "") or str(vision_fields.get("dong_tac_gia") or "").strip() or str(ext_meta.get("co_authors") or "").strip()
+    if author_source in ("kntt_ct2018", "ct2006_sgk"):
+        raw_co_authors = cip.get("co_authors", "") or str(vision_fields.get("dong_tac_gia") or "").strip() or str(ext_meta.get("co_authors") or "").strip() or kntt_entry.get("co", "")
+        if cov_auth and sx._norm_text(cov_auth) != sx._norm_text(raw_author) and sx._norm_text(cov_auth) not in sx._norm_text(raw_co_authors):
+            raw_co_authors = f"{cov_auth}, {raw_co_authors}".strip(", ") if raw_co_authors else cov_auth
     else:
         raw_co_authors = cip.get("co_authors", "") or str(vision_fields.get("dong_tac_gia") or "").strip() or str(ext_meta.get("co_authors") or "").strip() or str(vision_fields.get("dong_tac_gia_goi_y") or "").strip()
     raw_author, co_authors = lstd.extract_primary_author(raw_author, raw_co_authors)
@@ -1195,9 +1238,17 @@ def digitize_book_image(
         eff_size_cm = re.sub(r"\s*cm\s*$", "", eff_size_cm, flags=re.I).strip()
     if not ddc:
         ddc = sx.infer_ddc_code(final_title_raw or clean_title, v_subject, f"{v_category} {raw_author}".strip())
+    if ddc:
+        std_bin_13 = sx.classify_standard_13_bins(
+            final_title_raw or clean_title,
+            subject=v_subject,
+            category=v_category,
+            ddc=ddc,
+            is_textbook=is_tb_flag,
+        )
     author_info = lstd.format_aacr2_author(raw_author)
     is_foreign_auth = bool(vision_fields.get("tac_gia_ngoai")) or bool(author_info.get("is_foreign"))
-    row_19 = lstd.classify_19_rows(final_title_raw or clean_title, subject=v_subject, category=v_category, ddc=ddc)
+    row_19 = lstd.classify_19_rows(final_title_raw or clean_title, subject=v_subject, category=v_category, ddc=ddc, author=raw_author)
     imp_yr, sch_yr = lstd.infer_school_year(
         date_str=hdr.get("invoice_date", "") if inv_match else "",
         so_so_dktq=so_so_dktq,
@@ -1216,34 +1267,29 @@ def digitize_book_image(
     except Exception:
         _shelf_detail = ""
 
+    _PUBLISH_PLACE_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("TP. Hồ Chí Minh", ("ho chi minh", "tphcm", "tp hcm", "nxb tre", "nha xuat ban tre", "tong hop", "van nghe", "saigon")),
+        ("Đà Nẵng", ("da nang",)),
+        ("Huế", ("hue", "thuan hoa")),
+        ("Cần Thơ", ("can tho",)),
+        ("Hải Phòng", ("hai phong",)),
+        ("Nghệ An", ("nghe an",)),
+        ("Oxford", ("oxford",)),
+        ("Cambridge", ("cambridge",)),
+        ("New York", ("wiley", "mcgraw", "harper", "penguin", "random house", "simon", "norton", "macmillan", "scribner", "holt", "putnam")),
+        ("Boston", ("mit press", "addison", "allyn", "cengage", "course technology", "harvard")),
+        ("London", ("routledge", "taylor", "bloomsbury", "puffin", "pan macmillan", "wordsworth")),
+        ("Paris", ("flammarion",)),
+    )
+
+
     def _infer_publish_place(pub_str: str) -> str:
         np = sx._norm_text(pub_str)
         if not np:
             return ""
-        if any(k in np for k in ("ho chi minh", "tphcm", "tp hcm", "nxb tre", "nha xuat ban tre", "tong hop", "van nghe", "saigon")):
-            return "TP. Hồ Chí Minh"
-        if "da nang" in np:
-            return "Đà Nẵng"
-        if "hue" in np or "thuan hoa" in np:
-            return "Huế"
-        if "can tho" in np:
-            return "Cần Thơ"
-        if "hai phong" in np:
-            return "Hải Phòng"
-        if "nghe an" in np:
-            return "Nghệ An"
-        if "oxford" in np:
-            return "Oxford"
-        if "cambridge" in np:
-            return "Cambridge"
-        if any(k in np for k in ("wiley", "mcgraw", "harper", "penguin", "random house", "simon", "norton", "macmillan", "scribner", "holt", "putnam")):
-            return "New York"
-        if any(k in np for k in ("mit press", "addison", "allyn", "cengage", "course technology", "harvard")):
-            return "Boston"
-        if any(k in np for k in ("routledge", "taylor", "bloomsbury", "puffin", "pan macmillan", "wordsworth")):
-            return "London"
-        if "flammarion" in np:
-            return "Paris"
+        for place, kws in _PUBLISH_PLACE_MAP:
+            if any(k in np for k in kws):
+                return place
         return "H."
 
     eff_pub_place = cip.get("publish_place") or str(vision_fields.get("noi_xb") or "").strip() or w_pub_place or _infer_publish_place(publisher)
@@ -1579,6 +1625,85 @@ def generate_spine_labels_pdf(
     out = doc.tobytes()
     doc.close()
     return out
+
+
+def save_slims_book_to_db(
+    db: Any,
+    info: dict,
+    dkcb_alloc: dict | None = None,
+    source: str = "desktop_slims_scan",
+    copy_count: int = 1,
+) -> dict | None:
+    """Chuẩn hóa hồ sơ SLiMS, đồng bộ ĐKCB/Cutter/DDC và lưu vào SQLite (tự fallback khi trùng ISBN)."""
+    if db is None or not isinstance(info, dict) or not str(info.get("title") or "").strip():
+        return None
+    import library_standards as lstd
+
+    title = str(info["title"]).strip()
+    author = str(info.get("author") or "").strip()
+    co_authors = str(info.get("co_authors") or "").strip()
+    publisher = str(info.get("publisher") or "").strip()
+    pub_year_raw = str(info.get("publish_year") or "").strip()
+    page_raw = str(info.get("page_count") or "").strip()
+    ddc = str(info.get("ddc") or "").strip()
+    price_raw = str(info.get("price_vnd") or "").strip()
+    price_val = int(price_raw) if price_raw.isdigit() else None
+    cnt = max(1, int(copy_count or 1))
+
+    if isinstance(dkcb_alloc, dict) and dkcb_alloc.get("dkcb_first"):
+        dkcb_first = str(dkcb_alloc["dkcb_first"]).strip().upper()
+        dkcb_range = str(dkcb_alloc.get("dkcb_range") or sx.format_dkcb_range(dkcb_first, cnt)).strip()
+        info["dkcb_scanned"] = dkcb_first
+    else:
+        dkcb_first = str(info.get("dkcb_scanned") or "").strip().upper()
+        dkcb_range = sx.format_dkcb_range(dkcb_first, cnt) if dkcb_first else ""
+
+    rec = info.get("slims_record")
+    if isinstance(rec, dict):
+        if dkcb_first:
+            rec["Mã ĐKCB"] = dkcb_first
+            rec["Mã Đoạn"] = dkcb_range
+        rec["Nhan đề (Tên sách)"] = title
+        rec["Mã hóa tên sách"] = sx.make_title_cutter(title)
+        rec["Tác giả chính"] = author
+        rec["Đồng tác giả"] = co_authors
+        rec["Mã hóa T.Giả"] = lstd.vn_cutter_code(author, mode="author") if author else ""
+        rec["Nhà XB"] = publisher
+        rec["Năm XB"] = pub_year_raw
+        rec["Số trang"] = page_raw
+        if ddc:
+            rec["Mã P.Loại"] = ddc
+        rec["Giá Bìa"] = price_val if price_val is not None else ""
+        rec["Số bản"] = cnt
+        info["isbd_card"] = lstd.format_isbd_card(rec, isbn=str(info.get("isbn") or ""))
+        row19 = info.get("standard_row_19") or {}
+        info["marc21_mrk"] = lstd.build_marc21_text(
+            rec,
+            isbn=str(info.get("isbn") or ""),
+            bbk_code=row19.get("bbk_code", ""),
+            row_19_id=row19.get("row_id", 19),
+        )
+
+    payload = {
+        "isbn": str(info.get("isbn") or "").strip() or None,
+        "title": title,
+        "author": author,
+        "publisher": publisher,
+        "publish_year": int(pub_year_raw) if pub_year_raw.isdigit() else None,
+        "price_vnd": price_val,
+        "page_count": int(page_raw) if page_raw.isdigit() else None,
+        "shelf_location": str(info.get("shelf_location_detail") or info.get("shelf_location") or "").strip(),
+        "total_copies": cnt,
+        "available_copies": cnt,
+        "slims_json": rec if isinstance(rec, dict) else {},
+        "source": source,
+    }
+    try:
+        return db.create_book(payload)
+    except Exception:
+        _LOG.debug("create_book trùng ISBN hoặc lỗi ràng buộc, thử lưu không ISBN", exc_info=True)
+        payload["isbn"] = None
+        return db.create_book(payload)
 
 
 if __name__ == "__main__":

@@ -444,6 +444,38 @@ class TestLibraryDigitization(unittest.TestCase):
         self.assertEqual(called["lookup"], 0)
         self.assertEqual(called["web"], 0)
 
+    def test_save_slims_book_to_db_duplicate_isbn_fallback(self):
+        import tempfile
+        import os
+        import library_db as ldb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = ldb.LibraryDB(os.path.join(tmp, "test.db"))
+            try:
+                info1 = {
+                    "isbn": "9786041234567",
+                    "title": "Tôi thấy hoa vàng trên cỏ xanh",
+                    "author": "Nguyễn Nhật Ánh",
+                    "publisher": "NXB Trẻ",
+                    "publish_year": "2018",
+                    "price_vnd": 85000,
+                    "page_count": "368",
+                    "ddc": "895.922",
+                    "shelf_location_detail": "Kệ K - Tầng 2 - Ô 1",
+                    "slims_record": {"Nhan đề (Tên sách)": "Tôi thấy hoa vàng trên cỏ xanh"},
+                    "standard_row_19": {"row_id": "D18", "bbk_code": "K"},
+                }
+                b1 = ld.save_slims_book_to_db(db, info1, dkcb_alloc={"dkcb_first": "VH00001", "dkcb_range": "(00001)"})
+                info2 = dict(info1, slims_record=dict(info1["slims_record"]))
+                b2 = ld.save_slims_book_to_db(db, info2, dkcb_alloc={"dkcb_first": "VH00002", "dkcb_range": "(00002)"})
+                self.assertIsNotNone(b1["id"])
+                self.assertIsNotNone(b2["id"])
+                self.assertNotEqual(b1["id"], b2["id"])
+                self.assertEqual(b2["shelf_location"], "Kệ K - Tầng 2 - Ô 1")
+                self.assertEqual(info2["dkcb_scanned"], "VH00002")
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

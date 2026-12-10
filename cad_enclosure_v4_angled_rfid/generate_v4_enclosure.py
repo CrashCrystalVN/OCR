@@ -1,19 +1,24 @@
-"""Parametric V4 Ergonomic Angled-RFID Closed Console Enclosure.
+"""Parametric V5 Unified Smooth-Filleted 2-Part Zero-Support Lid + V4 Base.
 
-Fixes & Upgrades over V3:
-  1. Ergonomic 45-deg angled MFRC522 RFID face (landscape 59.8 x 39.5 mm facing user -Y).
-  2. Zero HC-49S crystal interference: 4.2 mm internal standoff rails behind a 1.2 mm RF window
-     (5.4 mm total card-to-PCB distance; clears 3.5-4.0 mm crystal cleanly).
-  3. Full BTS7960 heatsink (15 mm) + tall vertical 8-pin header & DuPont jumpers (46 mm) headroom:
-     Base height = 26.0 mm (BTS PCB at Z=18.0 mm), Lid top = 60.0 mm (Z_inner = 58.0 mm).
-  4. 100% support-free 3D printing: Lid flips upside-down onto its flat Z=60.0 mm top deck.
+Fixes ALL geometric & slicer issues:
+  1. Single unified 45-deg wedge profile across the ENTIRE 147.6 mm width (ZERO step at X=92.2,
+     ZERO triangular cheek gap!).
+  2. Smooth circular-arc fillets on all edges: R=3.0 mm vertical corners, R=2.0 mm front knee,
+     R=2.5 mm top ridge, 2.0 mm 45-deg top perimeter chamfer, and R=1.5 mm antenna nose corners.
+  3. All 4 corner M3 ear gussets anchored strictly INSIDE the vertical lower front/rear walls
+     (Z=26..32.0 mm <= knee), ZERO poke-through and ZERO tree supports.
+  4. 2-Part internal RFID mounting (0% support):
+     - Lid_V5_Hood.stl: 1-piece closed hood printed upside-down on flat Z=62.5 mm top deck.
+     - RFID_Tray.stl:   Compact internal carrier printed flat on Z=0, holds MFRC522 with 4.0 mm
+                        crystal clearance, bolts onto internal 45-deg rails with 2x M2.5 screws.
 
 Generates:
-  - Enclosure_V4_Base.stl / .3mf
-  - Enclosure_V4_Lid_Console.stl / .3mf
-  - RFID_Retainer_Clip.stl / .3mf
-  - Enclosure_V4_Print_Plate.3mf
+  - Enclosure_V4_Base.stl / .3mf (unchanged)
+  - Lid_V5_Hood.stl / .3mf
+  - RFID_Tray.stl / .3mf
+  - Enclosure_V5_Lid_Print_Plate.3mf
   - preview_v4_enclosure.png
+  - audit_closeup_v5.png
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ SQRT2 = math.sqrt(2.0)
 
 
 # ==============================================================================
-# 1. V4 EXACT DIMENSIONS (mm) — ORIGIN (0,0) = PERFBOARD BOTTOM-LEFT
+# 1. EXACT DIMENSIONS (mm) — ORIGIN (0,0) = PERFBOARD BOTTOM-LEFT
 # ==============================================================================
 PCB_W = 90.0
 PCB_D = 70.0
@@ -68,7 +73,10 @@ OUT_Y0 = CTRL_Y0 - WALL_T          # -2.4 mm
 OUT_Y1 = CTRL_Y1 + WALL_T          # 72.4 mm (74.8 mm main depth)
 
 BASE_H = 26.0                      # Base rim Z = 26.0 mm (UNCHANGED)
-LID_TOP = 52.5                     # Low-profile flat top deck Z = 52.5 mm (Z_inner = 50.5 mm, -7.5 mm vs V4.0)
+Z_FRONT_KNEE = 33.0                # Vertical lower wall Z=26..33 across full width!
+LID_TOP = 62.5                     # Flat top deck Z = 62.5 mm (Z_inner = 60.5 mm)
+CTRL_TOP_Y = OUT_Y0 + (LID_TOP - Z_FRONT_KNEE)  # 27.1 mm
+SLOPE_LEN = (LID_TOP - Z_FRONT_KNEE) * SQRT2    # 41.72 mm
 
 # BTS7960 (50 x 50 mm)
 BTS_MOD_CX = (BTS_X0 + BTS_X1) * 0.5  # 117.7 mm
@@ -97,31 +105,12 @@ LID_CORNERS = [
     (OUT_X1, OUT_Y1),
 ]
 
-# 35-deg Low-Profile Sloped Console Geometry
-SLOPE_DEG = 35.0
-SLOPE_RAD = math.radians(SLOPE_DEG)
-SIN_S = math.sin(SLOPE_RAD)        # 0.573576
-COS_S = math.cos(SLOPE_RAD)        # 0.819152
-TAN_S = math.tan(SLOPE_RAD)        # 0.700208
-CTRL_FRONT_LIP_Z = 28.5            # 35-deg slope from (-2.4, 28.5) to (Y=31.88, Z=52.5) -> 41.84 mm
-BTS_FRONT_LIP_Z = 35.0             # 35-deg slope from (-2.4, 35.0) to (Y=22.59, Z=52.5)
-CTRL_TOP_Y = OUT_Y0 + (LID_TOP - CTRL_FRONT_LIP_Z) / TAN_S  # 31.88 mm
-BTS_TOP_Y = OUT_Y0 + (LID_TOP - BTS_FRONT_LIP_Z) / TAN_S    # 22.59 mm
-
-# MFRC522 (59.8 x 39.5 x 1.6 mm) Landscape on 35-deg Left Slope
-RFID_CX = 43.0                     # X = 13.1 .. 72.9 mm (pocket 12.6 .. 73.4 mm)
-RFID_PCB_W = 59.8
-RFID_PCB_H = 39.5
-RFID_PKT_W = 60.8
-RFID_PKT_X0 = RFID_CX - RFID_PKT_W * 0.5   # 12.6 mm
-RFID_PKT_X1 = RFID_CX + RFID_PKT_W * 0.5   # 73.4 mm
-RFID_S0 = 0.8
-RFID_S1 = 41.2                             # 40.4 mm pocket height along 35-deg slope
-RFID_WIN_T = 1.2                           # Thin 1.2 mm RF tap window (n = -1.2 .. 0.0)
-RFID_STANDOFF_N = -5.4                     # 4.2 mm inward from RF window -> clears 3.8 mm crystal!
-RFID_PCB_BACK_N = -7.0                     # 1.6 mm thick PCB (n = -7.0 .. -5.4)
-RFID_BOSS_XS = [8.8, 77.2]
-RFID_BOSS_S = 8.5
+# Internal MFRC522 (59.8 x 39.5 x 1.6 mm) & RFID_Tray along 45-deg Slope
+RFID_CX = 43.0                     # X = 13.1 .. 72.9 mm
+RFID_CS = 20.8                     # PCB s = 1.05 .. 40.55 mm
+RFID_WIN_X0, RFID_WIN_X1 = 12.0, 74.0
+RFID_WIN_S0, RFID_WIN_S1 = 1.2, 40.4
+RFID_M25_BOSSES = [(10.2, 20.8), (75.8, 20.8)]
 
 
 # ==============================================================================
@@ -133,22 +122,71 @@ def box_m(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> t
     return m
 
 
+def rounded_rect_poly(x0: float, x1: float, y0: float, y1: float, r: float) -> Polygon:
+    return box(x0 + r, y0 + r, x1 - r, y1 - r).buffer(r, quad_segs=24)
+
+
 def rounded_box_m(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, r: float) -> trimesh.Trimesh:
-    poly = box(x0 + r, y0 + r, x1 - r, y1 - r).buffer(r, quad_segs=24)
+    poly = rounded_rect_poly(x0, x1, y0, y1, r)
     m = trimesh.creation.extrude_polygon(poly, height=z1 - z0)
     m.apply_translation([0.0, 0.0, z0])
     return m
 
 
+def chamfered_top_mask(x0: float, x1: float, y0: float, y1: float, z0: float, z_top: float, r: float, ch: float) -> trimesh.Trimesh:
+    lower = rounded_box_m(x0, x1, y0, y1, z0, z_top - ch + 0.02, r)
+    p_bot = rounded_rect_poly(x0, x1, y0, y1, r)
+    p_top = rounded_rect_poly(x0 + ch, x1 - ch, y0 + ch, y1 - ch, max(0.5, r - ch * 0.6))
+    pts_bot = np.column_stack([np.array(p_bot.exterior.coords)[:, 0], np.array(p_bot.exterior.coords)[:, 1], np.full(len(p_bot.exterior.coords), z_top - ch)])
+    pts_top = np.column_stack([np.array(p_top.exterior.coords)[:, 0], np.array(p_top.exterior.coords)[:, 1], np.full(len(p_top.exterior.coords), z_top)])
+    top_cap = trimesh.convex.convex_hull(np.vstack([pts_bot, pts_top]))
+    return csg_union([lower, top_cap])
+
+
+def filleted_yz_profile(y0: float, y1: float, z_bot: float, z_knee: float, z_top: float, r_knee: float, r_ridge: float) -> list[tuple[float, float]]:
+    """Create a smooth 2D (Y, Z) wedge profile with circular-arc fillets at front knee and top ridge."""
+    pts: list[tuple[float, float]] = [(y0, z_bot), (y1, z_bot), (y1, z_top)]
+    y_ridge = y0 + (z_top - z_knee)
+
+    # Top ridge arc (horizontal -> 45-deg slope)
+    if r_ridge > 0.0:
+        d_r = r_ridge * (SQRT2 - 1.0)
+        cy_r = y_ridge + d_r
+        cz_r = z_top - r_ridge
+        for ang in np.linspace(math.pi * 0.5, math.pi * 0.75, 10):
+            pts.append((cy_r + r_ridge * math.cos(ang), cz_r + r_ridge * math.sin(ang)))
+    else:
+        pts.append((y_ridge, z_top))
+
+    # Front knee arc (45-deg slope -> vertical front wall)
+    if r_knee > 0.0:
+        d_k = r_knee * (SQRT2 - 1.0)
+        cy_k = y0 + r_knee
+        cz_k = z_knee - d_k
+        for ang in np.linspace(math.pi * 0.75, math.pi, 10):
+            pts.append((cy_k + r_knee * math.cos(ang), cz_k + r_knee * math.sin(ang)))
+    else:
+        pts.append((y0, z_knee))
+
+    return pts
+
+
+def swept_corner_gusset(bx: float, by: float, z_ear0: float, z_ear1: float, z_anchor: float, r_ear: float) -> trimesh.Trimesh:
+    """45-deg self-supporting ear gusset anchored strictly INSIDE the vertical lower corner wall."""
+    ax = bx + (2.5 if bx < 0 else -2.5)
+    ay = by + (2.5 if by < 0 else -2.5)
+    angles = np.linspace(0, 2 * math.pi, 24, endpoint=False)
+    ear_ring_bot = np.column_stack([bx + r_ear * np.cos(angles), by + r_ear * np.sin(angles), np.full(len(angles), z_ear0)])
+    ear_ring_top = np.column_stack([bx + r_ear * np.cos(angles), by + r_ear * np.sin(angles), np.full(len(angles), z_ear1)])
+    anc_ring = np.column_stack([ax + 1.8 * np.cos(angles), ay + 1.8 * np.sin(angles), np.full(len(angles), z_anchor)])
+    return trimesh.convex.convex_hull(np.vstack([ear_ring_bot, ear_ring_top, anc_ring]))
+
+
 def extrude_yz_along_x(yz_pts: list[tuple[float, float]], x0: float, x1: float) -> trimesh.Trimesh:
-    """Extrude a 2D polygon defined in (Y, Z) along X from x0 to x1."""
     poly = Polygon(yz_pts)
     m = trimesh.creation.extrude_polygon(poly, height=x1 - x0)
-    # extrude_polygon extrudes (u, v) along +w: (u, v, w) -> we want (X=w+x0, Y=u, Z=v)
     verts = m.vertices.copy()
-    new_verts = np.column_stack([verts[:, 2] + x0, verts[:, 0], verts[:, 1]])
-    m.vertices = new_verts
-    # Check orientation: (u, v, w) -> (w, u, v) is an even cyclic permutation (det = +1)
+    m.vertices = np.column_stack([verts[:, 2] + x0, verts[:, 0], verts[:, 1]])
     m.fix_normals()
     return m
 
@@ -182,14 +220,11 @@ def stadium_diag_z(
 
 
 def slope_matrix() -> np.ndarray:
-    """Right-handed transform from local (x, s, n) to world (X, Y, Z).
-    Origin of (x, s, n) is (0, Y=OUT_Y0, Z=CTRL_FRONT_LIP_Z), tilted at SLOPE_DEG (35 deg).
-    """
     mat = np.eye(4)
     mat[:3, 0] = [1.0, 0.0, 0.0]
-    mat[:3, 1] = [0.0, COS_S, SIN_S]
-    mat[:3, 2] = [0.0, -SIN_S, COS_S]
-    mat[:3, 3] = [0.0, OUT_Y0, CTRL_FRONT_LIP_Z]
+    mat[:3, 1] = [0.0, 1.0 / SQRT2, 1.0 / SQRT2]
+    mat[:3, 2] = [0.0, -1.0 / SQRT2, 1.0 / SQRT2]
+    mat[:3, 3] = [0.0, OUT_Y0, Z_FRONT_KNEE]
     return mat
 
 
@@ -222,32 +257,27 @@ def csg_intersect(a: trimesh.Trimesh, b: trimesh.Trimesh) -> trimesh.Trimesh:
 
 
 # ==============================================================================
-# 3. V4 PRINTABLE COMPONENTS
+# 3. BASE (UNCHANGED V4)
 # ==============================================================================
 def build_v4_base() -> trimesh.Trimesh:
     adds: list[trimesh.Trimesh] = []
     cuts: list[trimesh.Trimesh] = []
 
-    # A. Outer Shell + Antenna Guard Nose
     adds.append(rounded_box_m(OUT_X0, OUT_X1, OUT_Y0, OUT_Y1, 0.0, BASE_H, CORNER_R))
     adds.append(box_m(ANT_OUT_X0, ANT_OUT_X1, ANT_OUT_Y0, CTRL_Y0, 0.0, BASE_H))
 
-    # B. Compact 2020 End Ears
     adds.append(box_m(OUT_X0 - EAR_LEN, OUT_X0 + 0.5, EAR_Y0, EAR_Y1, 0.0, EAR_THICK))
     adds.append(box_m(OUT_X1 - 0.5, OUT_X1 + EAR_LEN, EAR_Y0, EAR_Y1, 0.0, EAR_THICK))
     cuts.append(stadium_z(OUT_X0 - 6.8, OUT_X0 - 4.2, RAIL_Y_CEN, 5.4, -0.5, EAR_THICK + 0.5))
     cuts.append(stadium_z(OUT_X1 + 4.2, OUT_X1 + 6.8, RAIL_Y_CEN, 5.4, -0.5, EAR_THICK + 0.5))
 
-    # C. Interior Pockets
     cuts.append(box_m(CTRL_X0, CTRL_X1, CTRL_Y0, CTRL_Y1, FLOOR_T, BASE_H + 1.0))
     cuts.append(box_m(ANT_IN_X0, ANT_IN_X1, ANT_IN_Y0, CTRL_Y0 + 0.5, 6.0, BASE_H + 1.0))
     cuts.append(box_m(BTS_X0, BTS_X1, CTRL_Y0, CTRL_Y1, FLOOR_T, BASE_H + 1.0))
 
-    # D. 2020 Tape Alignment Grooves
     cuts.append(box_m(OUT_X0 - EAR_LEN, OUT_X1 + EAR_LEN, SPINE_Y0 - 0.2, SPINE_Y0 + 0.2, -0.1, 0.25))
     cuts.append(box_m(OUT_X0 - EAR_LEN, OUT_X1 + EAR_LEN, SPINE_Y1 - 0.2, SPINE_Y1 + 0.2, -0.1, 0.25))
 
-    # E. BTS7960 Lower Cooling Vents (2.2 mm slots)
     for sx in np.linspace(104.0, 131.0, 5):
         cuts.append(box_m(sx - 1.1, sx + 1.1, 9.0, 23.0, -0.5, FLOOR_T + 0.5))
     for sy in (12.0, 22.0, 32.0, 42.0):
@@ -255,19 +285,15 @@ def build_v4_base() -> trimesh.Trimesh:
     for sx in (102.0, 112.0, 122.0, 132.0):
         cuts.append(box_m(sx - 1.1, sx + 1.1, CTRL_Y1 - 0.5, OUT_Y1 + 0.5, 5.0, 23.0))
 
-    # F. Port Cutouts
-    cuts.append(box_m(4.0, 15.8, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, 7.8, 20.8))           # DC 5.5mm Jack
-    cuts.append(box_m(62.5, 85.0, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, 8.0, 19.2))          # Perfboard 4P Domino
-    cuts.append(box_m(32.0, 57.5, CTRL_Y1 - 0.5, OUT_Y1 + 0.5, 16.0, 24.4))         # Dual USB-C
-    cuts.append(box_m(67.5, 86.0, CTRL_Y1 - 0.5, OUT_Y1 + 0.5, 18.0, BASE_H + 1.0)) # Sensor/Servo U-slot
-    cuts.append(box_m(96.5, 139.5, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, BTS_PCB_Z0 + 1.2, BASE_H + 1.0)) # BTS Domino U-slot
-
-    # G. Internal Partition Wiring Pass-Through
+    cuts.append(box_m(4.0, 15.8, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, 7.8, 20.8))
+    cuts.append(box_m(62.5, 85.0, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, 8.0, 19.2))
+    cuts.append(box_m(32.0, 57.5, CTRL_Y1 - 0.5, OUT_Y1 + 0.5, 16.0, 24.4))
+    cuts.append(box_m(67.5, 86.0, CTRL_Y1 - 0.5, OUT_Y1 + 0.5, 18.0, BASE_H + 1.0))
+    cuts.append(box_m(96.5, 139.5, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, BTS_PCB_Z0 + 1.2, BASE_H + 1.0))
     cuts.append(box_m(PART_X0 - 0.5, PART_X1 + 0.5, 20.0, 66.0, 8.5, BASE_H + 1.0))
 
     shell = csg_diff(csg_union(adds), cuts)
 
-    # H. Standoffs, BTS7960 Posts & Corner Bosses
     feat_adds: list[trimesh.Trimesh] = [shell]
     feat_cuts: list[trimesh.Trimesh] = []
 
@@ -296,76 +322,41 @@ def build_v4_base() -> trimesh.Trimesh:
     return csg_diff(csg_union(feat_adds), feat_cuts)
 
 
-def build_v4_lid_console() -> trimesh.Trimesh:
+# ==============================================================================
+# 4. V5 UNIFIED SMOOTH-FILLETED HOOD + INTERNAL RFID TRAY (2-PART, 0% SUPPORT)
+# ==============================================================================
+def build_lid_v5_hood() -> trimesh.Trimesh:
+    """Part 1: Single unified smooth-filleted wedge hood across full width (0 gaps, 0 support!)."""
     adds: list[trimesh.Trimesh] = []
     cuts: list[trimesh.Trimesh] = []
 
-    # A. Unified Low-Profile Sloped-Console Outer Shell (Left 35-deg RFID + Right 35-deg BTS meeting at Z=52.5)
-    left_yz = [
-        (OUT_Y0, BASE_H),
-        (OUT_Y1, BASE_H),
-        (OUT_Y1, LID_TOP),
-        (CTRL_TOP_Y, LID_TOP),
-        (OUT_Y0, CTRL_FRONT_LIP_Z),
+    # A. Single Unified Outer Wedge Profile (X = -2.4 .. 145.2 mm -> ZERO step at X=92.2!)
+    outer_yz = filleted_yz_profile(OUT_Y0, OUT_Y1, BASE_H, Z_FRONT_KNEE, LID_TOP, r_knee=2.0, r_ridge=2.5)
+    raw_outer = extrude_yz_along_x(outer_yz, OUT_X0, OUT_X1)
+    xy_chamfer_mask = chamfered_top_mask(OUT_X0, OUT_X1, OUT_Y0, OUT_Y1, BASE_H - 1.0, LID_TOP, CORNER_R, ch=2.0)
+    adds.append(csg_intersect(raw_outer, xy_chamfer_mask))
+
+    # Self-supporting 45-deg antenna nose cap seamlessly fused into solid Z=26..33 vertical front wall
+    ant_yz = [
+        (ANT_OUT_Y0, BASE_H),
+        (OUT_Y0 + 0.5, BASE_H),
+        (OUT_Y0 + 0.5, BASE_H + 5.9),
+        (ANT_OUT_Y0, BASE_H + 2.0),
     ]
-    right_yz = [
-        (OUT_Y0, BASE_H),
-        (OUT_Y1, BASE_H),
-        (OUT_Y1, LID_TOP),
-        (BTS_TOP_Y, LID_TOP),
-        (OUT_Y0, BTS_FRONT_LIP_Z),
-    ]
-    raw_outer = csg_union([
-        extrude_yz_along_x(left_yz, OUT_X0, PART_X1 + 0.2),
-        extrude_yz_along_x(right_yz, PART_X1 - 0.2, OUT_X1),
-    ])
-    # Trim outer XY footprint cleanly to rounded rectangle R=3.0 mm
-    xy_mask = rounded_box_m(OUT_X0, OUT_X1, OUT_Y0, OUT_Y1, BASE_H - 1.0, LID_TOP + 1.0, CORNER_R)
-    outer_shell = csg_intersect(raw_outer, xy_mask)
-    adds.append(outer_shell)
+    ant_raw = extrude_yz_along_x(ant_yz, ANT_OUT_X0, ANT_OUT_X1)
+    ant_mask = rounded_box_m(ANT_OUT_X0, ANT_OUT_X1, ANT_OUT_Y0, OUT_Y0 + 1.0, BASE_H - 0.5, BASE_H + 7.0, 1.5)
+    adds.append(csg_intersect(ant_raw, ant_mask))
 
-    # Antenna nose flat cap (Z = 26.0 .. 28.0 mm)
-    adds.append(box_m(ANT_OUT_X0, ANT_OUT_X1, ANT_OUT_Y0, OUT_Y0 + 0.5, BASE_H, BASE_H + 2.0))
+    # B. Single Unified Hollow Interior (2.0 mm walls across CTRL_X0 .. BTS_X1)
+    z_knee_in = Z_FRONT_KNEE + 2.0 - 2.0 * SQRT2  # 32.1716 mm
+    inner_yz = filleted_yz_profile(CTRL_Y0, CTRL_Y1, BASE_H - 1.0, z_knee_in, LID_TOP - WALL_T, r_knee=1.0, r_ridge=1.5)
+    cuts.append(extrude_yz_along_x(inner_yz, CTRL_X0, BTS_X1))
 
-    # B. Hollow Interior (2.0 mm wall thickness)
-    # Shift slope inward by WALL_T: Z_in_at_CTRL_Y0 = FRONT_LIP_Z + WALL_T*TAN_S - WALL_T/COS_S
-    dz_shift = WALL_T * TAN_S - WALL_T / COS_S
-    ctrl_in_z0 = CTRL_FRONT_LIP_Z + dz_shift
-    bts_in_z0 = BTS_FRONT_LIP_Z + dz_shift
-    ctrl_in_top_y = CTRL_Y0 + (LID_TOP - WALL_T - ctrl_in_z0) / TAN_S
-    bts_in_top_y = CTRL_Y0 + (LID_TOP - WALL_T - bts_in_z0) / TAN_S
-    left_in_yz = [
-        (CTRL_Y0, BASE_H - 1.0),
-        (CTRL_Y1, BASE_H - 1.0),
-        (CTRL_Y1, LID_TOP - WALL_T),
-        (ctrl_in_top_y, LID_TOP - WALL_T),
-        (CTRL_Y0, ctrl_in_z0),
-    ]
-    right_in_yz = [
-        (CTRL_Y0, BASE_H - 1.0),
-        (CTRL_Y1, BASE_H - 1.0),
-        (CTRL_Y1, LID_TOP - WALL_T),
-        (bts_in_top_y, LID_TOP - WALL_T),
-        (CTRL_Y0, bts_in_z0),
-    ]
-    cuts.append(extrude_yz_along_x(left_in_yz, CTRL_X0, PART_X1 + 0.2))
-    cuts.append(extrude_yz_along_x(right_in_yz, PART_X1 - 0.2, BTS_X1))
+    # C. Thin 1.2 mm RF Window Recess from INSIDE (n = -2.5 .. -1.2; outer face stays 100% solid!)
+    cuts.append(slope_box(RFID_WIN_X0, RFID_WIN_X1, RFID_WIN_S0, RFID_WIN_S1, -2.5, -1.2))
 
-    # C. Thin RF Tap Window over MFRC522 (from n=-2.0 to n=-1.2 -> leaves 1.2 mm thin wall!)
-    cuts.append(slope_box(RFID_PKT_X0, RFID_PKT_X1, RFID_S0, RFID_S1, -2.5, -RFID_WIN_T))
-
-    # D. BTS7960 4P Domino Upper Arch Cutout (-Y front, Z = 25.5 .. 33.5 mm)
-    cuts.append(box_m(96.5, 139.5, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, BASE_H - 0.5, 33.5))
-
-    # E. Upper BTS7960 Cooling Slots (4 on +X, 4 on +Y)
-    for sy in (12.0, 22.0, 32.0, 42.0):
-        cuts.append(box_m(BTS_X1 - 0.5, OUT_X1 + 0.5, sy - 1.1, sy + 1.1, 30.0, 47.0))
-    for sx in (102.0, 112.0, 122.0, 132.0):
-        cuts.append(box_m(sx - 1.1, sx + 1.1, CTRL_Y1 - 0.5, OUT_Y1 + 0.5, 30.0, 47.0))
-
-    # F. Subtle 0.3 mm Engraved RFID Target Icon on Outer 45-deg Face (n = -0.3 .. +0.3)
-    cx = RFID_CX
-    cs = (RFID_S0 + RFID_S1) * 0.5
+    # D. Subtle 0.3 mm Engraved RFID Target Icon on Smooth Outer 45-deg Face
+    cx, cs = RFID_CX, RFID_CS
     cuts.append(slope_box(cx - 22.0, cx + 22.0, cs - 14.0, cs - 13.0, -0.3, 0.3))
     cuts.append(slope_box(cx - 22.0, cx + 22.0, cs + 13.0, cs + 14.0, -0.3, 0.3))
     cuts.append(slope_box(cx - 22.0, cx - 21.0, cs - 14.0, cs + 14.0, -0.3, 0.3))
@@ -374,71 +365,63 @@ def build_v4_lid_console() -> trimesh.Trimesh:
         cuts.append(slope_box(cx - w_r, cx + w_r, cs + w_r * 0.6 - 0.45, cs + w_r * 0.6 + 0.45, -0.3, 0.3))
     cuts.append(slope_cyl_n(cx, cs - 3.0, -0.3, 0.3, 2.8))
 
+    # E. BTS7960 4P Domino Arch Cutout (open at bottom Z=26..33.0 -> zero bridges upside-down!)
+    cuts.append(box_m(96.5, 139.5, OUT_Y0 - 0.5, CTRL_Y0 + 0.5, BASE_H - 0.5, 33.0))
+
+    # F. BTS7960 Cooling Vents (2.2 mm narrow slots)
+    for sy in (12.0, 22.0, 32.0, 42.0):
+        cuts.append(box_m(BTS_X1 - 0.5, OUT_X1 + 0.5, sy - 1.1, sy + 1.1, 30.0, 56.0))
+    for sx in (102.0, 112.0, 122.0, 132.0):
+        cuts.append(box_m(sx - 1.1, sx + 1.1, CTRL_Y1 - 0.5, OUT_Y1 + 0.5, 30.0, 56.0))
+
     shell = csg_diff(csg_union(adds), cuts)
 
-    # G. Add Corner Flanges, Alignment Lip & 45-deg MFRC522 Slide-In Cradle
+    # G. Self-Supporting Swept-Hull Corner M3 Ears (anchored at Z=32.0 <= Z_FRONT_KNEE - 1.0 -> ZERO poke-through!)
     feat_adds: list[trimesh.Trimesh] = [shell]
     feat_cuts: list[trimesh.Trimesh] = []
 
-    # 1. 4 Outer-Corner M3 Flanges (Z = 26.0 .. 29.0 mm)
     for bx, by in LID_CORNERS:
-        feat_adds.append(cyl_z(bx, by, BASE_H, BASE_H + 3.0, 5.6))
-        feat_cuts.append(cyl_z(bx, by, BASE_H - 0.5, BASE_H + 4.0, 3.4))
+        feat_adds.append(swept_corner_gusset(bx, by, BASE_H, BASE_H + 3.0, 32.0, 2.8))
+        feat_cuts.append(cyl_z(bx, by, BASE_H - 0.5, 32.5, 3.4))
 
-    # 2. Inner Perimeter Alignment Lip (Z = 24.5 .. 26.0 mm) + Z=26.0..27.2 wall tie-in flange
-    lip_z0, lip_z1 = BASE_H - 1.5, BASE_H + 0.1
-    feat_adds.append(box_m(CTRL_X0 + 0.25, CTRL_X0 + 1.65, 2.0, 68.0, lip_z0, lip_z1))
-    feat_adds.append(box_m(CTRL_X0 - 0.5, CTRL_X0 + 1.65, 2.0, 68.0, BASE_H, BASE_H + 1.2))
-    feat_adds.append(box_m(BTS_X1 - 1.65, BTS_X1 - 0.25, 4.0, 66.0, lip_z0, lip_z1))
-    feat_adds.append(box_m(BTS_X1 - 1.65, BTS_X1 + 0.5, 4.0, 66.0, BASE_H, BASE_H + 1.2))
-    feat_adds.append(box_m(4.0, 29.0, CTRL_Y1 - 1.65, CTRL_Y1 - 0.25, lip_z0, lip_z1))
-    feat_adds.append(box_m(4.0, 29.0, CTRL_Y1 - 1.65, CTRL_Y1 + 0.5, BASE_H, BASE_H + 1.2))
-    feat_adds.append(box_m(95.0, 139.0, CTRL_Y1 - 1.65, CTRL_Y1 - 0.25, lip_z0, lip_z1))
-    feat_adds.append(box_m(95.0, 139.0, CTRL_Y1 - 1.65, CTRL_Y1 + 0.5, BASE_H, BASE_H + 1.2))
+    # 2 Continuous Internal 45-deg Guide Rails (grow straight from Z_inner=60.5 ceiling -> 0% overhang!)
+    for rx0, rx1 in [(8.4, 12.2), (73.8, 77.6)]:
+        feat_adds.append(slope_box(rx0, rx1, 2.5, 42.0, -6.7, -1.0))
+    for bx, bs in RFID_M25_BOSSES:
+        feat_cuts.append(slope_cyl_n(bx, bs, -7.2, -1.8, 2.3))
 
-    # 3. 45-deg MFRC522 Slide-In C-Channel Rails (clears HC-49S crystal by >= 4.2 mm!)
-    # Left rail (X = 10.6 .. 14.5 mm)
-    feat_adds.append(slope_box(12.6, 14.5, RFID_S0 + 0.2, RFID_S1 + 0.8, RFID_STANDOFF_N + 0.05, -1.05))  # Standoff ledge
-    feat_adds.append(slope_box(10.6, 12.6, RFID_S0 + 0.2, RFID_S1 + 0.8, -8.8, -0.6))                    # Outer guide
-    feat_adds.append(slope_box(10.6, 14.5, RFID_S0 + 0.2, RFID_S1 + 0.8, -8.8, RFID_PCB_BACK_N - 0.05))  # Back lip
-
-    # Right rail (X = 71.5 .. 75.4 mm) — split around 24 mm center wire notch (s = 9.2 .. 33.2)
-    for rs0, rs1 in [(RFID_S0 + 0.2, 9.2), (33.2, RFID_S1 + 0.8)]:
-        feat_adds.append(slope_box(71.5, 73.4, rs0, rs1, RFID_STANDOFF_N + 0.05, -1.05))
-        feat_adds.append(slope_box(73.4, 75.4, rs0, rs1, -8.8, -0.6))
-        feat_adds.append(slope_box(71.5, 75.4, rs0, rs1, -8.8, RFID_PCB_BACK_N - 0.05))
-
-    # Top end-stop bar (s = 41.4 .. 42.4, connects both rails and inner ceiling cleanly below Z=60)
-    feat_adds.append(slope_box(10.6, 75.4, RFID_S1, RFID_S1 + 1.0, -8.8, -1.05))
-
-    # 4. 2x M2.5 Retainer Clip Bosses at bottom of rails (s = 4.0, X = 8.8 & 77.2, flush to n = -8.8)
-    for bx in RFID_BOSS_XS:
-        feat_adds.append(slope_cyl_n(bx, RFID_BOSS_S, -8.8, -0.6, 5.2))
-        feat_cuts.append(slope_cyl_n(bx, RFID_BOSS_S, -9.0, -1.5, 2.3))
-
-    return csg_diff(csg_union(feat_adds), feat_cuts)
+    res = csg_diff(csg_union(feat_adds), feat_cuts)
+    hood_env = chamfered_top_mask(OUT_X0 - 5.0, OUT_X1 + 5.0, ANT_OUT_Y0 - 1.0, OUT_Y1 + 5.0, BASE_H, LID_TOP, CORNER_R, ch=2.0)
+    return csg_intersect(res, hood_env)
 
 
-def build_rfid_retainer_clip() -> trimesh.Trimesh:
-    """Bolts onto the 2 M2.5 bosses at s=8.5 (n=-10.2..-8.85) with dual side stopper tabs avoiding center ESP32."""
-    # Boss pads at ends + narrower bridge (s=6.6..10.2) clearing MFRC522 header (s>=10.5)
-    bar_left = slope_box(6.0, 14.0, RFID_BOSS_S - 2.4, RFID_BOSS_S + 2.4, -10.2, -8.85)
-    bar_right = slope_box(73.5, 80.5, RFID_BOSS_S - 2.4, RFID_BOSS_S + 2.4, -10.2, -8.85)
-    bridge = slope_box(12.0, 75.0, RFID_BOSS_S - 1.9, RFID_BOSS_S + 1.7, -10.2, -8.85)
-    arms = csg_union([
-        slope_box(16.0, 26.0, 0.2, RFID_BOSS_S + 1.7, -10.0, -8.85),
-        slope_box(59.0, 69.0, 0.2, RFID_BOSS_S + 1.7, -10.0, -8.85),
-    ])
-    tabs = csg_union([
-        slope_box(16.0, 26.0, 0.2, 1.15, -10.0, -4.5),
-        slope_box(59.0, 69.0, 0.2, 1.15, -10.0, -4.5),
-    ])
-    holes = [slope_cyl_n(bx, RFID_BOSS_S, -10.6, -8.5, 2.9) for bx in RFID_BOSS_XS]
-    return csg_diff(csg_union([bar_left, bar_right, bridge, arms, tabs]), holes)
+def build_rfid_tray() -> trimesh.Trimesh:
+    """Part 2: Compact internal MFRC522 carrier printed flat on Z=0 -> 0% support, 4.0 mm crystal gap!"""
+    plate = slope_box(8.4, 77.6, 1.0, 41.2, -8.5, -6.9)
+    cuts: list[trimesh.Trimesh] = [
+        slope_box(18.0, 72.6, 7.0, 35.0, -9.0, -6.5),
+    ]
+    for bx, bs in RFID_M25_BOSSES:
+        cuts.append(slope_cyl_n(bx, bs, -9.0, -6.5, 2.9))
+
+    adds: list[trimesh.Trimesh] = [csg_diff(plate, cuts)]
+
+    # 4.0 mm Standoff Ledges + Locating Walls (MFRC522 PCB sits at n = -6.8 .. -5.2 -> 4.0 mm gap to n=-1.2!)
+    adds.append(slope_box(12.2, 13.1, 1.2, 40.4, -7.2, -1.3))
+    adds.append(slope_box(12.9, 14.6, 1.2, 40.4, -5.15, -1.3))
+    for rs0, rs1 in [(1.2, 9.0), (33.0, 40.4)]:
+        adds.append(slope_box(72.9, 73.8, rs0, rs1, -7.2, -1.3))
+        adds.append(slope_box(71.4, 73.1, rs0, rs1, -5.15, -1.3))
+    adds.append(slope_box(12.2, 26.0, 0.5, 1.0, -7.2, -2.1))
+    adds.append(slope_box(60.0, 73.8, 0.5, 1.0, -7.2, -2.1))
+    adds.append(slope_box(12.2, 73.8, 40.6, 41.2, -7.2, -4.5))
+
+    res = csg_union(adds)
+    return csg_intersect(res, box_m(8.0, 78.0, CTRL_Y0 + 0.1, 45.0, BASE_H + 0.5, LID_TOP - WALL_T - 0.2))
 
 
 # ==============================================================================
-# 4. REFERENCE HARDWARE GHOST MODELS (INCLUDING CRYSTAL & TALL BTS JUMPERS)
+# 5. REFERENCE HARDWARE GHOST MODELS (EXACT COLLISION CHECK)
 # ==============================================================================
 def build_reference_hardware() -> dict[str, trimesh.Trimesh]:
     items: dict[str, trimesh.Trimesh] = {}
@@ -487,14 +470,11 @@ def build_reference_hardware() -> dict[str, trimesh.Trimesh]:
         box_m(96.9, 138.9, -18.0, 0.0, BTS_PCB_Z0 + 2.2, BTS_PCB_Z0 + 13.5),
     ])
 
-    # Tall 8-pin header + Female DuPont jumpers + wire bend on BTS7960 (up to Z=46.0 mm!)
     items["BTS7960_Jumpers"] = box_m(106.0, 129.0, 40.0, 49.8, BTS_PCB_Z0 + 1.6, 46.0)
 
-    # 45-deg MFRC522 PCB + 3.8 mm HC-49S Crystal + 8-pin Header/DuPont
-    cs = (RFID_S0 + RFID_S1) * 0.5
-    rfid_pcb = slope_box(RFID_CX - 29.9, RFID_CX + 29.9, cs - 19.75, cs + 19.75, RFID_PCB_BACK_N, RFID_STANDOFF_N)
-    rfid_crystal = slope_box(RFID_CX - 16.0, RFID_CX - 5.0, cs - 2.3, cs + 2.3, RFID_STANDOFF_N, RFID_STANDOFF_N + 3.8)
-    rfid_header = slope_box(RFID_CX + 21.0, RFID_CX + 29.9, cs - 10.5, cs + 10.5, RFID_PCB_BACK_N - 10.0, RFID_PCB_BACK_N)
+    rfid_pcb = slope_box(RFID_CX - 29.9, RFID_CX + 29.9, RFID_CS - 19.75, RFID_CS + 19.75, -6.8, -5.2)
+    rfid_crystal = slope_box(RFID_CX - 16.0, RFID_CX - 5.0, RFID_CS - 2.3, RFID_CS + 2.3, -5.2, -1.4)
+    rfid_header = slope_box(RFID_CX + 21.0, RFID_CX + 29.0, RFID_CS - 10.0, RFID_CS + 10.0, -16.0, -6.8)
     items["MFRC522_With_Crystal"] = csg_union([rfid_pcb, rfid_crystal, rfid_header])
 
     rail = box_m(-18.0, 162.0, RAIL_Y_CEN - 10.0, RAIL_Y_CEN + 10.0, -20.0, 0.0)
@@ -510,52 +490,56 @@ def build_reference_hardware() -> dict[str, trimesh.Trimesh]:
 
 
 # ==============================================================================
-# 5. EXPORT, PRINT PLATE & 4-PANEL PREVIEW
+# 6. OVERHANG AUDIT, EXPORT, PRINT PLATE & PREVIEW + CLOSEUP AUDIT
 # ==============================================================================
-def place_on_bed(mesh: trimesh.Trimesh, flip_x: bool = False, tx: float = 0.0, ty: float = 0.0) -> trimesh.Trimesh:
+def place_on_bed(mesh: trimesh.Trimesh, tx: float = 0.0, ty: float = 0.0) -> trimesh.Trimesh:
     m = mesh.copy()
-    if flip_x:
-        m.apply_transform(trimesh.transformations.rotation_matrix(math.pi, [1.0, 0.0, 0.0]))
     bmin = m.bounds[0]
     m.apply_translation([-bmin[0] + tx, -bmin[1] + ty, -bmin[2]])
     return m
 
 
-def export_part(mesh: trimesh.Trimesh, name: str, flip_for_print: bool = False, align_flat_clip: bool = False) -> None:
-    if align_flat_clip:
-        m = mesh.copy()
-        m.apply_transform(trimesh.transformations.rotation_matrix(-SLOPE_RAD, [1.0, 0.0, 0.0]))
-        print_mesh = place_on_bed(m, flip_x=False)
-    else:
-        print_mesh = place_on_bed(mesh, flip_x=flip_for_print)
+def orient_for_flat_print(mesh: trimesh.Trimesh, mode: str) -> trimesh.Trimesh:
+    m = mesh.copy()
+    if mode == "hood_upside_down":
+        m.apply_transform(trimesh.transformations.rotation_matrix(math.pi, [1.0, 0.0, 0.0]))
+    elif mode == "tray_flat":
+        m.apply_transform(trimesh.transformations.rotation_matrix(-math.pi / 4.0, [1.0, 0.0, 0.0]))
+    return place_on_bed(m)
 
+
+def audit_overhangs(mesh: trimesh.Trimesh, name: str) -> float:
+    z_centroids = mesh.triangles_center[:, 2]
+    nz = mesh.face_normals[:, 2]
+    mask = (z_centroids > 0.3) & (nz < -0.74)
+    area = float(np.sum(mesh.area_faces[mask]))
+    print(f"  Overhang Audit [{name}] (>48 deg above Z=0.3 mm): {area:.2f} mm^2")
+    return area
+
+
+def export_part(mesh: trimesh.Trimesh, name: str, mode: str = "upright") -> trimesh.Trimesh:
+    print_mesh = orient_for_flat_print(mesh, mode)
     print_mesh.export(OUT_DIR / f"{name}.stl")
     scene = trimesh.Scene()
     scene.add_geometry(print_mesh, node_name=name, geom_name=name)
     with open(OUT_DIR / f"{name}.3mf", "wb") as f:
         f.write(trimesh.exchange.threemf.export_3MF(scene))
+    return print_mesh
 
 
-def export_print_plate(base: trimesh.Trimesh, lid: trimesh.Trimesh, clip: trimesh.Trimesh) -> None:
-    m_base = place_on_bed(base, flip_x=False, tx=0.0, ty=0.0)
-    row2_y = float(m_base.bounds[1][1]) + 10.0
-    m_lid = place_on_bed(lid, flip_x=True, tx=0.0, ty=row2_y)
-
-    c_flat = clip.copy()
-    c_flat.apply_transform(trimesh.transformations.rotation_matrix(-SLOPE_RAD, [1.0, 0.0, 0.0]))
-    c_flat.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2.0, [0.0, 0.0, 1.0]))
-    m_clip = place_on_bed(c_flat, flip_x=False, tx=float(m_lid.bounds[1][0]) + 10.0, ty=row2_y)
+def export_v5_print_plate(p_hood: trimesh.Trimesh, p_tray: trimesh.Trimesh) -> None:
+    m_hood = place_on_bed(p_hood, 0.0, 0.0)
+    m_tray = place_on_bed(p_tray, 0.0, float(m_hood.bounds[1][1]) + 12.0)
 
     scene = trimesh.Scene()
-    scene.add_geometry(m_base, node_name="Enclosure_V4_Base", geom_name="Enclosure_V4_Base")
-    scene.add_geometry(m_lid, node_name="Enclosure_V4_Lid_Console", geom_name="Enclosure_V4_Lid_Console")
-    scene.add_geometry(m_clip, node_name="RFID_Retainer_Clip", geom_name="RFID_Retainer_Clip")
+    scene.add_geometry(m_hood, node_name="Lid_V5_Hood", geom_name="Lid_V5_Hood")
+    scene.add_geometry(m_tray, node_name="RFID_Tray", geom_name="RFID_Tray")
 
-    with open(OUT_DIR / "Enclosure_V4_Print_Plate.3mf", "wb") as f:
+    with open(OUT_DIR / "Enclosure_V5_Lid_Print_Plate.3mf", "wb") as f:
         f.write(trimesh.exchange.threemf.export_3MF(scene))
 
     b = scene.bounds
-    print(f"Print Plate Bounds: X=0..{b[1][0]:.1f} mm, Y=0..{b[1][1]:.1f} mm, Z={b[0][2]:.3f}..{b[1][2]:.1f} mm")
+    print(f"V5 Print Plate Bounds: X=0..{b[1][0]:.1f} mm, Y=0..{b[1][1]:.1f} mm, Z={b[0][2]:.3f}..{b[1][2]:.1f} mm")
 
 
 def plot_mesh(ax, mesh: trimesh.Trimesh, facecolor: str, edgecolor: str = "#11161d", alpha: float = 1.0, lw: float = 0.08):
@@ -581,81 +565,98 @@ def style_ax(ax, title: str):
     ax.set_title(title, color="#e6edf3", fontsize=10, fontweight="bold", pad=8)
 
 
-def render_preview(base: trimesh.Trimesh, lid: trimesh.Trimesh, clip: trimesh.Trimesh, hw: dict[str, trimesh.Trimesh]) -> None:
+def render_preview(base, hood, tray, hw) -> None:
     fig = plt.figure(figsize=(15, 11), facecolor="#0d1117")
 
-    # Panel 1: Assembled Ergonomic 35-deg Low-Profile Console Iso
     ax1 = fig.add_subplot(221, projection="3d")
-    style_ax(ax1, "1. Assembled V4.1 Low-Profile 35-deg Console (147.6 x 74.8 x 52.5 mm)")
+    style_ax(ax1, "1. Assembled Unified Filleted V5 Lid + Base (62.5 mm)")
     plot_mesh(ax1, base, "#3b4450", alpha=0.98)
-    plot_mesh(ax1, lid, "#4a78a8", alpha=0.90)
+    plot_mesh(ax1, hood, "#4a78a8", alpha=0.95)
     plot_mesh(ax1, hw["Extrusion_2020_Rail"], "#8c96a2", alpha=0.35)
     ax1.view_init(elev=25, azim=-55)
-    set_axes_equal(ax1, np.array([[-15.0, -10.0, -20.0], [160.0, 80.0, 62.0]]))
+    set_axes_equal(ax1, np.array([[-15.0, -10.0, -20.0], [160.0, 80.0, 65.0]]))
 
-    # Panel 2: Side Cross-Section (45-deg MFRC522 + Crystal + BTS7960 Heatsink & Tall Jumpers)
     ax2 = fig.add_subplot(222, projection="3d")
-    style_ax(ax2, "2. Internal Stackup: Crystal Gap (4.2 mm) & BTS7960 Jumpers (Z=46 mm)")
-    plot_mesh(ax2, base, "#3b4450", alpha=0.22, lw=0.02)
-    plot_mesh(ax2, lid, "#4a78a8", alpha=0.24, lw=0.02)
-    plot_mesh(ax2, clip, "#e5e7eb", alpha=0.90)
+    style_ax(ax2, "2. Internal Stackup: 4.0 mm Crystal Gap & BTS Jumpers (Z=46 mm)")
+    plot_mesh(ax2, base, "#3b4450", alpha=0.20, lw=0.02)
+    plot_mesh(ax2, hood, "#4a78a8", alpha=0.20, lw=0.02)
+    plot_mesh(ax2, tray, "#38bdf8", alpha=0.90)
     plot_mesh(ax2, hw["MFRC522_With_Crystal"], "#0ea5e9", alpha=0.95)
     plot_mesh(ax2, hw["ESP32_S3_And_USBC"], "#2563eb", alpha=0.85)
     plot_mesh(ax2, hw["XL4015_Module"], "#6366f1", alpha=0.85)
     plot_mesh(ax2, hw["BTS7960_Module"], "#d97706", alpha=0.85)
     plot_mesh(ax2, hw["BTS7960_Jumpers"], "#ef4444", alpha=0.90)
     ax2.view_init(elev=10, azim=-10)
-    set_axes_equal(ax2, np.array([[-5.0, -5.0, 0.0], [150.0, 75.0, 62.0]]))
+    set_axes_equal(ax2, np.array([[-5.0, -5.0, 0.0], [150.0, 75.0, 65.0]]))
 
-    # Panel 3: Open Base + Hardware Fit
     ax3 = fig.add_subplot(223, projection="3d")
-    style_ax(ax3, "3. Open Base (26 mm): Perfboard 7x9 + BTS7960 + Tall Jumpers")
-    plot_mesh(ax3, base, "#3b4450", alpha=0.85)
-    plot_mesh(ax3, hw["Perfboard_90x70"], "#2c8a4b", alpha=0.75)
-    plot_mesh(ax3, hw["ESP32_S3_And_USBC"], "#2b6cb0", alpha=0.85)
-    plot_mesh(ax3, hw["XL4015_Module"], "#2b6cb0", alpha=0.85)
-    plot_mesh(ax3, hw["BTS7960_Module"], "#d97706", alpha=0.85)
-    plot_mesh(ax3, hw["BTS7960_Jumpers"], "#ef4444", alpha=0.85)
-    ax3.view_init(elev=34, azim=-55)
-    set_axes_equal(ax3, np.array([[-10.0, -10.0, 0.0], [155.0, 80.0, 50.0]]))
+    style_ax(ax3, "3. Hood Upside-Down: Unified Wedge, Fillets & Gussets")
+    p_h = orient_for_flat_print(hood, "hood_upside_down")
+    plot_mesh(ax3, p_h, "#4a78a8", alpha=0.95)
+    ax3.view_init(elev=36, azim=-45)
+    set_axes_equal(ax3, p_h.bounds)
 
-    # Panel 4: Lid Upside-Down Print Orientation (Flat Z=60 on bed -> Zero Supports)
     ax4 = fig.add_subplot(224, projection="3d")
-    style_ax(ax4, "4. Lid Upside-Down Print Orientation (45-deg Slide-In RFID Rails)")
-    lid_flip = place_on_bed(lid, flip_x=True)
-    plot_mesh(ax4, lid_flip, "#4a78a8", alpha=0.95)
-    ax4.view_init(elev=32, azim=-48)
-    set_axes_equal(ax4, lid_flip.bounds)
+    style_ax(ax4, "4. Zero-Support 2-Part Print Plate (Hood + Flat RFID_Tray)")
+    p_t = place_on_bed(orient_for_flat_print(tray, "tray_flat"), 0.0, float(p_h.bounds[1][1]) + 12.0)
+    plot_mesh(ax4, p_h, "#4a78a8", alpha=0.95)
+    plot_mesh(ax4, p_t, "#38bdf8", alpha=0.95)
+    ax4.view_init(elev=40, azim=-55)
+    set_axes_equal(ax4, np.array([[0.0, 0.0, 0.0], [160.0, 140.0, 42.0]]))
 
     plt.tight_layout()
-    out_img = OUT_DIR / "preview_v4_enclosure.png"
-    plt.savefig(out_img, dpi=180, facecolor=fig.get_facecolor())
+    plt.savefig(OUT_DIR / "preview_v4_enclosure.png", dpi=180, facecolor=fig.get_facecolor())
     plt.close(fig)
-    print(f"Saved preview image: {out_img}")
+
+    # Dedicated Close-Up Audit View (Front-Left Corner + Antenna Nose + Mid-Section)
+    fig2 = plt.figure(figsize=(14, 7), facecolor="#0d1117")
+    ax_c1 = fig2.add_subplot(121, projection="3d")
+    style_ax(ax_c1, "Audit 1: Front-Left Corner Gusset & Antenna Nose (Upside-Down)")
+    plot_mesh(ax_c1, p_h, "#4a78a8", alpha=0.98)
+    ax_c1.view_init(elev=32, azim=-125)
+    ax_c1.set_xlim(-2, 68)
+    ax_c1.set_ylim(25, 85)
+    ax_c1.set_zlim(0, 42)
+
+    ax_c2 = fig2.add_subplot(122, projection="3d")
+    style_ax(ax_c2, "Audit 2: Unified Smooth Wedge Exterior (Zero Step at X=92)")
+    plot_mesh(ax_c2, hood, "#4a78a8", alpha=0.98)
+    ax_c2.view_init(elev=22, azim=-38)
+    set_axes_equal(ax_c2, hood.bounds)
+
+    plt.tight_layout()
+    plt.savefig(OUT_DIR / "audit_closeup_v5.png", dpi=180, facecolor=fig2.get_facecolor())
+    plt.close(fig2)
+    print("Saved preview_v4_enclosure.png and audit_closeup_v5.png")
 
 
 # ==============================================================================
-# 6. MAIN EXECUTION & AUTOMATED VERIFICATION
+# 7. MAIN EXECUTION & AUTOMATED VERIFICATION
 # ==============================================================================
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("Building V4 meshes...")
+    print("Building V5 Unified Smooth-Filleted 2-Part Lid meshes...")
     base = build_v4_base()
-    lid = build_v4_lid_console()
-    clip = build_rfid_retainer_clip()
+    hood = build_lid_v5_hood()
+    tray = build_rfid_tray()
     hw = build_reference_hardware()
 
+    parts = [
+        ("Enclosure_V4_Base", base),
+        ("Lid_V5_Hood", hood),
+        ("RFID_Tray", tray),
+    ]
+
     print("=== MESH INTEGRITY CHECK ===")
-    for name, m in [("Enclosure_V4_Base", base), ("Enclosure_V4_Lid_Console", lid), ("RFID_Retainer_Clip", clip)]:
+    for name, m in parts:
         shells = len(m.split(only_watertight=False))
         print(f"  {name}: watertight={m.is_watertight}, shells={shells}, volume={m.volume:.1f} mm^3 ({m.volume*0.00124:.1f} g @100%)")
         assert m.is_watertight, f"{name} is not watertight!"
         assert shells == 1, f"{name} has {shells} shells!"
 
-    print("=== V4 INTERFERENCE CHECK ===")
+    print("=== V5 INTERFERENCE CHECK ===")
     total_collision = 0.0
-    parts = [("Enclosure_V4_Base", base), ("Enclosure_V4_Lid_Console", lid), ("RFID_Retainer_Clip", clip)]
     for hw_name, hw_mesh in hw.items():
         for p_name, p_mesh in parts:
             inter = csg_intersect(p_mesh, hw_mesh)
@@ -673,13 +674,17 @@ def main() -> None:
     print(f"Total collision volume: {total_collision:.6f} mm^3")
     assert total_collision <= 0.01, f"Collision detected: {total_collision:.4f} mm^3"
 
-    export_part(base, "Enclosure_V4_Base", flip_for_print=False)
-    export_part(lid, "Enclosure_V4_Lid_Console", flip_for_print=True)
-    export_part(clip, "RFID_Retainer_Clip", align_flat_clip=True)
-    export_print_plate(base, lid, clip)
+    export_part(base, "Enclosure_V4_Base", "upright")
+    p_hood = export_part(hood, "Lid_V5_Hood", "hood_upside_down")
+    p_tray = export_part(tray, "RFID_Tray", "tray_flat")
 
-    render_preview(base, lid, clip, hw)
-    print("SUCCESS: V4 Ergonomic Angled-RFID Enclosure built and verified.")
+    print("=== OVERHANG AUDIT ===")
+    audit_overhangs(p_hood, "Lid_V5_Hood")
+    audit_overhangs(p_tray, "RFID_Tray")
+
+    export_v5_print_plate(p_hood, p_tray)
+    render_preview(base, hood, tray, hw)
+    print("SUCCESS: V5 Unified Smooth-Filleted 2-Part Lid built and verified.")
 
 
 if __name__ == "__main__":

@@ -2749,6 +2749,9 @@ class ModernBookSortApp(
         ctk.CTkButton(b_row, text="Xuất SLiMS + 19 dãy (.xlsx)", height=32, corner_radius=9,
                       fg_color="#1E3A8A", hover_color="#2563EB", font=ctk.CTkFont("Segoe UI", 11, "bold"),
                       command=self._slims_export_xlsx).pack(side="right")
+        ctk.CTkButton(b_row, text="Mẫu 31 cột (.xlsx)", height=32, corner_radius=9,
+                      fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11),
+                      command=self._slims_export_maubmmoi_xlsx).pack(side="right", padx=(0, 6))
 
         b_row2 = ctk.CTkFrame(bar, fg_color="transparent")
         b_row2.pack(fill="x", padx=12, pady=(0, 8))
@@ -2940,40 +2943,9 @@ class ModernBookSortApp(
         if not isinstance(info, dict) or not info.get("title") or getattr(self, "lib_db", None) is None:
             return None
         import library_digitization as ld
-        import library_standards as lstd
-        import slims_exporter as sx
         with self._slims_batch_lock:
             alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
-        if isinstance(info.get("slims_record"), dict):
-            rec = info["slims_record"]
-            rec["Mã ĐKCB"] = alloc["dkcb_first"]
-            rec["Mã Đoạn"] = alloc["dkcb_range"]
-            rec["Nhan đề (Tên sách)"] = info["title"]
-            rec["Mã hóa tên sách"] = sx.make_title_cutter(info["title"])
-            rec["Tác giả chính"] = info.get("author", "")
-            rec["Đồng tác giả"] = info.get("co_authors", "")
-            rec["Mã hóa T.Giả"] = lstd.vn_cutter_code(info.get("author", ""), mode="author") if info.get("author") else ""
-            rec["Nhà XB"] = info.get("publisher", "")
-            rec["Năm XB"] = info.get("publish_year", "")
-            rec["Giá Bìa"] = int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else ""
-        payload = {
-            "isbn": info.get("isbn") or None,
-            "title": info["title"],
-            "author": info.get("author", ""),
-            "publisher": info.get("publisher", ""),
-            "publish_year": int(info["publish_year"]) if str(info.get("publish_year", "")).isdigit() else None,
-            "price_vnd": int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else None,
-            "page_count": int(info["page_count"]) if str(info.get("page_count", "")).isdigit() else None,
-            "shelf_location": info.get("shelf_location_detail") or info.get("shelf_location") or "",
-            "slims_json": info.get("slims_record") if isinstance(info.get("slims_record"), dict) else {},
-            "source": "desktop_slims_batch",
-        }
-        try:
-            saved = self.lib_db.create_book(payload)
-        except Exception:
-            payload["isbn"] = None
-            saved = self.lib_db.create_book(payload)
-        return saved
+        return ld.save_slims_book_to_db(self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_batch", copy_count=1)
 
     def _run_slims_scan_async(self, img_bgr, source_label: str = "", merge_with_last: bool = False, auto_save: bool | None = None):
         eff_auto_save = (
@@ -3004,7 +2976,12 @@ class ModernBookSortApp(
                 def _vision_cb(im):
                     if not has_cloud_key:
                         return None
-                    return gv.extract_slims_metadata(im, cfg=cfg, timeout=25.0, grounded_web=(not merge_with_last))
+                    return gv.extract_slims_metadata(im, cfg=cfg, timeout=15.0, grounded_web=False)
+
+                def _local_ocr_cb(im):
+                    if hasattr(core, "rapidocr_fallback_read"):
+                        return core.rapidocr_fallback_read(im, mode_key="mode7")
+                    return None
 
                 def _lookup_cb(q_str, title="", publisher="", isbn="", img_bgr=None, author="", curriculum=""):
                     cache = blookup.get_default_cache()
@@ -3018,7 +2995,7 @@ class ModernBookSortApp(
                         publisher=str(publisher or "").strip(),
                         isbn=str(isbn or "").strip(),
                         google_books_api_key=gb_key,
-                        timeout=4.0,
+                        timeout=2.8,
                         cache=cache,
                         author=str(author or "").strip(),
                         curriculum=str(curriculum or "").strip(),
@@ -3038,7 +3015,7 @@ class ModernBookSortApp(
                 def _web_enrich_cb(im, init_fields):
                     if not has_cloud_key:
                         return None
-                    return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=12.0)
+                    return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=5.5)
 
                 def _on_partial_cb(p_info):
                     if merge_with_last:
@@ -3058,6 +3035,7 @@ class ModernBookSortApp(
                     web_enrich_fn=_web_enrich_cb if (has_cloud_key and not merge_with_last) else None,
                     use_cover_cache=(not merge_with_last),
                     on_partial=_on_partial_cb,
+                    local_ocr_fn=_local_ocr_cb if not merge_with_last else None,
                 )
                 if merge_with_last and isinstance(getattr(self, "_last_slims_info", None), dict):
                     info = ld.merge_slims_scans(
@@ -3194,32 +3172,9 @@ class ModernBookSortApp(
             return
         try:
             import library_digitization as ld
-            import library_standards as lstd
-            import slims_exporter as sx
-            alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
-            if isinstance(info.get("slims_record"), dict):
-                rec = info["slims_record"]
-                rec["Mã ĐKCB"] = alloc["dkcb_first"]
-                rec["Mã Đoạn"] = alloc["dkcb_range"]
-                rec["Nhan đề (Tên sách)"] = info["title"]
-                rec["Mã hóa tên sách"] = sx.make_title_cutter(info["title"])
-                rec["Tác giả chính"] = info.get("author", "")
-                rec["Đồng tác giả"] = info.get("co_authors", "")
-                rec["Mã hóa T.Giả"] = lstd.vn_cutter_code(info.get("author", ""), mode="author") if info.get("author") else ""
-                rec["Nhà XB"] = info.get("publisher", "")
-                rec["Năm XB"] = info.get("publish_year", "")
-                rec["Giá Bìa"] = int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else ""
-            saved = self.lib_db.create_book({
-                "isbn": info.get("isbn") or None,
-                "title": info["title"],
-                "author": info.get("author", ""),
-                "publisher": info.get("publisher", ""),
-                "publish_year": int(info["publish_year"]) if str(info.get("publish_year", "")).isdigit() else None,
-                "price_vnd": int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else None,
-                "page_count": int(info["page_count"]) if str(info.get("page_count", "")).isdigit() else None,
-                "slims_json": info.get("slims_record") if isinstance(info.get("slims_record"), dict) else {},
-                "source": "desktop_slims_scan",
-            })
+            with self._slims_batch_lock:
+                alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
+            saved = ld.save_slims_book_to_db(self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_scan", copy_count=1)
             self._refresh_slims_19_rows()
             messagebox.showinfo("Đã lưu", f"Đã lưu '{info['title']}' (ĐKCB {alloc['dkcb_first']}, ID #{saved.get('id')}).")
         except Exception as e:
@@ -3228,11 +3183,16 @@ class ModernBookSortApp(
     def _get_slims_rows_for_export(self):
         import library_digitization as ld
         import slims_exporter as sx
-        use_db = (self.slims_src_seg.get() == "Kho đã quét") if hasattr(self, "slims_src_seg") else False
-        if use_db and getattr(self, "lib_db", None) is not None:
-            return sx.build_slims_from_db(self.lib_db)
         st = ld.InvoiceBatchManager(core.BASE_DIR).get_state()
         hdr_eff = {**(st.get("header") or {}), "so_so_dktq": str(st.get("so_so_dktq") or "01/NH26-27")}
+        use_db = (self.slims_src_seg.get() == "Kho đã quét") if hasattr(self, "slims_src_seg") else False
+        if use_db and getattr(self, "lib_db", None) is not None:
+            return sx.build_slims_from_db(
+                self.lib_db,
+                invoice_items=st.get("items"),
+                invoice_header=hdr_eff,
+                start_dkcb=int(st.get("next_dkcb_seq") or 1),
+            )
         return sx.build_slims_from_invoice(items=st.get("items"), header=hdr_eff)
 
     def _refresh_slims_19_rows(self):
@@ -3304,6 +3264,22 @@ class ModernBookSortApp(
         with open(p, "wb") as f:
             f.write(data)
         messagebox.showinfo("Xuất Excel SLiMS", f"Đã lưu file Excel 3 sheet:\n{p}")
+
+    def _slims_export_maubmmoi_xlsx(self):
+        import slims_exporter as sx
+        p = filedialog.asksaveasfilename(
+            title="Lưu bảng liệt kê 31 cột mẫu MAUBMMOI (.xlsx)",
+            defaultextension=".xlsx",
+            initialfile="MAUBMMOI_BangLietKeSach_31Cot.xlsx",
+            filetypes=[("Excel Workbook", "*.xlsx")],
+        )
+        if not p:
+            return
+        biblio_rows, _ = self._get_slims_rows_for_export()
+        data = sx.export_maubmmoi_xlsx_bytes(biblio_rows)
+        with open(p, "wb") as f:
+            f.write(data)
+        messagebox.showinfo("Xuất Mẫu 31 cột", f"Đã lưu {len(biblio_rows)} đầu sách theo mẫu MAUBMMOI:\n{p}")
 
     def _slims_export_marc21(self):
         import library_standards as lstd

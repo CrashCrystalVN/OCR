@@ -2128,13 +2128,13 @@ class ClassificationPipelineMixin:
 
             is_local_untrusted = (via in ("Mặc định", "Không có chữ", "Bìa cục bộ", "EasyOCR (ROI)")) or (not meaningful_txt)
             need_rapid_txt = (not meaningful_txt) or (
-                via == "Mặc định" and (float(conf or 0.0) < 0.35 or core.count_alpha_chars(text) < 8)
+                via in ("Mặc định", "EasyOCR (ROI)")
+                and (float(conf or 0.0) < 0.62 or core.count_alpha_chars(text) < 12)
             )
             if (
                 is_local_untrusted
                 and need_rapid_txt
                 and (cnn_fast is None or float(cnn_fast.get("conf", 0.0)) < 0.90)
-                and (self.ai_engine != "hybrid" or not cloud_ready)
                 and hasattr(core, "rapidocr_fallback_read")
             ):
                 try:
@@ -2156,10 +2156,17 @@ class ClassificationPipelineMixin:
                     )
                 if r_res and r_res.get("text"):
                     r_txt = r_res["text"]
+                    r_conf = float(r_res.get("conf", 0.0))
                     r_route, r_via, r_note = self._classify(r_txt)
-                    if r_via not in ("Mặc định", "Không có chữ") or not text or float(conf or 0.0) < 0.28:
+                    if (
+                        r_via not in ("Mặc định", "Không có chữ")
+                        or not text
+                        or float(conf or 0.0) < 0.28
+                        or r_conf > float(conf or 0.0) + 0.05
+                        or (core.count_alpha_chars(r_txt) >= core.count_alpha_chars(text) + 4 and r_conf >= 0.50)
+                    ):
                         text = r_txt
-                        conf = max(float(conf or 0.0), float(r_res.get("conf", 0.0)))
+                        conf = max(float(conf or 0.0), r_conf)
                         route, note = r_route, r_note
                         via = f"RapidOCR+{r_via}" if r_via not in ("Mặc định", "Không có chữ") else "RapidOCR"
                         meaningful_txt = True

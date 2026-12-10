@@ -30,7 +30,16 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
     def _vision_cb(im):
         if not has_cloud:
             return None
-        return gv.extract_slims_metadata(im, cfg=cfg, timeout=15.0, grounded_web=True)
+        return gv.extract_slims_metadata(im, cfg=cfg, timeout=15.0, grounded_web=False)
+
+    def _local_ocr_cb(im):
+        try:
+            import app_gui_ocr as core
+            if hasattr(core, "rapidocr_fallback_read"):
+                return core.rapidocr_fallback_read(im, mode_key="mode7")
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi _local_ocr_cb", exc_info=True)
+        return None
 
     def _lookup_cb(q_str, title="", publisher="", isbn="", img_bgr=None, author="", curriculum=""):
         cache = blookup.get_default_cache()
@@ -64,7 +73,7 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
     def _web_enrich_cb(im, init_fields):
         if not has_cloud:
             return None
-        return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=12.0)
+        return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=5.5)
 
     return ld.digitize_book_image(
         img_bgr=img_bgr,
@@ -79,6 +88,7 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
         copy_count=1,
         web_enrich_fn=_web_enrich_cb if has_cloud else None,
         use_cover_cache=True,
+        local_ocr_fn=_local_ocr_cb if not ocr_text else None,
     )
 
 

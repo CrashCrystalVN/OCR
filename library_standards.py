@@ -112,54 +112,45 @@ def infer_lcc_code(ddc: str = "", title: str = "", subject: str = "") -> str:
     return "Z"
 
 
+_ROW19_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    # (row_id, ddc_prefixes, keywords)
+    ("D19", (), ("thieu nhi", "truyen tranh", "manga", "doraemon", "conan", "nhi dong")),
+    ("D17", ("398",), ("dan gian", "ca dao", "tuc ngu", "co tich", "than thoai", "truyen thuyet")),
+    ("D04", ("335",), ("mac lenin", "mac - lenin", "tu tuong ho chi minh", "chu nghia mac")),
+    ("D08", ("599",), ("nhan chung", "giai phau nguoi")),
+    ("D09", ("61",), ("y hoc", "y te", "suc khoe", "duoc hoc", "benh ", "dinh duong")),
+    ("D11", ("63",), ("nong nghiep", "trong trot", "chan nuoi", "lam nghiep", "thuy san")),
+    ("D10", ("6",), ("ky thuat", "cong nghe", "co khi", "dien tu", "xay dung")),
+    ("D13", ("796",), ("the duc", "the thao", "the chat", "bong ro", "bong da", "cau long", "gdtc")),
+    ("D12", ("7",), ("nghe thuat", "my thuat", "am nhac", "kien truc", "hoi hoa")),
+    ("D07", ("5",), ("toan", "dai so", "hinh hoc", "giai tich", "vat li", "vat ly", "hoa hoc", "sinh hoc", "khoa hoc tu nhien", "khtn", "thien van")),
+    ("D06", ("4",), ("tieng anh", "global success", "ngoai ngu", "tu dien", "ngu phap", "ngon ngu")),
+    ("D05", ("3",), ("trai nghiem", "huong nghiep", "hdtn", "su pham", "giao duc", "kinh te", "phap luat", "gdkt", "quoc phong", "an ninh", "gdqp", "chinh tri", "xa hoi")),
+    ("D18", (), ("tieu thuyet", "truyen dai", "truyen ngan", "tap tho", "nha gia kim", "alchemist", "nguyen nhat anh", "to hoai", "nam cao", "paulo coelho", "haruki murakami", "tac pham van hoc")),
+    ("D14", ("8",), ("ngu van", "nghien cuu van hoc", "ly luan van hoc", "phe binh van hoc", "van hoc")),
+    ("D16", ("91",), ("dia li", "dia ly", "atlat", "du lich")),
+    ("D15", ("9",), ("lich su", "tieu su", "danh nhan")),
+    ("D02", ("1",), ("triet hoc", "tam ly", "logich", "logic", "dao duc", "ky nang song")),
+    ("D03", ("2",), ("ton giao", "vo than", "phat giao", "tin nguong")),
+)
+
+
 def classify_19_rows(
     title: str,
     subject: str = "",
     category: str = "",
     ddc: str = "",
+    author: str = "",
 ) -> dict:
     """Phân loại sách vào đúng 1 trong 19 môn loại khoa học chính của thư viện."""
-    t = _norm(f"{title} {subject} {category}")
+    t = _norm(f"{title} {subject} {category} {author}")
     d = str(ddc or "").strip()
 
-    if any(k in t for k in ("thieu nhi", "truyen tranh", "manga", "doraemon", "conan", "nhi dong")):
-        row = _ROW_BY_ID["D19"]
-    elif d.startswith("398") or any(k in t for k in ("dan gian", "ca dao", "tuc ngu", "co tich", "than thoai", "truyen thuyet")):
-        row = _ROW_BY_ID["D17"]
-    elif d.startswith("335") or any(k in t for k in ("mac lenin", "mac - lenin", "tu tuong ho chi minh", "chu nghia mac")):
-        row = _ROW_BY_ID["D04"]
-    elif d.startswith("599") or any(k in t for k in ("nhan chung", "giai phau nguoi")):
-        row = _ROW_BY_ID["D08"]
-    elif d.startswith("61") or any(k in t for k in ("y hoc", "y te", "suc khoe", "duoc hoc", "benh ", "dinh duong")):
-        row = _ROW_BY_ID["D09"]
-    elif d.startswith("63") or any(k in t for k in ("nong nghiep", "trong trot", "chan nuoi", "lam nghiep", "thuy san")):
-        row = _ROW_BY_ID["D11"]
-    elif d.startswith("6") or any(k in t for k in ("ky thuat", "cong nghe", "co khi", "dien tu", "xay dung")):
-        row = _ROW_BY_ID["D10"]
-    elif d.startswith("796") or any(k in t for k in ("the duc", "the thao", "the chat", "bong ro", "bong da", "cau long", "gdtc")):
-        row = _ROW_BY_ID["D13"]
-    elif d.startswith("7") or any(k in t for k in ("nghe thuat", "my thuat", "am nhac", "kien truc", "hoi hoa")):
-        row = _ROW_BY_ID["D12"]
-    elif d.startswith("5") or any(k in t for k in ("toan", "dai so", "hinh hoc", "giai tich", "vat li", "vat ly", "hoa hoc", "sinh hoc", "khoa hoc tu nhien", "khtn", "thien van")):
-        row = _ROW_BY_ID["D07"]
-    elif d.startswith("4") or any(k in t for k in ("tieng anh", "global success", "ngoai ngu", "tu dien", "ngu phap", "ngon ngu")):
-        row = _ROW_BY_ID["D06"]
-    elif d.startswith("3") or any(k in t for k in ("trai nghiem", "huong nghiep", "hdtn", "su pham", "giao duc", "kinh te", "phap luat", "gdkt", "quoc phong", "an ninh", "gdqp", "chinh tri", "xa hoi")):
-        row = _ROW_BY_ID["D05"]
-    elif any(k in t for k in ("tieu thuyet", "truyen dai", "truyen ngan", "tap tho", "nha gia kim", "alchemist", "nguyen nhat anh", "to hoai", "nam cao", "tac pham van hoc")):
-        row = _ROW_BY_ID["D18"]
-    elif d.startswith("8") or any(k in t for k in ("ngu van", "nghien cuu van hoc", "ly luan van hoc", "phe binh van hoc", "van hoc")):
-        row = _ROW_BY_ID["D14"]
-    elif d.startswith("91") or any(k in t for k in ("dia li", "dia ly", "atlat", "du lich")):
-        row = _ROW_BY_ID["D16"]
-    elif d.startswith("9") or any(k in t for k in ("lich su", "tieu su", "danh nhan")):
-        row = _ROW_BY_ID["D15"]
-    elif d.startswith("1") or any(k in t for k in ("triet hoc", "tam ly", "logich", "logic", "dao duc", "ky nang song")):
-        row = _ROW_BY_ID["D02"]
-    elif d.startswith("2") or any(k in t for k in ("ton giao", "vo than", "phat giao", "tin nguong")):
-        row = _ROW_BY_ID["D03"]
-    else:
-        row = _ROW_BY_ID["D01"]
+    row = _ROW_BY_ID["D01"]
+    for row_id, ddc_prefixes, kws in _ROW19_RULES:
+        if (ddc_prefixes and any(d.startswith(p) for p in ddc_prefixes)) or any(k in t for k in kws):
+            row = _ROW_BY_ID[row_id]
+            break
 
     eff_ddc = d or row["ddc_map"]
     lcc = infer_lcc_code(eff_ddc, title, subject)

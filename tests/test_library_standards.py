@@ -679,6 +679,11 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertIn("Trần Văn A", c2)
         self.assertIn("Phạm C", c2)
 
+    def test_classify_19_rows_literary_work_with_author(self):
+        r19 = lstd.classify_19_rows("Tôi thấy hoa vàng trên cỏ xanh", ddc="895.922", author="Nguyễn Nhật Ánh")
+        self.assertEqual(r19["row_id"], "D18")
+        self.assertIn("Tác phẩm văn học", r19["name"])
+
 
 if __name__ == "__main__":
     unittest.main()
