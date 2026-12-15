@@ -314,6 +314,31 @@ _LIVE_PUSH_LAST_MONO = 0.0
 _LIVE_PUSH_TARGET_ARGS = None
 
 
+def _mask_loan_pii(loan: dict) -> dict:
+    """Che/loại bỏ PII người mượn trước khi đưa lên Firestore hoặc admin snapshot.
+
+    Dùng chung cho mọi đường xuất cloud để tránh hai helper che lệch nhau.
+    """
+    out = dict(loan or {})
+    name = str(out.get("borrower_name") or "").strip()
+    if name:
+        parts = name.split()
+        if len(parts) >= 2:
+            out["borrower_name"] = f"{parts[0]} {'. '.join(p[0] for p in parts[1:-1]) + '. ' if len(parts) > 2 else ''}{parts[-1][0]}***"
+        else:
+            out["borrower_name"] = name[0] + "***"
+    for key in ("borrower_code", "borrower_class", "borrower_phone", "borrower_email", "borrower_rfid_uid"):
+        if out.get(key):
+            out[key] = "***"
+    # Không đẩy ghi chú tự do / đường dẫn ảnh chân dung lên cloud.
+    if "notes" in out:
+        out["notes"] = ""
+    for key in ("borrow_image", "return_image", "compare_image"):
+        if key in out:
+            out[key] = ""
+    return out
+
+
 def _to_firestore_value(v):
     """Chuyển đổi giá trị Python sang định dạng Value của Cloud Firestore REST API v1."""
     if v is None:
@@ -471,6 +496,20 @@ def build_cloud_judge_payload(db: ldb.LibraryDB = None, embed_images: bool = Tru
     return payload
 
 
+def _inline_template_includes(html_txt: str) -> str:
+    """Nhúng include tĩnh cho bản xuất Firebase Hosting (không có Jinja runtime)."""
+    incl_marker = '{% include "_csrf_fetch.html" %}'
+    if incl_marker not in html_txt:
+        return html_txt
+    p_inc = os.path.join(BASE_DIR, "web_templates", "_csrf_fetch.html")
+    try:
+        with open(p_inc, "r", encoding="utf-8") as fh:
+            inc_txt = fh.read()
+        return html_txt.replace(incl_marker, inc_txt.strip())
+    except OSError:
+        return html_txt
+
+
 def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, include_admin: bool = False) -> dict:
     """Xuất bản gói Web Public + catalog_snapshot.json + ảnh bìa sách để đẩy lên Firebase Hosting (mặc định không xuất admin_snapshot công khai)."""
     db = db or ldb.get_db()
@@ -511,6 +550,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
     else:
         html_txt = CLOUD_SHIM_SCRIPT + html_txt
 
+    html_txt = _inline_template_includes(html_txt)
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_txt)
 
@@ -564,20 +604,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
             else:
                 b["image_url"] = ""
 
-        def _mask_borrower_pii(loan: dict) -> dict:
-            out = dict(loan)
-            name = str(out.get("borrower_name") or "").strip()
-            if name:
-                parts = name.split()
-                if len(parts) >= 2:
-                    out["borrower_name"] = f"{parts[0]} {'. '.join(p[0] for p in parts[1:-1]) + '. ' if len(parts) > 2 else ''}{parts[-1][0]}***"
-                else:
-                    out["borrower_name"] = name[0] + "***"
-            if out.get("borrower_code"):
-                out["borrower_code"] = "***"
-            return out
-
-        loans_all = [_mask_borrower_pii(l) for l in db.list_loans()]
+        loans_all = [_mask_loan_pii(l) for l in db.list_loans()]
         for l in loans_all:
             for col, url_k in (("borrow_image", "borrow_image_url"), ("return_image", "return_image_url"), ("compare_image", "compare_image_url")):
                 img_name = os.path.basename(l.get(col) or "")
@@ -647,11 +674,74 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
 
     cat = db.get_public_catalog()
     synced_docs = 0
+    sync_stats = {"sent": 0, "succeeded": 0, "failed": 0, "failed_ids": []}
+    _BATCH_LIMIT = 200
+    _pending_writes = []
+
+    def _fields(payload: dict) -> dict:
+        return {str(k): _to_firestore_value(v) for k, v in payload.items()}
+
+    def _doc_name(col: str, doc_id: str) -> str:
+        return f"projects/{project_id}/databases/(default)/documents/{col}/{urllib.parse.quote(str(doc_id))}"
 
     def _put_doc(col: str, doc_id: str, payload: dict):
         url = f"{base_url}/{col}/{urllib.parse.quote(str(doc_id))}"
-        body = {"fields": {str(k): _to_firestore_value(v) for k, v in payload.items()}}
+        body = {"fields": _fields(payload)}
         return requests.patch(url, headers=headers, json=body, timeout=12)
+
+    def _flush_pending_writes():
+        nonlocal synced_docs
+        if not _pending_writes:
+            return
+        chunk = _pending_writes[:]
+        _pending_writes.clear()
+        writes = []
+        for col, doc_id, payload in chunk:
+            fields = _fields(payload)
+            write = {"update": {"name": _doc_name(col, doc_id), "fields": fields}}
+            if fields:
+                write["updateMask"] = {"fieldPaths": list(fields.keys())}
+            writes.append(write)
+        sync_stats["sent"] += len(chunk)
+        confirmed = [False] * len(chunk)
+        try:
+            resp = requests.post(f"{base_url}:batchWrite", headers=headers, json={"writes": writes}, timeout=30)
+        except Exception:
+            _LOG.debug("Firestore batchWrite failed; falling back to sequential patch", exc_info=True)
+            resp = None
+        if resp is not None and getattr(resp, "status_code", 0) < 400:
+            statuses = None
+            try:
+                data = resp.json() if hasattr(resp, "json") else {}
+                statuses = data.get("status") if isinstance(data, dict) else None
+            except Exception:
+                statuses = None
+            if isinstance(statuses, list) and len(statuses) == len(chunk):
+                for i, st in enumerate(statuses):
+                    if isinstance(st, dict) and int(st.get("code") or 0) == 0:
+                        confirmed[i] = True
+        # Chỉ xác nhận tài liệu khi có bằng chứng thành công; tài liệu lỗi/chưa rõ thử lại tuần tự
+        for i, (col, doc_id, payload) in enumerate(chunk):
+            if confirmed[i]:
+                synced_docs += 1
+                sync_stats["succeeded"] += 1
+                continue
+            try:
+                r = _put_doc(col, doc_id, payload)
+                ok_one = getattr(r, "status_code", 0) < 400
+            except Exception:
+                ok_one = False
+            if ok_one:
+                synced_docs += 1
+                sync_stats["succeeded"] += 1
+            else:
+                sync_stats["failed"] += 1
+                sync_stats["failed_ids"].append(_doc_name(col, doc_id))
+
+    def _queue_doc(col: str, doc_id: str, payload: dict):
+        _pending_writes.append((col, doc_id, payload))
+        if len(_pending_writes) >= _BATCH_LIMIT:
+            _flush_pending_writes()
 
     # Thử ghi library_meta/summary trước để kiểm tra Firestore đã bật chưa
     r0 = _put_doc("library_meta", "summary", {
@@ -673,10 +763,11 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
     if r0.status_code >= 400:
         return {"ok": False, "firestore_enabled": False, "status_code": r0.status_code, "error": r0.text[:300]}
     synced_docs += 1
+    sync_stats["sent"] = 1
+    sync_stats["succeeded"] = 1
 
     # Ghi bảng kiểm kê môn x khối
-    _put_doc("library_meta", "inventory", {"updated_at": ldb.now_str(), "rows": cat["inventory"]})
-    synced_docs += 1
+    _queue_doc("library_meta", "inventory", {"updated_at": ldb.now_str(), "rows": cat["inventory"]})
 
     # Ghi từng cuốn sách trong public_catalog
     for it in cat["items"]:
@@ -684,24 +775,31 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
         if it.get("cover_image"):
             img_name = os.path.basename(it["cover_image"])
             doc_payload["image_url"] = f"https://{project_id}.web.app/scans/{urllib.parse.quote(img_name)}"
-        r = _put_doc("public_catalog", it["uid"], doc_payload)
-        if r.status_code < 400:
-            synced_docs += 1
+        _queue_doc("public_catalog", it["uid"], doc_payload)
 
-    # Ghi các bảng nội bộ (books, loans)
-    for b in db.list_books(per_page=200)["items"]:
-        r = _put_doc("books", f"book_{b['id']}", b)
-        if r.status_code < 400:
-            synced_docs += 1
+    # Ghi các bảng nội bộ (books, loans) — phân trang đủ sách và che PII trước khi lên cloud
+    page = 1
+    while page <= 1000:
+        chunk = db.list_books(per_page=200, page=page).get("items") or []
+        for b in chunk:
+            _queue_doc("books", f"book_{b['id']}", b)
+        if len(chunk) < 200:
+            break
+        page += 1
     for l in db.list_loans():
-        r = _put_doc("loans", f"loan_{l['id']}", l)
-        if r.status_code < 400:
-            synced_docs += 1
+        _queue_doc("loans", f"loan_{l['id']}", _mask_loan_pii(l))
+    _flush_pending_writes()
 
+    partial_failed = int(sync_stats["failed"])
+    if partial_failed:
+        _LOG.warning("Firestore sync reported %d failed documents", partial_failed)
     return {
-        "ok": True,
+        "ok": partial_failed == 0,
         "firestore_enabled": True,
         "synced_docs": synced_docs,
+        "total_docs": 1 + int(sync_stats["sent"]),
+        "failed_docs": partial_failed,
+        "failed_ids": sync_stats["failed_ids"][:50],
         "project_id": project_id,
         "synced_at": ldb.now_str(),
     }
@@ -765,6 +863,7 @@ def export_judge_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = JUDGE_H
         judge_html = judge_html.replace("<head>", "<head>\n" + JUDGE_CLOUD_SHIM_SCRIPT, 1)
     else:
         judge_html = JUDGE_CLOUD_SHIM_SCRIPT + judge_html
+    judge_html = _inline_template_includes(judge_html)
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(judge_html)
 

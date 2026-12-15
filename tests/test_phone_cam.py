@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
+import hashlib
+import io
 import os
 import tempfile
 import unittest
+import zipfile
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -139,6 +143,36 @@ class TestPhoneCamServer(unittest.TestCase):
         self.assertTrue(res_ok["opened_on_phone"])
         self.assertEqual(seen_cmds[1][1:], ["-s", "R58M123", "reverse", "tcp:8444", "tcp:8444"])
         self.assertEqual(seen_cmds[2][1:4], ["-s", "R58M123", "shell"])
+
+        # 5. download_official_adb kiểm tra SHA-256 tùy chọn và tính toàn vẹn ZIP
+        with tempfile.TemporaryDirectory() as td:
+            zbuf = io.BytesIO()
+            with zipfile.ZipFile(zbuf, "w") as zf:
+                zf.writestr("platform-tools/adb.exe", b"MZ-fake-adb")
+                zf.writestr("platform-tools/AdbWinApi.dll", b"fake-dll")
+                zf.writestr("platform-tools/AdbWinUsbApi.dll", b"fake-usb")
+            raw_zip = zbuf.getvalue()
+            good_sha = hashlib.sha256(raw_zip).hexdigest()
+
+            class _Resp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self):
+                    return raw_zip
+
+            with patch.object(pcs.urllib.request, "urlopen", return_value=_Resp()):
+                with patch.dict(os.environ, {"BOOKSORT_ADB_SHA256": "0" * 64}, clear=False):
+                    with self.assertRaises(ValueError):
+                        pcs.download_official_adb(td)
+                with patch.dict(os.environ, {"BOOKSORT_ADB_SHA256": good_sha}, clear=False):
+                    adb_path = pcs.download_official_adb(td)
+                    self.assertTrue(os.path.isfile(adb_path))
+                    with open(adb_path, "rb") as fh:
+                        self.assertEqual(fh.read(), b"MZ-fake-adb")
 
 
 if __name__ == "__main__":

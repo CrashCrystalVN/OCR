@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 import slims_exporter as sx
+from booksort.core.io_utils import atomic_write_json, file_lock
 import logging
 
 _LOG = logging.getLogger(__name__)
@@ -100,8 +101,10 @@ class InvoiceBatchManager:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self._state, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.state_path)
+            return True
         except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:116)", __name__, exc_info=True)
+            _LOG.debug("Bỏ qua lỗi ghi trạng thái batch (%s:116)", __name__, exc_info=True)
+            return False
 
     def get_state(self) -> dict:
         with self._lock:
@@ -254,15 +257,51 @@ class InvoiceBatchManager:
         }
 
     def allocate_dkcb_range(self, copy_count: int = 1) -> dict:
-        """Cấp phát chính thức dải Số ĐKCB (vd GK00001..GK00009) và tăng next_dkcb_seq."""
+        """Cấp phát chính thức dải Số ĐKCB (vd GK00001..GK00009) và tăng next_dkcb_seq.
+
+        Khóa liên tiến trình + đọc lại trạng thái mới nhất để desktop và web không cấp trùng.
+        """
         cnt = max(1, int(copy_count or 1))
+        import sqlite3
         with self._lock:
-            prefix = str(self._state.get("dkcb_prefix") or "GK").strip().upper() or "GK"
-            seq = max(1, int(self._state.get("next_dkcb_seq") or 1))
-            first = f"{prefix}{seq:05d}"
-            dkcb_list = [f"{prefix}{i:05d}" for i in range(seq, seq + cnt)]
-            self._state["next_dkcb_seq"] = seq + cnt
-            self._save_state_unlocked()
+            os.makedirs(self.base_dir, exist_ok=True)
+            with file_lock(self.state_path + ".lock"):
+                if os.path.isfile(self.state_path):
+                    try:
+                        self._state = self._load_state()
+                    except Exception:
+                        pass
+                prefix = str(self._state.get("dkcb_prefix") or "GK").strip().upper() or "GK"
+                seq_db = os.path.join(self.base_dir, "dkcb_sequence.sqlite")
+                seq_conn = sqlite3.connect(seq_db, timeout=10.0, isolation_level=None)
+                try:
+                    seq_conn.execute("PRAGMA journal_mode=WAL")
+                    seq_conn.execute(
+                        "CREATE TABLE IF NOT EXISTS dkcb_seq (name TEXT PRIMARY KEY, next_seq INTEGER NOT NULL)"
+                    )
+                    seq_conn.execute("BEGIN IMMEDIATE")
+                    row_seq = seq_conn.execute("SELECT next_seq FROM dkcb_seq WHERE name = 'dkcb'").fetchone()
+                    db_seq = int(row_seq[0]) if row_seq else 1
+                    state_seq = int(self._state.get("next_dkcb_seq") or 1)
+                    seq = max(1, db_seq, state_seq)
+                    seq_conn.execute(
+                        "INSERT INTO dkcb_seq(name, next_seq) VALUES ('dkcb', ?) "
+                        "ON CONFLICT(name) DO UPDATE SET next_seq = excluded.next_seq",
+                        (seq + cnt,),
+                    )
+                    seq_conn.execute("COMMIT")
+                except Exception:
+                    try:
+                        seq_conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    seq_conn.close()
+                first = f"{prefix}{seq:05d}"
+                dkcb_list = [f"{prefix}{i:05d}" for i in range(seq, seq + cnt)]
+                self._state["next_dkcb_seq"] = seq + cnt
+                # File JSON chỉ là bản sao giao diện; SQLite dkcb_sequence.sqlite là nguồn cấp số duy nhất
         return {
             "dkcb_prefix": prefix,
             "start_seq": seq,
@@ -658,7 +697,12 @@ def _call_lookup_fn_flex(lookup_fn, query: str, title: str = "", publisher: str 
         params = sig.parameters
         accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         kw = {}
-        if accepts_kw or "title" in params:
+        # Không truyền title kw nếu tham số vị trí đầu tiên đã là title/query (tránh TypeError multiple values)
+        first_param = next(iter(params.values()), None)
+        first_name = first_param.name if first_param is not None else ""
+        if "title" in params and first_name != "title":
+            kw["title"] = title
+        elif accepts_kw and first_name not in ("title",) and first_param is not None and first_param.kind != inspect.Parameter.VAR_POSITIONAL:
             kw["title"] = title
         if accepts_kw or "publisher" in params:
             kw["publisher"] = publisher
@@ -684,10 +728,103 @@ _SLIMS_COVER_CACHE_MAX = 256
 _SLIMS_COVER_CACHE_TTL = 3600.0
 
 
+_SLIMS_COVER_CACHE_FILE_NAME = "slims_cover_cache.json"
+_SLIMS_COVER_CACHE_LOADED = False
+_SLIMS_COVER_CACHE_DIRTY = False
+_SLIMS_COVER_CACHE_SAVE_TIMER = None
+
+
+def _slims_cover_cache_file() -> str:
+    try:
+        import book_lookup as _bl
+        return os.path.join(os.path.dirname(_bl.BOOK_CACHE_FILE), _SLIMS_COVER_CACHE_FILE_NAME)
+    except Exception:
+        return os.path.join(os.getcwd(), _SLIMS_COVER_CACHE_FILE_NAME)
+
+
+def _load_slims_cover_cache_locked():
+    global _SLIMS_COVER_CACHE_LOADED
+    if _SLIMS_COVER_CACHE_LOADED:
+        return
+    _SLIMS_COVER_CACHE_LOADED = True
+    path = _slims_cover_cache_file()
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, list):
+            return
+        now = time.time()
+        for entry in raw:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 3:
+                continue
+            try:
+                h = int(entry[0])
+                ts = float(entry[1])
+                info = entry[2]
+            except Exception:
+                continue
+            if not isinstance(info, dict) or not str(info.get("title") or "").strip():
+                continue
+            if (now - ts) >= _SLIMS_COVER_CACHE_TTL:
+                continue
+            _SLIMS_COVER_CACHE.append((h, ts, info))
+        if len(_SLIMS_COVER_CACHE) > _SLIMS_COVER_CACHE_MAX:
+            del _SLIMS_COVER_CACHE[:-_SLIMS_COVER_CACHE_MAX]
+    except Exception:
+        _LOG.debug("Bỏ qua lỗi đọc cache ảnh bìa SLiMS", exc_info=True)
+
+
+def _flush_slims_cover_cache():
+    global _SLIMS_COVER_CACHE_DIRTY, _SLIMS_COVER_CACHE_SAVE_TIMER
+    with _SLIMS_COVER_CACHE_LOCK:
+        _SLIMS_COVER_CACHE_SAVE_TIMER = None
+        if not _SLIMS_COVER_CACHE_DIRTY:
+            return
+        _SLIMS_COVER_CACHE_DIRTY = False
+        payload = [[h, ts, inf] for (h, ts, inf) in _SLIMS_COVER_CACHE]
+    try:
+        atomic_write_json(
+            _slims_cover_cache_file(),
+            payload,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+    except Exception:
+        _LOG.debug("Bỏ qua lỗi ghi cache ảnh bìa SLiMS", exc_info=True)
+
+
+def _schedule_slims_cover_cache_save_locked():
+    global _SLIMS_COVER_CACHE_DIRTY, _SLIMS_COVER_CACHE_SAVE_TIMER
+    _SLIMS_COVER_CACHE_DIRTY = True
+    if _SLIMS_COVER_CACHE_SAVE_TIMER is not None:
+        return
+    tm = threading.Timer(0.35, _flush_slims_cover_cache)
+    tm.daemon = True
+    _SLIMS_COVER_CACHE_SAVE_TIMER = tm
+    tm.start()
+
+
 def clear_slims_cover_cache():
-    """Xóa bộ nhớ đệm ảnh bìa SLiMS (dùng cho test hoặc khi làm mới dữ liệu)."""
+    """Xóa bộ nhớ đệm ảnh bìa SLiMS (RAM + tệp cache bền vững)."""
+    global _SLIMS_COVER_CACHE_DIRTY, _SLIMS_COVER_CACHE_SAVE_TIMER, _SLIMS_COVER_CACHE_LOADED
     with _SLIMS_COVER_CACHE_LOCK:
         _SLIMS_COVER_CACHE.clear()
+        _SLIMS_COVER_CACHE_DIRTY = False
+        if _SLIMS_COVER_CACHE_SAVE_TIMER is not None:
+            try:
+                _SLIMS_COVER_CACHE_SAVE_TIMER.cancel()
+            except Exception:
+                pass
+            _SLIMS_COVER_CACHE_SAVE_TIMER = None
+        _SLIMS_COVER_CACHE_LOADED = True
+    try:
+        path = _slims_cover_cache_file()
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 def _compute_cover_dhash(img_bgr) -> int | None:
@@ -713,12 +850,15 @@ def _compute_cover_dhash(img_bgr) -> int | None:
 def _lookup_slims_cover_cache(dhash: int | None) -> dict | None:
     if dhash is None:
         return None
-    now = time.monotonic()
+    now = time.time()
     best_item = None
     best_dist = 6
     with _SLIMS_COVER_CACHE_LOCK:
+        _load_slims_cover_cache_locked()
         alive = [(h, ts, info) for (h, ts, info) in _SLIMS_COVER_CACHE if (now - ts) < _SLIMS_COVER_CACHE_TTL]
-        _SLIMS_COVER_CACHE[:] = alive
+        if len(alive) != len(_SLIMS_COVER_CACHE):
+            _SLIMS_COVER_CACHE[:] = alive
+            _schedule_slims_cover_cache_save_locked()
         for h, _ts, info in alive:
             dist = (h ^ dhash).bit_count()
             if dist <= 5 and dist < best_dist:
@@ -730,13 +870,15 @@ def _lookup_slims_cover_cache(dhash: int | None) -> dict | None:
 def _store_slims_cover_cache(dhash: int | None, out_info: dict):
     if dhash is None or not isinstance(out_info, dict) or not str(out_info.get("title") or "").strip():
         return
-    now = time.monotonic()
+    now = time.time()
     snap = copy.deepcopy(out_info)
     with _SLIMS_COVER_CACHE_LOCK:
+        _load_slims_cover_cache_locked()
         _SLIMS_COVER_CACHE[:] = [(h, ts, inf) for (h, ts, inf) in _SLIMS_COVER_CACHE if (now - ts) < _SLIMS_COVER_CACHE_TTL and h != dhash]
         _SLIMS_COVER_CACHE.append((dhash, now, snap))
         if len(_SLIMS_COVER_CACHE) > _SLIMS_COVER_CACHE_MAX:
             del _SLIMS_COVER_CACHE[:-_SLIMS_COVER_CACHE_MAX]
+        _schedule_slims_cover_cache_save_locked()
 
 
 def digitize_book_image(
@@ -1696,6 +1838,7 @@ def save_slims_book_to_db(
     dkcb_alloc: dict | None = None,
     source: str = "desktop_slims_scan",
     copy_count: int = 1,
+    save_uid: str = "",
 ) -> dict | None:
     """Chuẩn hóa hồ sơ SLiMS, đồng bộ ĐKCB/Cutter/DDC và lưu vào SQLite (tự fallback khi trùng ISBN)."""
     if db is None or not isinstance(info, dict) or not str(info.get("title") or "").strip():
@@ -1747,6 +1890,30 @@ def save_slims_book_to_db(
             row_19_id=row19.get("row_id", 19),
         )
 
+    import sqlite3 as _sqlite3
+    op_key = str(save_uid or info.get("save_uid") or "").strip()
+    if op_key:
+        try:
+            existing_op = db.get_book_by_save_op(op_key)
+        except Exception:
+            existing_op = None
+        if existing_op:
+            # Cùng một thao tác lưu (tự lưu + bấm lưu lại, hoặc bổ sung trang): cập nhật metadata, không tạo bản mới
+            upd = {
+                "title": title, "author": author, "publisher": publisher,
+                "publish_year": int(pub_year_raw) if pub_year_raw.isdigit() else None,
+                "price_vnd": price_val,
+                "page_count": int(page_raw) if page_raw.isdigit() else None,
+                "slims_json": rec if isinstance(rec, dict) else {},
+            }
+            if dkcb_first and not upd["slims_json"].get("Mã ĐKCB"):
+                upd["slims_json"]["Mã ĐKCB"] = dkcb_first
+            try:
+                updated = db.update_book(int(existing_op["id"]), upd)
+                return updated or existing_op
+            except Exception:
+                return existing_op
+
     payload = {
         "isbn": str(info.get("isbn") or "").strip() or None,
         "title": title,
@@ -1761,12 +1928,90 @@ def save_slims_book_to_db(
         "slims_json": rec if isinstance(rec, dict) else {},
         "source": source,
     }
+    def _finalize_saved(book_obj):
+        if book_obj and op_key:
+            try:
+                db.link_book_save_op(op_key, int(book_obj["id"]))
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi ghi book_save_ops", exc_info=True)
+        return book_obj
+
+    isbn_val = payload.get("isbn")
+    if dkcb_first and isbn_val:
+        try:
+            with db.transaction() as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO dkcb_registry(dkcb, book_id, created_at) VALUES (?, NULL, ?)",
+                    (dkcb_first, time.strftime("%Y-%m-%d %H:%M:%S")),
+                )
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi ghi dkcb_registry", exc_info=True)
     try:
-        return db.create_book(payload)
+        created = db.create_book(payload)
+        if dkcb_first and created and isbn_val:
+            try:
+                with db.transaction() as conn:
+                    conn.execute("UPDATE dkcb_registry SET book_id = ? WHERE dkcb = ?", (int(created["id"]), dkcb_first))
+            except Exception:
+                pass
+        return _finalize_saved(created)
+    except _sqlite3.IntegrityError as exc:
+        msg = str(exc).lower()
+        if isbn_val and ("isbn" in msg or "unique" in msg):
+            # Cùng ISBN: ghi thêm bản vật lý vào đầu sách hiện có, giữ nguyên ISBN và ĐKCB
+            try:
+                existing = db.find_book_by_isbn(isbn_val) if hasattr(db, "find_book_by_isbn") else None
+            except Exception:
+                existing = None
+            if existing is None:
+                try:
+                    with db.transaction() as conn:
+                        row_ex = conn.execute(
+                            "SELECT * FROM books WHERE REPLACE(REPLACE(UPPER(COALESCE(isbn,'')),'-',''),' ','') = ? LIMIT 1",
+                            (re.sub(r"[^0-9Xx]", "", str(isbn_val)).upper(),),
+                        ).fetchone()
+                    existing = dict(row_ex) if row_ex else None
+                except Exception:
+                    existing = None
+            if existing:
+                raw_slims = existing.get("slims_json")
+                if isinstance(raw_slims, str):
+                    try:
+                        old_rec = json.loads(raw_slims or "{}")
+                    except Exception:
+                        old_rec = {}
+                elif isinstance(raw_slims, dict):
+                    old_rec = dict(raw_slims)
+                else:
+                    old_rec = {}
+                new_rec = dict(rec) if isinstance(rec, dict) else {}
+                old_dkcb = str(old_rec.get("Mã ĐKCB") or "").strip()
+                merged_rec = {**old_rec, **new_rec}
+                if old_dkcb:
+                    merged_rec["Mã ĐKCB"] = old_dkcb
+                    merged_rec["Mã Đoạn"] = old_rec.get("Mã Đoạn", merged_rec.get("Mã Đoạn", ""))
+                extra = [x.strip() for x in str(old_rec.get("Mã ĐKCB bổ sung") or "").split(",") if x.strip()]
+                if dkcb_first and old_dkcb and dkcb_first != old_dkcb and dkcb_first not in extra:
+                    extra.append(dkcb_first)
+                if extra:
+                    merged_rec["Mã ĐKCB bổ sung"] = ", ".join(extra)
+                upd = {
+                    "title": title, "author": author, "publisher": publisher,
+                    "publish_year": int(pub_year_raw) if pub_year_raw.isdigit() else None,
+                    "price_vnd": price_val,
+                    "page_count": int(page_raw) if page_raw.isdigit() else None,
+                    "total_copies": int(existing.get("total_copies") or 1) + cnt,
+                    "available_copies": int(existing.get("available_copies") or 1) + cnt,
+                    "slims_json": merged_rec,
+                }
+                updated = db.update_book(int(existing["id"]), upd)
+                info["dkcb_scanned"] = dkcb_first or merged_rec.get("Mã ĐKCB", "")
+                info["dkcb_extra"] = merged_rec.get("Mã ĐKCB bổ sung", "")
+                return _finalize_saved(updated or existing)
+        raise
     except Exception:
-        _LOG.debug("create_book trùng ISBN hoặc lỗi ràng buộc, thử lưu không ISBN", exc_info=True)
-        payload["isbn"] = None
-        return db.create_book(payload)
+        # Không che lỗi không phải trùng ISBN bằng cách tạo bản thiếu ISBN
+        raise
 
 
 if __name__ == "__main__":
@@ -1774,7 +2019,7 @@ if __name__ == "__main__":
     pdf_bytes = generate_spine_labels_pdf(dkcb, max_labels=80)
     out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slims_exports")
     os.makedirs(out_dir, exist_ok=True)
-    out_pdf = os.path.join(out_dir, "NhanGay_MaVach_HD00013695_Mau80.pdf")
+    out_pdf = os.path.join(out_dir, "NhanGay_MaVach_HD_DEMO0001_Mau80.pdf")
     with open(out_pdf, "wb") as f:
         f.write(pdf_bytes)
     print(f"Generated 80 spine labels (2 A4 pages): {out_pdf} ({len(pdf_bytes):,} bytes)")

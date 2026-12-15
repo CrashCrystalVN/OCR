@@ -13,18 +13,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install ruff
-      # Chỉ chặn lỗi thật (F, E9, E722); BLE/S110 hiển thị cảnh báo để dọn dần
+      - run: pip install ruff==0.6.9
       - run: ruff check . --select F,E9,E722 --ignore F401
-      - run: ruff check . --exit-zero --statistics
+      - run: ruff check . --select BLE,S110 --statistics --exit-zero
 
   test:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: true
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
       - run: pip install -r requirements.txt
+      - run: python scripts/verify_assets.py
       - run: python -m unittest discover -s tests -v
-        continue-on-error: true   # một số test cần phần cứng/GPU; bỏ dòng này khi đã ổn định
+        # Bắt buộc: test fail = CI đỏ (không còn continue-on-error)
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v1
+      - name: Install ESP32 core
+        run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+      - name: Compile ESP32-S3 firmware
+        run: arduino-cli compile --fqbn esp32:esp32:esp32s3 --warnings default esp32_firmware

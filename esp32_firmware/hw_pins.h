@@ -6,6 +6,7 @@ const int PIN_SERVO1        = 11;  // Servo 1 (Gạt Ngăn 1 - 1R)
 const int PIN_SERVO2        = 9;   // Servo 2 (Gạt Ngăn 2 - 2R)
 const int PIN_SERVO_DOOR    = 10;  // Servo 3 (Đóng/Mở cửa trước)
 const int PIN_BUZZER        = 12;  // Còi báo Buzzer
+const int PIN_ESTOP         = 13;  // Nút dừng khẩn cấp phần cứng (INPUT_PULLUP, nhấn nối GND = LOW)
 
 // Thông số LEDC phần cứng ESP32 Core 3.x (Độc lập từng chân)
 const uint32_t SERVO_FREQ    = 50;     // 50Hz (chu kỳ 20ms)

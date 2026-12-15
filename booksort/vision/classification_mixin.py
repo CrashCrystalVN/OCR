@@ -401,6 +401,7 @@ class ClassificationPipelineMixin:
                 self.send_cmd("CANCEL")
             return
         self._last_trigger_ts = now
+        session_id = int(getattr(self, "_capture_session_id", 0) or 0)
         delay_ms = int(getattr(self, "capture_delay_ms", 0) or 0)
         do_stop_capture = (
             bool(getattr(self, "stop_to_capture", False))
@@ -428,6 +429,10 @@ class ClassificationPipelineMixin:
                     if timer_ref[0] not in timers:
                         return
                     timers.discard(timer_ref[0])
+            if session_id != int(getattr(self, "_capture_session_id", 0) or 0):
+                return
+            if getattr(self, "_conveyor_user_stopped", False):
+                return
             if getattr(self, "_closing", False):
                 return
             if time.monotonic() < float(getattr(self, "_reject_block_until", 0.0) or 0.0):
@@ -442,7 +447,7 @@ class ClassificationPipelineMixin:
                     ctx.acquire()
                 self._micro_stop_active = True
                 try:
-                    self.send_cmd("CONV_OFF")
+                    self.send_cmd("CONV_PAUSE")
                     t_stop = time.monotonic()
                     settle_s = max(0.04, min(0.80, int(getattr(self, "stop_settle_ms", 140) or 140) / 1000.0))
                     time.sleep(settle_s)
@@ -461,13 +466,12 @@ class ClassificationPipelineMixin:
                 finally:
                     try:
                         if (
-                            not getattr(self, "_closing", False)
+                            session_id == int(getattr(self, "_capture_session_id", 0) or 0)
+                            and not getattr(self, "_conveyor_user_stopped", False)
+                            and not getattr(self, "_closing", False)
                             and time.monotonic() >= float(getattr(self, "_reject_block_until", 0.0) or 0.0)
                         ):
                             self.send_cmd("CONV_ON")
-                            if from_esp:
-                                # Khôi phục bộ đếm chờ AI trên ESP32 nếu firmware cũ vừa xóa aiPendingCount khi nhận CONV_OFF
-                                self.send_cmd("PENDING")
                     finally:
                         self._micro_stop_active = False
                         if ctx is not None:
@@ -478,6 +482,10 @@ class ClassificationPipelineMixin:
                 else:
                     frame, fid = self._get_frame()
                     fts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+            if session_id != int(getattr(self, "_capture_session_id", 0) or 0):
+                return
+            if getattr(self, "_conveyor_user_stopped", False):
+                return
             t_cap = time.monotonic()
             cb = ClassificationPipelineMixin._maybe_submit_parallel_cloud(self, frame, fts, captured_at=t_cap)
             self.trigger_q.put((now, frame, fid, fts, from_esp, cb, t_cap))
@@ -502,19 +510,24 @@ class ClassificationPipelineMixin:
             cloud_bundle = None
             pre_fts = 0.0
             pre_captured_at = 0.0
+            trigger_ts = 0.0
             if isinstance(item, tuple) and len(item) >= 7:
-                _, pre_frame, pre_fid, pre_fts, from_esp, cloud_bundle, pre_captured_at = item[:7]
+                trigger_ts, pre_frame, pre_fid, pre_fts, from_esp, cloud_bundle, pre_captured_at = item[:7]
+                trigger_ts = float(trigger_ts or 0.0)
                 pre_fid = int(pre_fid or 0)
                 pre_fts = float(pre_fts or 0.0)
                 pre_captured_at = float(pre_captured_at or 0.0)
             elif isinstance(item, tuple) and len(item) >= 6:
-                _, pre_frame, pre_fid, pre_fts, from_esp, cloud_bundle = item[:6]
+                trigger_ts, pre_frame, pre_fid, pre_fts, from_esp, cloud_bundle = item[:6]
+                trigger_ts = float(trigger_ts or 0.0)
                 pre_fid = int(pre_fid or 0)
                 pre_fts = float(pre_fts or 0.0)
             elif isinstance(item, tuple) and len(item) >= 3:
+                trigger_ts = float(item[0] or 0.0)
                 _, pre_frame, pre_fid = item[0], item[1], int(item[2] or 0)
             else:
                 t_trig = float(item)
+                trigger_ts = t_trig
                 # Hỗ trợ tương thích ngược khi đẩy timestamp thô vào trigger_q
                 while not self.trigger_q.empty():
                     raw_nxt = self.trigger_q.get_nowait()
@@ -541,6 +554,7 @@ class ClassificationPipelineMixin:
                     from_esp=from_esp,
                     cloud_bundle=cloud_bundle,
                     pre_captured_at=pre_captured_at,
+                    trigger_ts=trigger_ts,
                 )
             except Exception as e:
                 self.log_ai(f"Lỗi xử lý: {e}")
@@ -1380,6 +1394,13 @@ class ClassificationPipelineMixin:
         fixed = core.fix_ocr_typos(combined)
         norm = core.normalize(fixed)
         comp = core.text_compact(fixed)
+        # Cùng lý do loại với luật cục bộ: Atlat/truyện/sách ngoài 10-12 không được cloud nâng thành 1R/2R/PASS
+        if (
+            core._is_non_book_document(norm, comp)
+            or "atlat" in norm or "atlas" in norm
+            or core._match_story_keywords(norm, comp)
+        ):
+            return "REJECT", note or "Sách ngoài lớp 10–12 → Đi lùi", f"{via} + Mode 1 Strict"
         gr_1012 = core._extract_grade(norm, comp)
         if gr_1012 == "10":
             return ("1R", note or "Lớp 10", f"{via} + Mode 1 Strict") if route != "1R" else (route, note, via)
@@ -1531,8 +1552,17 @@ class ClassificationPipelineMixin:
         extra_meta: dict = None,
     ):
         """Gửi lệnh ESP32 và ghi nhận đồng bộ lịch sử/kiểm kê/cache/CSV/DB dùng chung cho mọi nhánh AI."""
-        self.send_cmd(route)
-        self._turn_cmd_sent = True
+        trig_s = float(getattr(self, "_current_trigger_ts", 0.0) or 0.0)
+        t_ocr_done = time.monotonic()
+        ocr_tracked_ms = int(max(0.0, t_ocr_done - trig_s) * 1000) if trig_s else int(t_ms)
+        t_cmd_start = time.monotonic()
+        cmd_ok = self.send_cmd(route)
+        t_cmd_done = time.monotonic()
+        cmd_tracked_ms = int(max(0.0, t_cmd_done - trig_s) * 1000) if trig_s else int(t_ms)
+        self._last_cmd_send_ms = int(max(0.0, t_cmd_done - t_cmd_start) * 1000)
+        self._turn_cmd_sent = cmd_ok is not False
+        if cmd_ok is False:
+            log_msg = f"[LỖI] Không gửi được lệnh {route} tới ESP32 — không cập nhật chỉ tiêu | {log_msg}"
         self.scan_seq += 1
         meta_payload = {}
         if isinstance(extra_meta, dict):
@@ -1564,7 +1594,9 @@ class ClassificationPipelineMixin:
             "via": via,
             "note": note,
             "conf": conf,
-            "t_cmd": t_ms,
+            "t_ocr": ocr_tracked_ms,
+            "t_cmd": cmd_tracked_ms,
+            "t_cmd_send_ms": int(max(0.0, t_cmd_done - t_cmd_start) * 1000),
             "metadata": meta_payload,
         }
         if log_crop is not None and getattr(log_crop, "size", 0) > 0:
@@ -1573,7 +1605,7 @@ class ClassificationPipelineMixin:
             except Exception:
                 self._last_scan_crop = None
         ClassificationPipelineMixin._record_scan_history(self, scan)
-        if self.active_mode == "mode4" and (force_mode4 or text):
+        if self.active_mode == "mode4" and cmd_ok is not False and (force_mode4 or text):
             det_s, det_g = core.detect_subject_and_grade(text) if text else ("Khác & Truyện", "Khác")
             res_s = core.InventoryManager._resolve_subject(mode4_subj) if mode4_subj else "Khác & Truyện"
             subj = res_s if res_s != "Khác & Truyện" else det_s
@@ -1587,7 +1619,14 @@ class ClassificationPipelineMixin:
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:1564)", __name__, exc_info=True)
             self.ui_q.put(("refresh_inv", None))
-        if getattr(self, "active_mode", "mode1") == "mode6" and route in ("1R", "2R", "PASS") and hasattr(core, "increment_mode6_done"):
+        if (
+            getattr(self, "active_mode", "mode1") == "mode6"
+            and cmd_ok is not False
+            and route in ("1R", "2R", "PASS")
+            and bool(str(text or "").strip())
+            and float(conf or 0.0) > 0.0
+            and hasattr(core, "increment_mode6_done")
+        ):
             try:
                 cur_cr = getattr(self, "class_rules", None)
                 self.class_rules = core.increment_mode6_done(cur_cr, route, subject=mode4_subj or text)
@@ -1630,9 +1669,12 @@ class ClassificationPipelineMixin:
         self.ui_q.put(("result", scan))
         self.ui_q.put(("stats", None))
 
-    def _process_book(self, pre_frame=None, pre_fid: int = 0, pre_frame_ts: float = 0.0, from_esp: bool = False, cloud_bundle=None, pre_captured_at: float = 0.0):
+    def _process_book(self, pre_frame=None, pre_fid: int = 0, pre_frame_ts: float = 0.0, from_esp: bool = False, cloud_bundle=None, pre_captured_at: float = 0.0, trigger_ts: float = 0.0):
         self._turn_cmd_sent = False
-        t0 = float(cloud_bundle[3]) if (isinstance(cloud_bundle, tuple) and len(cloud_bundle) >= 4) else time.monotonic()
+        # Đồng hồ đơn điệu tính từ lúc PC nhận tín hiệu cảm biến (không bỏ thời gian chờ chụp/settle)
+        t_trig_proc = float(trigger_ts or 0.0) or time.monotonic()
+        self._current_trigger_ts = t_trig_proc
+        t0 = float(cloud_bundle[3]) if (isinstance(cloud_bundle, tuple) and len(cloud_bundle) >= 4) else t_trig_proc
         du = getattr(self, "drive_uploader", None)
         if du is not None:
             du.notify_scan_activity()

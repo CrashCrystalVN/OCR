@@ -1,7 +1,7 @@
 # TỔNG QUAN DỰ ÁN: BOOKSORT AI
 **Hệ thống Băng tải Phân loại Sách Tự động & Chuyển đổi số Thư viện**
 
-> Tài liệu này tổng hợp kiến trúc, mã nguồn, phần cứng, cơ sở dữ liệu, quy trình đóng gói, bảo mật và kết quả kiểm thử hiện có của dự án `BookSort AI` tại thư mục làm việc `c:\Users\huy83\Downloads\OCR`, đối chiếu trực tiếp từ mã nguồn, cấu hình và kết quả chạy thực tế.
+> Tài liệu này tổng hợp kiến trúc, mã nguồn, phần cứng, cơ sở dữ liệu, quy trình đóng gói, bảo mật và kết quả kiểm thử hiện có của dự án `BookSort AI` tại thư mục làm việc `%USERPROFILE%\Downloads\OCR`, đối chiếu trực tiếp từ mã nguồn, cấu hình và kết quả chạy thực tế.
 
 ---
 
@@ -13,10 +13,10 @@
 | Thành phần | Tệp nguồn chính | Vai trò |
 | :--- | :--- | :--- |
 | **Điểm khởi chạy hợp nhất** | `booksort_launcher.py`, `booksort/runtime/process_manager.py` | Khởi chạy Web Server (`127.0.0.1:8080`) ở tiến trình `spawn` riêng (`DashboardProcessManager`) để giải phóng GIL, kèm `phone_cam_server` và giao diện Desktop. |
-| **Giao diện & Điều phối Desktop** | `ui_modern.py` + `booksort/` (`ui`, `hardware`, `vision`, `data`) | Giao diện `CustomTkinter` đã tách 4 Mixin (`SerialHardwareMixin`, `CameraPreviewMixin`, `ClassificationPipelineMixin`, `ScanLoggingMixin`), rút gọn `ui_modern.py` từ 7.880 xuống 4.483 dòng. |
+| **Giao diện & Điều phối Desktop** | `ui_modern.py` + `booksort/` (`ui`, `hardware`, `vision`, `data`) | Giao diện `CustomTkinter` đã tách 4 Mixin (`SerialHardwareMixin`, `CameraPreviewMixin`, `ClassificationPipelineMixin`, `ScanLoggingMixin`), tách mixin, `ui_modern.py` hiện ~5583 dòng. |
 | **Lõi thị giác & AI cục bộ** | `app_gui_ocr.py`, `booksort/core/telemetry.py` | Xử lý ROI chống chói/ngược sáng, nắn nghiêng (`deskew`), `VisualCoverBank` (ORB + RANSAC), EasyOCR / RapidOCR, sửa dấu tiếng Việt, `fast_rule_2servo`, `LearnStore`, TF-IDF ML, Ollama Local LLM và Telemetry phân tầng AI. |
-| **AI Cloud Vision** | `gemini_vision.py`, `booksort/vision/cloud_client.py`, `booksort/core/circuit_breaker.py` | Giao tiếp OpenRouter API (`google/gemini-decision-1`, `google/gemma-4-26b-a4b-it`, `google/gemini-3.1-flash-lite`) và Google Gemini API; xoay vòng key, dự phòng chéo, `CloudCircuitBreaker`, `CloudVisionClient` và pre-warm TLS. |
-| **Phần cứng & Firmware** | `esp32_firmware/esp32_firmware.ino`, `esp32_firmware/hw_pins.h` | Firmware V2.2 cho ESP32-S3 (tách chân GPIO/LEDC sang `hw_pins.h`): điều khiển 2 servo gạt, động cơ BTS7960, còi báo, 3 cảm biến IR, hàng đợi FIFO qua trạm và lưu cấu hình Flash NVS. |
+| **AI Cloud Vision** | `gemini_vision.py`, `booksort/vision/cloud_client.py`, `booksort/core/circuit_breaker.py` | Giao tiếp OpenRouter API (`typesafe/jev-1.14` (chính) / `google/gemini-decision-1` (baseline/fallback), `google/gemma-4-26b-a4b-it`, `google/gemini-3.1-flash-lite`) và Google Gemini API; xoay vòng key, dự phòng chéo, `CloudCircuitBreaker`, `CloudVisionClient` và pre-warm TLS. |
+| **Phần cứng & Firmware** | `esp32_firmware/esp32_firmware.ino`, `esp32_firmware/hw_pins.h` | Firmware V2.8.0 cho ESP32-S3 (tách chân GPIO/LEDC sang `hw_pins.h`): điều khiển 2 servo gạt, động cơ BTS7960, còi báo, 3 cảm biến IR, hàng đợi FIFO qua trạm và lưu cấu hình Flash NVS. |
 | **Cơ sở dữ liệu & Web Server** | `library_db.py`, `dashboard_server.py`, `booksort/web/` | SQLite WAL Schema v6 (8 bảng gồm `sync_state` + FTS5 + Telemetry `T0/T1/T2`) và Flask Web Server tách Blueprint (`/api/health`, `/api/telemetry`, `/api/export/*`) phục vụ `/public`, `/admin`, `/judge`, `/live`. |
 | **Số hóa & Chuẩn thư viện** | `library_digitization.py`, `slims_exporter.py`, `library_standards.py`, `book_lookup.py` | Nhập kho theo hóa đơn PDF, cấp ĐKCB, quét ISBN-13 / CIP, biên mục BBK / AACR2 / ISBD / MARC21 / LCC, xuất Excel/CSV SLiMS và in tem gáy Code128-B PDF A4. |
 | **Đồng bộ Cloud & Camera phụ** | `firebase_sync.py`, `drive_cache_sync.py`, `phone_cam_server.py` | Đồng bộ danh mục công khai (đã che PII) lên Firebase, đẩy ảnh/nhãn nền lên Google Drive khi nhàn rỗi và stream camera điện thoại qua Wi-Fi/USB (0% GPU). |
@@ -47,7 +47,7 @@ flowchart TD
 ### Điểm nổi bật trong luồng nhận diện & chống nhiễu (`ui_modern.py`, `app_gui_ocr.py`, `gemini_vision.py`, `booksort/`)
 1. **Stop & Go ổn định khung hình**: Khi bật `stop_to_capture` (`config.json`: `true`, `stop_settle_ms: 140`), hệ thống gửi lệnh `CONV_PAUSE` để tạm dừng băng tải khi sách vào Trạm 1 nhằm tránh nhòe chuyển động, sau đó tiếp tục chạy và gửi bù `PENDING` nếu cần tương thích với firmware chưa cập nhật `CONV_PAUSE`.
 2. **ROI bám cạnh sách & chống chói ngược sáng**: Tự động tìm biên sách (`_find_book_edge_rect` với ngưỡng ghép cạnh đứng 8%), tự khử điểm chói cửa sổ (`glare_frac >= 0.05`) bằng Otsu khử chói + mask độ bão hòa màu HSV + phạt vùng trắng trống ruột (`glare_weight = 0.05`), bám mượt IoU trên khung hình live (`_update_preview`), đồng thời lọc chữ nhiễu nền/áp phích qua `_sort_ocr_reading_order` và `clean_local_display_title`.
-3. **Pre-warm kết nối Cloud (giảm cold-start)**: `prewarm_openrouter_connection` làm ấm trước kết nối TLS tới cả `OPENROUTER_DECISIONS_URL` và `OPENROUTER_API_URL` cho `google/gemini-decision-1` và `google/gemma-4-26b-a4b-it`.
+3. **Pre-warm kết nối Cloud (giảm cold-start)**: `prewarm_openrouter_connection` làm ấm trước kết nối TLS tới cả `OPENROUTER_DECISIONS_URL` và `OPENROUTER_API_URL` cho `typesafe/jev-1.14` (chính) / `google/gemini-decision-1` (baseline/fallback) và `google/gemma-4-26b-a4b-it`.
 4. **Kiểm tra chất lượng ảnh & so sánh hư hại (`book_condition_compare.py`)**: Tính pHash 64-bit phân biệt trùng bản sách vs khác ấn bản, phát hiện đọng sương/mờ (Laplacian + RMS + Dark Channel), khử sương nhẹ bằng CLAHE trong không gian LAB và hỗ trợ đối chiếu hư hại trước–sau bằng ORB + RANSAC.
 5. **Telemetry phân tầng AI & Circuit Breaker (`booksort/core/telemetry.py`, `circuit_breaker.py`)**: Ghi nhận trực tiếp `tier_hit` (`T0_PHASH`, `T1_LOCAL`, `T2_CLOUD`, `RULE`), độ trễ `t0_ms`/`t1_ms`/`t2_ms` vào bảng `scans` và phục vụ thống kê (`avg`, `p50`, `p95`, tốc độ cuốn/phút) qua `GET /api/telemetry`.
 
@@ -63,7 +63,7 @@ Hiện tại giao diện sử dụng **3 chế độ chính** (các chế độ 
 
 ### 3.2. Số hóa thư viện & Xuất dữ liệu SLiMS
 - **Quản lý nhập kho & ĐKCB (`library_digitization.py`, `slims_exporter.py`)**:
-  - Đọc và đối soát hóa đơn PDF với số lượng sách quét thực tế, cấp phát mã Đăng ký cá biệt (ĐKCB) liên tục (ví dụ dữ liệu mẫu trong `slims_exporter.py`: Hóa đơn GTGT số `00013695`, ngày `24/10/2026`, 52 đầu sách / 1.153 bản `GK00001..GK01153`, tổng giá trị `17.403.000 đ`).
+  - Đọc và đối soát hóa đơn PDF với số lượng sách quét thực tế, cấp phát mã Đăng ký cá biệt (ĐKCB) liên tục (ví dụ dữ liệu mẫu trong `slims_exporter.py`: Hóa đơn GTGT số `DEMO0001`, ngày `24/10/2026`, 52 đầu sách / 1.153 bản `GK00001..GK01153`, tổng giá trị `17.403.000 đ`).
   - Quét mã vạch `ISBN-13` / ĐKCB (`cv2.barcode`), trích xuất trang lưu chiểu CIP và metadata SLiMS qua `extract_slims_metadata_with_openrouter` (model cấu hình hiện tại trong `config.json`: `slims_openrouter_model = "google/gemini-3.1-flash-lite"`).
   - Hỗ trợ chế độ Bàn quét thủ thư (không cần băng tải), Mượn/Trả 1 chạm và phân loại kệ DDC cho OPAC.
 - **Chuẩn nghiệp vụ & Xuất ấn phẩm (`library_standards.py`, `slims_exporter.py`)**:
@@ -74,7 +74,7 @@ Hiện tại giao diện sử dụng **3 chế độ chính** (các chế độ 
 
 ## 4. Phần cứng & Firmware ESP32-S3
 
-### 4.1. Sơ đồ chân GPIO (`esp32_firmware/hw_pins.h` & `esp32_firmware/esp32_firmware.ino` — Firmware V2.2)
+### 4.1. Sơ đồ chân GPIO (`esp32_firmware/hw_pins.h` & `esp32_firmware/esp32_firmware.ino` — Firmware V2.8.0)
 | Linh kiện | Chân GPIO | Ghi chú kỹ thuật trong mã nguồn |
 | :--- | :---: | :--- |
 | **Servo 1 (Ngăn 1 — `1R`)** | `GPIO 11` | PWM LEDC 50Hz, 14-bit (`544–2400 µs`). |
@@ -134,8 +134,8 @@ Hiện tại giao diện sử dụng **3 chế độ chính** (các chế độ 
 ## 7. Kiểm thử, Tình trạng hiện tại & Minh bạch AI
 
 ### 7.1. Kết quả kiểm thử tự động mới nhất
-- Thư mục `tests/` gồm **13 tệp kiểm thử**: `test_architecture_p0.py`, `test_architecture_p1.py`, `test_architecture_p2.py`, `test_book_lookup.py`, `test_conveyor_eval.py`, `test_drive_cache_sync.py`, `test_gemini_vision.py`, `test_library_db_web.py`, `test_library_digitization.py`, `test_library_standards.py`, `test_phone_cam.py`, `test_real_world_fixes.py`, `test_slims_exporter.py`.
-- Kết quả chạy gần nhất (`python -m unittest discover -s tests -p "test_*.py"`): **`124/124` tests pass trong `27.089s`**, không có test bị bỏ qua hoặc nới lỏng assertion; kiểm tra cú pháp `py_compile` các file Python đạt mã thoát `0`.
+- Thư mục `tests/` gồm **19 tệp kiểm thử (208 test)**: `test_algorithm_core.py`, `test_architecture_p0.py`, `test_architecture_p1.py`, `test_architecture_p2.py`, `test_book_lookup.py`, `test_conveyor_eval.py`, `test_ct2006_edition_guard.py`, `test_drive_cache_sync.py`, `test_dual_stream_slims.py`, `test_gemini_vision.py`, `test_library_db_web.py`, `test_library_digitization.py`, `test_library_standards.py`, `test_lookup_slims_optimization.py`, `test_phone_cam.py`, `test_real_world_fixes.py`, `test_security_hardening.py`, `test_slims_exporter.py`, `test_web_ui_mode.py`.
+- Kết quả chạy local gần nhất (`python -m unittest discover -s tests -p "test_*.py"`): **208/208 test pass**; các phần phụ thuộc tùy chọn (`matplotlib`, `torch`, `easyocr`) được import lười nên bộ test lõi vẫn chạy được trên máy chưa cài đủ; CI vẫn cài đầy đủ `requirements.txt` để kiểm tra cả phần đồ thị và huấn luyện.
 
 ### 7.2. Tình trạng bản đóng gói & Lưu ý vận hành (Prototype)
 - Hệ thống hiện ở trạng thái **nguyên mẫu (prototype) hoàn chỉnh phần mềm và firmware**; cần lưu ý 2 điểm đồng bộ thực tế:
@@ -145,5 +145,5 @@ Hiện tại giao diện sử dụng **3 chế độ chính** (các chế độ 
 - **Đánh giá hiệu năng trên băng tải thật với bản sửa mới nhất**: `[CẦN BỔ SUNG]` (chưa có log benchmark mới sau các bản sửa ROI, Gemma 4 và `CONV_PAUSE`).
 
 ### 7.3. Minh bạch sử dụng AI
-- **Trong sản phẩm**: Sử dụng EasyOCR (CRAFT + CRNN), RapidOCR (`rapidocr_onnxruntime`), ORB + RANSAC (`VisualCoverBank`), TF-IDF ML, tùy chọn Ollama Local LLM, và Cloud Vision API thông qua OpenRouter (`google/gemini-decision-1`, `google/gemma-4-26b-a4b-it`, `google/gemini-3.1-flash-lite`) hoặc Google Gemini API.
+- **Trong sản phẩm**: Sử dụng EasyOCR (CRAFT + CRNN), RapidOCR (`rapidocr_onnxruntime`), ORB + RANSAC (`VisualCoverBank`), TF-IDF ML, tùy chọn Ollama Local LLM, và Cloud Vision API thông qua OpenRouter (`typesafe/jev-1.14` (chính) / `google/gemini-decision-1` (baseline/fallback), `google/gemma-4-26b-a4b-it`, `google/gemini-3.1-flash-lite`) hoặc Google Gemini API.
 - **Trong quá trình phát triển**: Sử dụng trợ lý AI hỗ trợ lập trình, rà soát lỗi, viết kiểm thử tự động (`unittest`) và tổng hợp tài liệu kỹ thuật.

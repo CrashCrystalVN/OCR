@@ -193,8 +193,9 @@ def normalize_class_quota_rules(raw: dict = None) -> dict:
         if isinstance(src_cd, dict):
             for skey, sval in src_cd.items():
                 cs = _resolve_subject_choice(skey, "", allow_other=False)
-                if cs or str(skey or "").strip():
-                    key_name = cs if str(skey or "").strip() not in SUBJECT_MODE_CHOICES else str(skey).strip()
+                raw_key = str(skey or "").strip()
+                if cs or raw_key:
+                    key_name = cs or raw_key
                     c_done[key_name] = max(c_done.get(key_name, 0), _clamp_quota_int(sval, 0, 99999, 0))
         for bslot in ("bin1_subject", "bin2_subject", "bin3_subject"):
             c_done.setdefault(cfg[bslot], 0)
@@ -277,13 +278,8 @@ def increment_mode6_done(class_rules: dict, route: str, subject: str = "") -> di
             if det in (cc["bin1_subject"], cc["bin2_subject"], cc["bin3_subject"]):
                 subj_clean = det
     if not subj_clean:
-        for sk, tk in (("bin1_subject", "bin1_target"), ("bin2_subject", "bin2_target"), ("bin3_subject", "bin3_target")):
-            sn, tn = cc[sk], int(cc[tk] or 0)
-            if tn > 0 and int(dm.get(sn, 0) or 0) < tn:
-                subj_clean = sn
-                break
-    if not subj_clean:
-        subj_clean = cc["bin1_subject"]
+        # Không xác định được môn: không tự điền chỉ tiêu cho môn đầu tiên
+        return cr
 
     dm[subj_clean] = int(dm.get(subj_clean, 0) or 0) + 1
     return cr
@@ -633,25 +629,12 @@ OCR_MIN_WORD_CONF = 0.18
 
 # ============================ TIỆN ÍCH AN TOÀN FILE ============================
 def atomic_save_json(path: str, data: dict) -> bool:
-    tmp = path + f".tmp_{os.getpid()}_{threading.get_ident()}"
+    """Ghi JSON nguyên tử + khóa liên tiến trình (xem booksort.core.io_utils)."""
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        for _ in range(6):
-            try:
-                os.replace(tmp, path)
-                return True
-            except (PermissionError, OSError):
-                time.sleep(0.04)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                _LOG.debug("Bỏ qua lỗi (%s:649)", __name__, exc_info=True)
-        return True
+        from booksort.core.io_utils import atomic_write_json
+        return atomic_write_json(path, data, indent=2, ensure_ascii=False)
     except Exception:
+        _LOG.warning("Không ghi được JSON: %s", path, exc_info=True)
         return False
 
 
@@ -949,8 +932,8 @@ _GRADE_PATTERNS_STRICT = [
     (re.compile(r"\b(?:lop|khoi)\s*(?:so\s*)?(10|x)\b", re.I), "10"),
     (re.compile(r"\b(?:lop|khoi)\s*(?:so\s*)?(11|xi)\b", re.I), "11"),
     (re.compile(r"\b(?:lop|khoi)\s*(?:so\s*)?(12|xii)\b", re.I), "12"),
-    (re.compile(r"\b(?:toan|toanhoc|nguvan|van|tienganh|english|vatli|vatly|ly|li|hoahoc|hoa|sinhhoc|sinh|lichsu|su|dialy|diali|dia|gdktpl|phapluat|tinhoc|congnghe|hdtn|gdqp|gdtc|amnhac|mythuat|chuyende|sbt|sgk)\s*(?:lop|khoi)?\s*(10|11|12)\b", re.I), None),
-    (re.compile(r"(?:toan|van|vatli|vatly|ly|li|hoahoc|hoa|sinhhoc|sinh|lichsu|su|dialy|diali|dia|tinhoc|congnghe|tienganh)(10|11|12)(?!\d)", re.I), None),
+    (re.compile(r"\b(?:toan|toanhoc|nguvan|van|tienganh|english|vatli|vatly|ly|li|hoahoc|hoa|sinhhoc|sinh|lichsu|su|dialy|diali|dia|gdktpl|phapluat|tinhoc|congnghe|hdtn|gdqp|gdtc|amnhac|mythuat|chuyende|sbt|sgk)\s*(?:lop|khoi)?\s*(10|11|12)\b(?!\s*(?:[.,]\d{3}|đ|d\b|vnđ|vnd|nghìn|nghin|k\b))", re.I), None),
+    (re.compile(r"(?:toan|van|vatli|vatly|ly|li|hoahoc|hoa|sinhhoc|sinh|lichsu|su|dialy|diali|dia|tinhoc|congnghe|tienganh)(10|11|12)(?![\d.,]|\s*(?:đ|d\b|vnđ|vnd))", re.I), None),
 ]
 _GRADE_BARE_PATTERN = re.compile(r"(?<!\d)(?<!/)(?<!\.)(10|11|12)(?!\d|[\.,]000|/\d|:\d)")
 
@@ -1190,6 +1173,25 @@ def fast_rule(raw_text: str, mode_key: str = "mode1", custom_rules: dict = None,
     elif mode_key == "mode1":
         if _is_non_book_document(norm, compact):
             return "REJECT", "Giấy tờ / Không phải sách → Đi lùi"
+        # Kiểm tra loại sách/khối ngoài 10–12 TRƯỚC khi bắt cặp môn + lớp để không bị
+        # các cuốn như "Atlat Địa lí 10" hay "Truyện tranh Vật lí 12" lọt vào 1R/2R/PASS.
+        if (
+            "atlat" in norm
+            or "atlat" in compact
+            or "atlas" in norm
+            or _match_story_keywords(norm, compact)
+            or any(
+                _has_kw(norm, compact, kw)
+                for kw in (
+                    "tieu hoc", "mau giao", "mam non", "trung hoc co so", "thcs",
+                    "giao trinh dai hoc", "cam nang", "nau an", "am thuc",
+                )
+            )
+        ):
+            return "REJECT", "Sách ngoài lớp 10–12 → Đi lùi"
+        other_gr = _extract_other_grade(norm, compact)
+        if other_gr:
+            return "REJECT", f"Lớp {other_gr} (ngoài 10–12) → Đi lùi"
         has_subject = _has_subject_cue(norm, compact)
         found_grade = _extract_grade(norm, compact)
 
@@ -1210,25 +1212,6 @@ def fast_rule(raw_text: str, mode_key: str = "mode1", custom_rules: dict = None,
                 return "2R", "Lớp 11"
             elif g == "12":
                 return "PASS", "Lớp 12"
-
-        other_gr = _extract_other_grade(norm, compact)
-        if other_gr:
-            return "REJECT", f"Lớp {other_gr} (ngoài 10–12) → Đi lùi"
-
-        if (
-            "atlat" in norm
-            or "atlat" in compact
-            or "atlas" in norm
-            or _match_story_keywords(norm, compact)
-            or any(
-                _has_kw(norm, compact, kw)
-                for kw in (
-                    "tieu hoc", "mau giao", "mam non", "trung hoc co so", "thcs",
-                    "giao trinh dai hoc", "cam nang", "nau an", "am thuc",
-                )
-            )
-        ):
-            return "REJECT", "Sách ngoài lớp 10–12 → Đi lùi"
         return None
 
     elif mode_key == "mode2":
@@ -1322,8 +1305,15 @@ def fast_rule(raw_text: str, mode_key: str = "mode1", custom_rules: dict = None,
             for m in re.finditer(r"\b(?:lop|khoi)\s*(?:so\s*)?((?:\d{1,2}\s*(?:,|va|&|/|\s+)?)+)", s_norm):
                 for num_s in re.findall(r"\b(1[0-2]|[1-9])\b", m.group(1)):
                     req.add(num_s)
-            for num_s in re.findall(r"\b(10|11|12)\b", s_norm):
-                req.add(num_s)
+            # Số lớp trần (vd "Toán 10") chỉ tính khi không phải số lượng/đơn vị/ngày tháng
+            for m in re.finditer(r"\b(10|11|12)\b", s_norm):
+                before = s_norm[max(0, m.start() - 14):m.start()]
+                after = s_norm[m.end():m.end() + 16]
+                if re.search(r"^\s*(?:cuon|quyen|bo|trang|tuoi|nam|thang|ngay|gio|phut|cm|mm|k|vnd|dong|d)\b", after):
+                    continue
+                if re.search(r"(?:trang|nam|thang|ngay|gio|phut|tiet|bai|de|muc|so)\s*$", before):
+                    continue
+                req.add(m.group(1))
             return req
 
         def extract_kws(name, desc):
@@ -1514,8 +1504,10 @@ def evaluate_mode6_decision(subject: str = "", grade: str = "", raw_text: str = 
             continue
         cc = cr["classes"][cname]
         tgr = str(cc.get("grade") or parse_class_grade(cname) or "").strip()
-        if cr.get("strict_grade", True) and tgr and det_grade and det_grade != tgr:
-            continue
+        if cr.get("strict_grade", True) and tgr:
+            # Chế độ nghiêm ngặt: thiếu khối của sách cũng không được tự điền chỉ tiêu cho lớp đầu tiên
+            if not det_grade or det_grade != tgr:
+                continue
         matched_grade_count += 1
         dm = cr["done"].get(cname, {})
         for sk, tk in (("bin1_subject", "bin1_target"), ("bin2_subject", "bin2_target"), ("bin3_subject", "bin3_target")):
@@ -3178,16 +3170,26 @@ def fuse_ocr_and_visual_cover(ocr_text: str, ocr_conf: float, visual_hit: dict, 
     norm_t = normalize(txt) if txt else ""
     comp_t = text_compact(txt) if txt else ""
     ocr_gr = _extract_grade(norm_t, comp_t) if txt else None
-    if cur_rule is not None and (mode_key not in ("mode1", "mode4") or ocr_gr in ("10", "11", "12")):
+    ocr_other_gr = _extract_other_grade(norm_t, comp_t) if txt else None
+    if cur_rule is not None and (
+        mode_key not in ("mode1", "mode4")
+        or ocr_gr in ("10", "11", "12")
+        or (cur_rule[0] == "REJECT" and bool(ocr_gr or ocr_other_gr))
+    ):
         return txt, conf, False
 
     has_ocr_subj = _has_subject_cue(norm_t, comp_t) if txt else False
     ocr_subj = detect_subject_and_grade(txt)[0] if has_ocr_subj else "Khác & Truyện"
     vis_subj, vis_gr = detect_subject_and_grade(v_title)
+    v_norm = normalize(v_title)
+    v_comp = text_compact(v_title)
+    vis_other_gr = _extract_other_grade(v_norm, v_comp)
+    ocr_any_gr = ocr_gr if ocr_gr in ("10", "11", "12") else ocr_other_gr
+    vis_any_gr = vis_gr if vis_gr in ("10", "11", "12") else vis_other_gr
 
     if has_ocr_subj and ocr_subj != "Khác & Truyện" and vis_subj != "Khác & Truyện" and ocr_subj != vis_subj:
         return txt, conf, False
-    if ocr_gr in ("10", "11", "12") and vis_gr in ("10", "11", "12") and ocr_gr != vis_gr:
+    if ocr_any_gr and vis_any_gr and ocr_any_gr != vis_any_gr:
         return txt, conf, False
 
     merged_title = v_title

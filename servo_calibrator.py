@@ -34,6 +34,8 @@ except ImportError:
     )
     sys.exit(1)
 
+from booksort.hardware.esp32_protocol import encode_serial_cmd
+
 # Đường dẫn file config
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
@@ -631,6 +633,7 @@ class ServoCalibratorApp:
         self.log(f"Đã kết nối {port} @ {BAUD_RATE}")
 
         threading.Thread(target=self._serial_reader_thread, args=(ser,), daemon=True).start()
+        threading.Thread(target=self._heartbeat_thread, args=(ser,), daemon=True).start()
         # Đọc trạng thái ban đầu & Ép chế độ giữ góc chủ động (Khóa cứng, không thả trôi)
         self.root.after(300, lambda: self.send_cmd("AUTO_RELAX:0"))
         self.root.after(500, lambda: self.send_cmd("STATUS"))
@@ -654,13 +657,26 @@ class ServoCalibratorApp:
                 self.log(f"(Chưa kết nối) Không gửi được lệnh: '{cmd}'")
                 return False
             try:
-                ser.write((cmd + "\n").encode("utf-8"))
+                ser.write((encode_serial_cmd(cmd) + "\n").encode("utf-8"))
                 ser.flush()
                 self.log(f"-> Gửi: '{cmd}'")
                 return True
             except Exception as e:
                 self.log(f"Lỗi gửi lệnh '{cmd}': {e}")
                 return False
+
+    def _heartbeat_thread(self, ser):
+        """Gửi PING mỗi 1s để firmware không kích hoạt watchdog mất kết nối khi băng tải đang chạy."""
+        while self.ser is ser:
+            time.sleep(1.0)
+            with self.ser_lock:
+                if self.ser is not ser:
+                    break
+                try:
+                    ser.write((encode_serial_cmd("PING") + "\n").encode("utf-8"))
+                    ser.flush()
+                except Exception:
+                    break
 
     def _serial_reader_thread(self, ser):
         buf = b""

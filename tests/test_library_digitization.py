@@ -297,7 +297,7 @@ class TestLibraryDigitization(unittest.TestCase):
         # 2. Chặn kết quả Google Books không liên quan
         class _FakeResp:
             status_code = 200
-            def json(self):
+            def json(self):  # noqa: F811
                 return {"items": [{"volumeInfo": {"title": "Grial 148 Tomo XXXVIII 2000", "language": "gl"}}]}
 
         gb_res = bl.lookup_google_books("Toán 11", get_fn=lambda *a, **kw: _FakeResp())
@@ -356,7 +356,7 @@ class TestLibraryDigitization(unittest.TestCase):
                 self._payload = payload or {}
                 self.content = content
                 self.text = ""
-            def json(self):
+            def json(self):  # noqa: F811
                 return self._payload
 
         def _fake_get(url, params=None, headers=None, timeout=3.0, **kw):
@@ -430,7 +430,7 @@ class TestLibraryDigitization(unittest.TestCase):
         # 1. Google Books chặn sách rác 'Cẩm nang pháp luật chuyên ngành quốc phòng...'
         class _FakeResp:
             status_code = 200
-            def json(self):
+            def json(self):  # noqa: F811
                 return {"items": [{"volumeInfo": {"title": "Cẩm nang pháp luật chuyên ngành quốc phòng và quân đội nhân dân Việt Nam"}}]}
 
         gb = bl.lookup_google_books("Giáo dục quốc phòng và an ninh 10", get_fn=lambda *a, **kw: _FakeResp())
@@ -489,11 +489,56 @@ class TestLibraryDigitization(unittest.TestCase):
                 b2 = ld.save_slims_book_to_db(db, info2, dkcb_alloc={"dkcb_first": "VH00002", "dkcb_range": "(00002)"})
                 self.assertIsNotNone(b1["id"])
                 self.assertIsNotNone(b2["id"])
-                self.assertNotEqual(b1["id"], b2["id"])
+                # Cùng ISBN: ghi thêm bản vật lý vào đầu sách hiện có, giữ nguyên ISBN và DKCB
+                self.assertEqual(b1["id"], b2["id"])
+                self.assertEqual(b2["isbn"], "9786041234567")
+                self.assertEqual(b2["total_copies"], 2)
+                self.assertEqual(b2["available_copies"], 2)
+                import json as _json
+                merged_json = b2.get("slims_json") or {}
+                if isinstance(merged_json, str):
+                    merged_json = _json.loads(merged_json or "{}")
+                self.assertEqual(merged_json.get("Mã ĐKCB"), "VH00001")
+                self.assertIn("VH00002", merged_json.get("Mã ĐKCB bổ sung", ""))
                 self.assertEqual(b2["shelf_location"], "Kệ K - Tầng 2 - Ô 1")
                 self.assertEqual(info2["dkcb_scanned"], "VH00002")
+
+                # Cùng một thao tác lưu (save_uid) gửi lại không tạo thêm bản / không cộng số bản
+                info_op = {
+                    "save_uid": "op-test-0001",
+                    "isbn": "9786047654321",
+                    "title": "Sách cùng thao tác lưu",
+                    "slims_record": {"Nhan đề (Tên sách)": "Sách cùng thao tác lưu"},
+                }
+                s1 = ld.save_slims_book_to_db(
+                    db, info_op, dkcb_alloc={"dkcb_first": "VH00003", "dkcb_range": "(00003)"},
+                    save_uid="op-test-0001",
+                )
+                info_op2 = dict(info_op, slims_record=dict(info_op["slims_record"]), price_vnd=50000)
+                s2 = ld.save_slims_book_to_db(
+                    db, info_op2, dkcb_alloc={"dkcb_first": "VH00004", "dkcb_range": "(00004)"},
+                    save_uid="op-test-0001",
+                )
+                self.assertEqual(s1["id"], s2["id"])
+                self.assertEqual(s2["total_copies"], 1)
+                self.assertEqual(s2["available_copies"], 1)
+                self.assertEqual(s2["isbn"], "9786047654321")
             finally:
                 db.close()
+
+    def test_call_lookup_fn_flex_passes_context_without_duplicate_title(self):
+        calls = []
+
+        def lookup(title, publisher="", isbn="", img_bgr=None, author="", curriculum=""):
+            calls.append((title, publisher, isbn, img_bgr, author, curriculum))
+            return {"found": True, "title": title}
+
+        res = ld._call_lookup_fn_flex(
+            lookup, "Toán 10", title="Toán 10", publisher="NXB GD", isbn="9786040000001",
+            img_bgr="IMG", author="NXB GD", curriculum="ct2018",
+        )
+        self.assertTrue(res.get("found"))
+        self.assertEqual(calls, [("Toán 10", "NXB GD", "9786040000001", "IMG", "NXB GD", "ct2018")])
 
 
 if __name__ == "__main__":

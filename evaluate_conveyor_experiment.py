@@ -19,49 +19,63 @@ import csv
 import os
 import statistics
 
-import matplotlib
 import logging
 
 _LOG = logging.getLogger(__name__)
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
 CLASSES = ("1R", "2R", "PASS")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+def _pick(r: dict, *names):
+    for n in names:
+        if n in r and r.get(n) not in (None, ""):
+            return r.get(n)
+    return ""
+
+
 def evaluate_rows(rows: list) -> dict:
-    """Tính Ma trận nhầm lẫn 3x3, Accuracy, Precision/Recall/F1, lỗi AI vs cơ khí."""
+    """Tính ma trận nhầm lẫn, accuracy toàn bộ/từng lớp, tỷ lệ từ chối và cơ khí (chưa xác minh nếu thiếu quan sát)."""
     cm = {t: {p: 0 for p in CLASSES} for t in CLASSES}
     total = 0
+    invalid = 0
+    classified = 0
+    rejected = 0
     ai_ok = 0
+    mech_known = 0
     mech_ok = 0
     e2e_ok = 0
     latencies = []
+    reject_labels = ("REJECT", "STOP", "EMPTY", "REJECT_REV", "CANCEL", "NONE")
 
     for r in rows:
-        exp = str(r.get("expected_bin") or "").strip().upper()
-        pred = str(r.get("pred_bin") or r.get("bin") or "").strip().upper()
-        if exp not in CLASSES or pred not in CLASSES:
+        exp = str(_pick(r, "expected_bin", "expected", "label", "Ngăn xác nhận", "Ngan xac nhan") or "").strip().upper()
+        pred = str(_pick(r, "pred_bin", "bin", "predicted_bin", "prediction", "Ngăn dự đoán", "Ngan du doan") or "").strip().upper()
+        if exp not in CLASSES:
+            invalid += 1
             continue
         total += 1
-        cm[exp][pred] += 1
-
+        if pred in CLASSES:
+            classified += 1
+            cm[exp][pred] += 1
+        elif pred in reject_labels or not pred:
+            rejected += 1
         is_ai_ok = (exp == pred)
-        m_raw = str(r.get("mechanical_ok", "1")).strip().lower()
-        is_mech_ok = m_raw in ("1", "true", "yes", "ok", "co", "có")
-
+        m_raw = _pick(r, "mechanical_ok", "mech_ok", "mechanical", "Cơ khí", "Co khi")
+        is_mech_known = str(m_raw).strip() != ""
+        is_mech_ok = str(m_raw).strip().lower() in ("1", "true", "yes", "ok", "co", "có")
         ai_ok += int(is_ai_ok)
-        mech_ok += int(is_mech_ok)
-        e2e_ok += int(is_ai_ok and is_mech_ok)
-
+        if is_mech_known:
+            mech_known += 1
+            mech_ok += int(is_mech_ok)
+            e2e_ok += int(is_ai_ok and is_mech_ok)
         try:
-            ms = int(float(r.get("t_cmd_ms") or r.get("t_ocr_ms") or 0))
+            ms = int(float(_pick(r, "t_cmd_ms", "t_ocr_ms", "latency_ms", "Độ trễ (ms)", "Do tre (ms)") or 0))
             if ms > 0:
                 latencies.append(ms)
         except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:61)", __name__, exc_info=True)
+            _LOG.debug("Bỏ qua lỗi đọc thời gian (%s:61)", __name__, exc_info=True)
 
     per_class = {}
     precs, recs, f1s = [], [], []
@@ -86,11 +100,18 @@ def evaluate_rows(rows: list) -> dict:
 
     return {
         "total": total,
+        "invalid_rows": invalid,
+        "classified": classified,
+        "rejected": rejected,
+        "reject_rate": round(rejected / total * 100, 1) if total else 0.0,
         "cm": cm,
         "ai_accuracy": round(ai_ok / total * 100, 1) if total else 0.0,
+        "classified_accuracy": round(ai_ok / classified * 100, 1) if classified else 0.0,
         "ai_error_rate": round((total - ai_ok) / total * 100, 1) if total else 0.0,
-        "mech_success_rate": round(mech_ok / total * 100, 1) if total else 0.0,
-        "mech_error_rate": round((total - mech_ok) / total * 100, 1) if total else 0.0,
+        "mech_verified": mech_known,
+        "mech_unverified": total - mech_known,
+        "mech_success_rate": round(mech_ok / mech_known * 100, 1) if mech_known else None,
+        "mech_error_rate": round((mech_known - mech_ok) / mech_known * 100, 1) if mech_known else None,
         "e2e_accuracy": round(e2e_ok / total * 100, 1) if total else 0.0,
         "macro_precision": round(statistics.mean(precs) * 100, 1) if precs else 0.0,
         "macro_recall": round(statistics.mean(recs) * 100, 1) if recs else 0.0,
@@ -108,6 +129,7 @@ def evaluate_realtime_constraint(
     d_s1_cm: float = 20.0,
     d_s2_cm: float = 50.5,
     capture_delay_ms: int = 180,
+    settle_delay_ms: int = 140,
     lat_p95_ms: int = 0,
 ) -> dict:
     """Tính vận tốc băng tải thực đo từ các lần bấm giờ và kiểm tra điều kiện t_total < d / v."""
@@ -119,7 +141,7 @@ def evaluate_realtime_constraint(
     v_cm_s = distance_cm / t_mean
     tmax_s1 = d_s1_cm / v_cm_s
     tmax_s2 = d_s2_cm / v_cm_s
-    t_sys_s = (capture_delay_ms + lat_p95_ms) / 1000.0
+    t_sys_s = (capture_delay_ms + settle_delay_ms + lat_p95_ms) / 1000.0
     return {
         "trials": len(valid),
         "distance_cm": distance_cm,
@@ -135,6 +157,12 @@ def evaluate_realtime_constraint(
 
 
 def save_confusion_matrix_png(cm: dict, out_path: str):
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise RuntimeError("Cần cài matplotlib để xuất ảnh ma trận nhầm lẫn (pip install matplotlib)") from exc
     mat = np.array([[cm[t][p] for p in CLASSES] for t in CLASSES], dtype=int)
     fig, ax = plt.subplots(figsize=(5.6, 4.8), dpi=300)
     im = ax.imshow(mat, cmap="Blues")
@@ -168,6 +196,7 @@ def main():
     ap.add_argument("--speed-trials", nargs="*", type=float, default=[], help="Các lần bấm giờ (giây) cho đoạn băng distance-cm")
     ap.add_argument("--distance-cm", type=float, default=100.0, help="Đoạn đường đo vận tốc (cm, mặc định 100)")
     ap.add_argument("--capture-delay-ms", type=int, default=180)
+    ap.add_argument("--settle-delay-ms", type=int, default=140)
     ap.add_argument("--out-img", default=os.path.join(BASE_DIR, "diagrams", "confusion_matrix_thuc_nghiem.png"))
     args = ap.parse_args()
 
@@ -181,13 +210,16 @@ def main():
     res = evaluate_rows(rows)
     if res["total"] == 0:
         print("[THÔNG BÁO] Chưa có dòng dữ liệu thực nghiệm nào có đủ `expected_bin` và `pred_bin` (1R/2R/PASS).")
-        print("Hãy điền dữ liệu chạy băng tải thật vào file CSV rồi chạy lại lệnh này.")
+        print(f"Tổng dòng: {len(rows)}, dòng thiếu/nhãn không hợp lệ: {res['invalid_rows']}.")
+        print("Cột hỗ trợ: expected_bin/Ngăn xác nhận, pred_bin/Ngăn dự đoán, t_cmd_ms/Độ trễ (ms), mechanical_ok.")
         return
 
     save_confusion_matrix_png(res["cm"], args.out_img)
     print(f"\n=== KẾT QUẢ THỰC NGHIỆM BĂNG TẢI THẬT (n = {res['total']} lượt) ===")
     print(f"- Độ chính xác AI (AI Accuracy):        {res['ai_accuracy']}% (Lỗi AI: {res['ai_error_rate']}%)")
-    print(f"- Độ tin cậy cơ khí/cảm biến:           {res['mech_success_rate']}% (Lỗi cơ khí: {res['mech_error_rate']}%)")
+    mech_txt = "chưa xác minh" if res["mech_success_rate"] is None else f"{res['mech_success_rate']}% (Lỗi cơ khí: {res['mech_error_rate']}%)"
+    print(f"- Độ tin cậy cơ khí/cảm biến:           {mech_txt} (đã xác minh {res['mech_verified']}/{res['total']})")
+    print(f"- Tỷ lệ từ chối/không phân ngăn:          {res['reject_rate']}% ({res['rejected']} lượt)")
     print(f"- Tỷ lệ phân loại đúng đầu-cuối (E2E):  {res['e2e_accuracy']}%")
     print(f"- Macro Precision / Recall / F1:        {res['macro_precision']}% / {res['macro_recall']}% / {res['macro_f1']}%")
     print(f"- Độ trễ TB / P50 / P95:                {res['lat_avg_ms']}ms / {res['lat_p50_ms']}ms / {res['lat_p95_ms']}ms")
@@ -203,6 +235,7 @@ def main():
             args.speed_trials,
             distance_cm=args.distance_cm,
             capture_delay_ms=args.capture_delay_ms,
+            settle_delay_ms=args.settle_delay_ms,
             lat_p95_ms=res["lat_p95_ms"],
         )
         print(f"\n=== KIỂM TRA RÀNG BUỘC THỜI GIAN THỰC ({rt['trials']} lần đo trên {rt['distance_cm']} cm) ===")

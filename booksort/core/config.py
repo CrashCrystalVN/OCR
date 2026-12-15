@@ -130,7 +130,7 @@ def collect_app_config(app, core_mod, gv_mod, cam_utils_mod, dsync_mod) -> dict:
             default=getattr(app, "drive_idle_delay_sec", defaults.drive_idle_delay_sec),
         )
 
-    default_or_model = getattr(gv_mod, "DEFAULT_OPENROUTER_MODEL", "google/gemini-decision-1")
+    default_or_model = getattr(gv_mod, "DEFAULT_OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
     default_gem_model = getattr(gv_mod, "DEFAULT_GEMINI_MODEL", "gemini-flash-lite-latest")
     cfg["gemini_api_key"] = str(getattr(app, "gemini_api_key", cfg.get("gemini_api_key", "")) or "")
     cfg["gemini_model"] = str(getattr(app, "gemini_model", cfg.get("gemini_model", default_gem_model)) or default_gem_model)

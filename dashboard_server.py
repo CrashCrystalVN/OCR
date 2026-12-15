@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import statistics
 import threading
@@ -47,6 +48,20 @@ BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspat
 SCANS_DIR = os.path.join(BASE_DIR, "scans")
 TEMPLATES_DIR = os.path.join(getattr(__import__("sys"), "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "web_templates")
 BACKUPS_DIR = os.path.join(BASE_DIR, "backups")
+
+
+def _client_error(exc, fallback: str = "Dữ liệu yêu cầu không hợp lệ") -> str:
+    """Chỉ trả thông điệp kiểm tra đầu vào do người dùng tạo; che chi tiết nội bộ."""
+    if isinstance(exc, ValueError):
+        return str(exc)[:240]
+    _LOG.warning("API request failed (%s)", type(exc).__name__)
+    _LOG.debug("API error details", exc_info=True)
+    return fallback
+
+
+def _is_loopback_host(host: str) -> bool:
+    h = str(host or "").strip().lower()
+    return h in ("127.0.0.1", "localhost", "::1")
 
 
 def _read_json(path, default):
@@ -423,6 +438,31 @@ _COVER_SUBJECT_PHRASES = (
 )
 
 _POISONED_COVER_MARKERS = ("7014101-", "8231875-", "304887-", "7238311-")
+# Nội bộ/URL không an toàn không được phép trả về cho trình duyệt/đóng gói
+def _safe_cover_url(url: str) -> str:
+    u = str(url or "").strip()
+    if not u or not blookup._is_safe_external_url(u):
+        return ""
+    if u.lower().startswith("http://"):
+        u = "https://" + u[7:]
+    return u
+
+
+def _norm_isbn(isbn) -> str | None:
+    n = re.sub(r"[^0-9Xx]", "", str(isbn or "").strip()).upper()
+    return n or None
+
+
+def _find_book_by_isbn(db, isbn):
+    n = _norm_isbn(isbn)
+    if not n:
+        return None
+    with db.transaction() as conn:
+        row = conn.execute(
+            "SELECT * FROM books WHERE REPLACE(REPLACE(UPPER(COALESCE(isbn, '')), '-', ''), ' ', '') = ? LIMIT 1",
+            (n,),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def _is_generic_subject_only(norm_t: str) -> bool:
@@ -609,7 +649,12 @@ _ONLINE_COVER_CACHE: dict[str, tuple[float, str]] = {}
 
 
 def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", isbn: str = "") -> tuple[str, bool]:
-    """Tra cứu ảnh bìa chính thống (Tiki / Google Books / OpenLibrary) có kiểm chứng tên sách, cache 24h."""
+    """Tra ảnh bìa có kiểm chứng tên sách, cache 24h.
+
+    Thứ tự nguồn nhằm cân bằng hiệu quả - ít watermark/rủi ro pháp lý - tốc độ:
+      - Sách tiếng Việt/SGK: ưu tiên Tiki (độ phủ tốt nhất, nhanh), fallback Google Books/OpenLibrary.
+      - Sách ngoại ngữ: ưu tiên Google Books → OpenLibrary (bìa sạch, chính thức), Tiki chỉ fallback.
+    """
     norm_t = _clean_cover_query(title)
     if not norm_t or len(norm_t) < 3 or norm_t in ("khac truyen", "chua doc duoc chu", "sach ngoai quy tac"):
         return "", True
@@ -621,48 +666,54 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
     if cached and (now - cached[0]) < 86400.0:
         return cached[1], True
 
-    # 1. Kiểm tra cache cục bộ book_metadata_cache.json
+    def _clean_th(th_raw: str) -> str:
+        th = str(th_raw or "").strip()
+        if not th.startswith(("http://", "https://")):
+            return ""
+        if any(pm in th for pm in _POISONED_COVER_MARKERS):
+            return ""
+        return _safe_cover_url(th)
+
+    # 1. Cache cục bộ book_metadata_cache.json
     meta_cache = _read_json(os.path.join(base_dir, "book_metadata_cache.json"), {})
     if isinstance(meta_cache, dict):
         entry = meta_cache.get(norm_t) or meta_cache.get(_norm_vn_text(title))
         if isinstance(entry, dict):
-            th = str(entry.get("thumbnail") or "").strip()
-            if th.startswith(("http://", "https://")) and not any(pm in th for pm in _POISONED_COVER_MARKERS):
-                th = "https://" + th[7:] if th.startswith("http://") else th
+            th = _clean_th(entry.get("thumbnail") or "")
+            if th:
                 _ONLINE_COVER_CACHE[cache_key] = (now, th)
                 return th, True
 
-    # 2. Tiki Books API (ưu tiên cho SGK / Chuyên đề / Sách tiếng Việt)
-    url_found = ""
-    is_vn_textbook = bool(re.search(r"\b(1[0-2]|[1-9])\b", norm_t)) and any(sp in norm_t for sp in _COVER_SUBJECT_PHRASES)
-    try:
-        import requests as _req
-        tiki_q = f"sách giáo khoa {norm_t}" if is_vn_textbook else f"{norm_t} {author.strip()}".strip()
-        r = _req.get(
-            "https://tiki.vn/api/v2/products",
-            params={"q": tiki_q, "limit": 15},
-            headers={"User-Agent": "Mozilla/5.0"},
-            timeout=4.5,
-        )
-        if r.status_code == 200:
-            for item in (r.json().get("data") or []):
-                cand_name = str(item.get("name") or "")
-                th = str(item.get("thumbnail_url") or "").strip()
-                if th.startswith(("http://", "https://")) and _is_cover_title_match(norm_t, cand_name):
-                    url_found = ("https://" + th[7:]) if th.startswith("http://") else th
-                    break
-    except Exception:
-        _LOG.debug("Bỏ qua lỗi (%s:tiki)", __name__, exc_info=True)
+    def _from_tiki() -> str:
+        is_vn_textbook = bool(re.search(r"\b(1[0-2]|[1-9])\b", norm_t)) and any(sp in norm_t for sp in _COVER_SUBJECT_PHRASES)
+        try:
+            import requests as _req
+            tiki_q = f"sách giáo khoa {norm_t}" if is_vn_textbook else f"{norm_t} {author.strip()}".strip()
+            r = _req.get(
+                "https://tiki.vn/api/v2/products",
+                params={"q": tiki_q, "limit": 15},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=3.0,
+            )
+            if r.status_code == 200:
+                for item in (r.json().get("data") or []):
+                    cand_name = str(item.get("name") or "")
+                    if _is_cover_title_match(norm_t, cand_name):
+                        th = _clean_th(item.get("thumbnail_url") or "")
+                        if th:
+                            return th
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi (%s:tiki)", __name__, exc_info=True)
+        return ""
 
-    # 3. Google Books API (chỉ nhận nếu tên sách trả về khớp)
-    if not url_found:
+    def _from_google() -> str:
         try:
             import requests as _req
             q_str = f"isbn:{isbn.strip()}" if str(isbn or "").strip() else f"{norm_t} {author.strip()}".strip()
             r = _req.get(
                 "https://www.googleapis.com/books/v1/volumes",
                 params={"q": q_str, "maxResults": 5},
-                timeout=4.0,
+                timeout=3.0,
             )
             if r.status_code == 200:
                 for item in (r.json().get("items") or []):
@@ -670,37 +721,49 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
                     cand_title = f"{vi.get('title') or ''} {vi.get('subtitle') or ''}".strip()
                     if not str(isbn or "").strip() and not _is_cover_title_match(norm_t, cand_title):
                         continue
-                    links = (vi.get("imageLinks") or {})
-                    th = str(links.get("thumbnail") or links.get("smallThumbnail") or "").strip()
-                    if th.startswith(("http://", "https://")):
-                        url_found = ("https://" + th[7:]) if th.startswith("http://") else th
-                        break
+                    links = vi.get("imageLinks") or {}
+                    th = _clean_th(links.get("thumbnail") or links.get("smallThumbnail") or "")
+                    if th:
+                        return th
         except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:560)", __name__, exc_info=True)
+            _LOG.debug("Bỏ qua lỗi (%s:google_cover)", __name__, exc_info=True)
+        return ""
 
-    # 4. OpenLibrary fallback (chỉ nhận nếu tên sách trả về khớp)
-    if not url_found:
+    def _from_openlibrary() -> str:
         try:
             import requests as _req
             q_str = f"{norm_t} {author.strip()}".strip()
             r = _req.get(
                 "https://openlibrary.org/search.json",
                 params={"q": q_str, "limit": 5},
-                timeout=4.0,
+                timeout=3.0,
             )
             if r.status_code == 200:
                 for doc in (r.json().get("docs") or []):
                     cand_title = str(doc.get("title") or "")
                     cid = doc.get("cover_i")
                     if cid and _is_cover_title_match(norm_t, cand_title):
-                        url_found = f"https://covers.openlibrary.org/b/id/{cid}-M.jpg"
-                        break
+                        th = _clean_th(f"https://covers.openlibrary.org/b/id/{cid}-M.jpg")
+                        if th:
+                            return th
         except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:579)", __name__, exc_info=True)
+            _LOG.debug("Bỏ qua lỗi (%s:ol_cover)", __name__, exc_info=True)
+        return ""
 
+    has_vn_diacritics = bool(re.search(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", norm_t, flags=re.I))
+    if has_vn_diacritics:
+        order = (_from_tiki, _from_google, _from_openlibrary)
+    else:
+        order = (_from_google, _from_openlibrary, _from_tiki)
+
+    url_found = ""
+    for source_fn in order:
+        url_found = source_fn()
+        if url_found:
+            break
+    url_found = _safe_cover_url(url_found)
     _ONLINE_COVER_CACHE[cache_key] = (now, url_found)
     return url_found, False
-
 
 def _friendly_via_vn(via: str) -> str:
     v = str(via or "").strip()
@@ -1156,38 +1219,224 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     backups_root = os.path.join(target_db.base_dir, "backups")
     _pin_fail_lock = threading.Lock()
     _pin_fails: dict[str, list[float]] = {}
+    _pin_sessions: dict[str, float] = {}
+    _pin_sessions_lock = threading.Lock()
+    _PIN_SESSION_TTL = 12 * 3600
+    _COVER_CACHE_LOCK = threading.Lock()
+    _COVER_REBUILD_LOCK = threading.Lock()
+    _cover_public_cache = {"ts": 0.0, "names": set()}
+    _PIN_CFG_LOCK = threading.Lock()
+    _pin_cfg_cache = {"key": None, "pin": ""}
+
+    def _required_admin_pin() -> str:
+        env_pin = str(os.environ.get("BOOKSORT_ADMIN_PIN") or "").strip()
+        if env_pin:
+            return env_pin
+        cfg_paths = (
+            os.path.join(target_db.base_dir, "config.json"),
+            os.path.join(target_db.base_dir, "secrets.local.json"),
+        )
+        key_parts = []
+        for cp in cfg_paths:
+            try:
+                key_parts.append((cp, os.path.getmtime(cp)))
+            except OSError:
+                key_parts.append((cp, 0.0))
+        cache_key = tuple(key_parts)
+        with _PIN_CFG_LOCK:
+            if _pin_cfg_cache["key"] == cache_key:
+                return str(_pin_cfg_cache["pin"] or "")
+        raw_cfg = _load_runtime_cfg(target_db.base_dir)
+        pin = str(raw_cfg.get("admin_pin") or "").strip()
+        with _PIN_CFG_LOCK:
+            _pin_cfg_cache["key"] = cache_key
+            _pin_cfg_cache["pin"] = pin
+        return pin
+
+    def _remote_is_local() -> bool:
+        remote = str(request.remote_addr or "").strip()
+        return remote in ("", "127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _pin_session_valid(tok: str) -> bool:
+        if not tok:
+            return False
+        now_s = time.time()
+        with _pin_sessions_lock:
+            exp = _pin_sessions.get(tok)
+            if not exp:
+                return False
+            if exp < now_s:
+                _pin_sessions.pop(tok, None)
+                return False
+            return True
+
+    def _pin_locked(remote: str, now_m: float) -> bool:
+        with _pin_fail_lock:
+            fails = [t for t in _pin_fails.get(remote, []) if (now_m - t) < 60.0]
+            _pin_fails[remote] = fails
+            return len(fails) >= 8
+
+    def _verify_pin_value(got: str, req_pin: str) -> tuple:
+        """Xác thực PIN kèm rate-limit dùng chung cho login, API header và /scans."""
+        remote = str(request.remote_addr or "local").strip() or "local"
+        now_m = time.monotonic()
+        if _pin_locked(remote, now_m):
+            return 429, "Quá nhiều lần nhập sai mã PIN, vui lòng thử lại sau 60s"
+        if not got or not hmac.compare_digest(got.encode("utf-8"), req_pin.encode("utf-8")):
+            with _pin_fail_lock:
+                lst = [t for t in _pin_fails.get(remote, []) if (now_m - t) < 60.0]
+                lst.append(now_m)
+                _pin_fails[remote] = lst
+            return 401, "Mã PIN Thủ thư không đúng"
+        with _pin_fail_lock:
+            _pin_fails.pop(remote, None)
+        return 0, ""
+
+    def _scan_auth_result(req_pin: str) -> tuple:
+        if not req_pin:
+            return True, 200
+        got_hdr = str(request.headers.get("X-Admin-Pin") or "").strip()
+        if got_hdr:
+            st, _msg = _verify_pin_value(got_hdr, req_pin)
+            return (st == 0), st
+        return _pin_session_valid(str(request.cookies.get("booksort_pin") or "").strip()), 200
+
+    def _origin_allowed() -> bool:
+        origin = str(request.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        try:
+            return urllib.parse.urlsplit(origin).netloc.lower() == str(request.host or "").lower()
+        except Exception:
+            return False
+
+    def _public_cover_names() -> set:
+        """Tên file ảnh được phép công khai: bìa sách + ảnh scan thuộc catalog/Judge gần đây.
+
+        Cache 60s + single-flight; truy vấn trực tiếp các cột ảnh thay vì dựng toàn bộ catalog.
+        """
+        with _COVER_CACHE_LOCK:
+            if (time.monotonic() - float(_cover_public_cache.get("ts") or 0.0)) < 60.0:
+                return set(_cover_public_cache.get("names") or set())
+        with _COVER_REBUILD_LOCK:
+            with _COVER_CACHE_LOCK:
+                if (time.monotonic() - float(_cover_public_cache.get("ts") or 0.0)) < 60.0:
+                    return set(_cover_public_cache.get("names") or set())
+            names = set()
+            try:
+                with target_db.transaction() as conn:
+                    for r in conn.execute("SELECT cover_image FROM books WHERE COALESCE(cover_image,'') <> ''").fetchall():
+                        nm = os.path.basename(str(r["cover_image"] or "").strip())
+                        if nm:
+                            names.add(nm)
+                    for r in conn.execute(
+                        "SELECT image_path FROM scans ORDER BY scanned_at DESC, id DESC LIMIT 150"
+                    ).fetchall():
+                        nm = os.path.basename(str(r["image_path"] or "").strip())
+                        if nm:
+                            names.add(nm)
+            except Exception:
+                _LOG.debug("Không lấy được danh sách ảnh công khai", exc_info=True)
+            with _COVER_CACHE_LOCK:
+                _cover_public_cache["ts"] = time.monotonic()
+                _cover_public_cache["names"] = names
+            return set(names)
+
+    @app.post("/api/admin/login")
+    def api_admin_login():
+        if not _origin_allowed():
+            return jsonify({"ok": False, "error": "Nguồn yêu cầu không hợp lệ (Origin bị từ chối)"}), 403
+        req_pin = _required_admin_pin()
+        if not req_pin:
+            return jsonify({"ok": True, "pin_required": False}), 200
+        body = request.get_json(silent=True) or {}
+        got = str(request.headers.get("X-Admin-Pin") or body.get("pin") or "").strip()
+        st, err_msg = _verify_pin_value(got, req_pin)
+        if st:
+            return jsonify({"ok": False, "error": err_msg}), st
+        tok = secrets.token_urlsafe(32)
+        now_s = time.time()
+        with _pin_sessions_lock:
+            for k in [k for k, v in _pin_sessions.items() if v < now_s]:
+                _pin_sessions.pop(k, None)
+            _pin_sessions[tok] = now_s + _PIN_SESSION_TTL
+        resp = jsonify({"ok": True})
+        secure_cookie = bool(request.is_secure) or str(os.environ.get("BOOKSORT_HTTPS") or "").strip() == "1"
+        resp.set_cookie(
+            "booksort_pin", tok,
+            max_age=_PIN_SESSION_TTL,
+            httponly=True,
+            samesite="Strict",
+            secure=secure_cookie,
+            path="/",
+        )
+        return resp
+
+    @app.post("/api/admin/logout")
+    def api_admin_logout():
+        tok = str(request.cookies.get("booksort_pin") or "").strip()
+        if tok:
+            with _pin_sessions_lock:
+                _pin_sessions.pop(tok, None)
+        resp = jsonify({"ok": True})
+        resp.delete_cookie("booksort_pin", path="/")
+        return resp
 
     @app.before_request
-    def _optional_admin_pin_guard():
-        is_write_api = request.method in ("POST", "PUT", "PATCH", "DELETE") and request.path.startswith("/api/")
-        is_sensitive_get = request.method == "GET" and request.path.startswith((
-            "/api/db/backup/", "/api/export/", "/api/loans", "/api/scans",
-            "/api/events", "/api/learned", "/api/db/schema", "/api/dashboard",
+    def _admin_security_guard():
+        path = request.path or "/"
+        is_write_api = request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith("/api/")
+        is_sensitive_get = request.method == "GET" and path.startswith((
+            "/api/db/", "/api/export/", "/api/loans", "/api/scans",
+            "/api/rfid", "/api/books", "/api/book-search", "/api/inventory", "/api/events",
+            "/api/learned", "/api/dashboard", "/api/firebase",
+            "/api/digitize/", "/api/slims/",
         ))
-        if is_write_api or is_sensitive_get:
-            raw_cfg = _load_runtime_cfg(target_db.base_dir)
-            req_pin = str(os.environ.get("BOOKSORT_ADMIN_PIN") or raw_cfg.get("admin_pin") or "").strip()
-            if req_pin:
-                remote = str(request.remote_addr or "local").strip() or "local"
-                now_m = time.monotonic()
-                with _pin_fail_lock:
-                    fails = [t for t in _pin_fails.get(remote, []) if (now_m - t) < 60.0]
-                    _pin_fails[remote] = fails
-                    if len(fails) >= 8:
-                        return jsonify({"ok": False, "error": "Quá nhiều lần nhập sai mã PIN, vui lòng thử lại sau 60s"}), 429
-                got = str(request.headers.get("X-Admin-Pin") or request.cookies.get("booksort_pin") or "").strip()
-                if not hmac.compare_digest(got.encode("utf-8"), req_pin.encode("utf-8")):
-                    with _pin_fail_lock:
-                        lst = [t for t in _pin_fails.get(remote, []) if (now_m - t) < 60.0]
-                        lst.append(now_m)
-                        _pin_fails[remote] = lst
-                    return jsonify({"ok": False, "error": "Cần mã PIN Thủ thư hợp lệ (X-Admin-Pin) để truy cập thao tác quản trị"}), 401
-                with _pin_fail_lock:
-                    _pin_fails.pop(remote, None)
+        if not (is_write_api or is_sensitive_get):
+            return None
+        if path == "/api/admin/login":
+            return None
+        req_pin = _required_admin_pin()
+        if not req_pin:
+            # Chưa đặt PIN: chỉ cho phép thao tác từ loopback, chặn mọi truy cập LAN vào API nội bộ.
+            if not _remote_is_local():
+                return jsonify({"ok": False, "error": "Server chưa cấu hình mã PIN quản trị (BOOKSORT_ADMIN_PIN). Từ chối truy cập từ mạng LAN."}), 403
+            return None
+        got_hdr = str(request.headers.get("X-Admin-Pin") or "").strip()
+        if got_hdr:
+            # API client gửi PIN qua header: header tự nó chống CSRF cross-origin.
+            st, err_msg = _verify_pin_value(got_hdr, req_pin)
+            if st:
+                return jsonify({"ok": False, "error": err_msg}), st
+            if is_write_api and not _origin_allowed():
+                return jsonify({"ok": False, "error": "Nguồn yêu cầu không hợp lệ (Origin bị từ chối)"}), 403
+            return None
+        if _pin_session_valid(str(request.cookies.get("booksort_pin") or "").strip()):
+            if is_write_api:
+                if not _origin_allowed():
+                    return jsonify({"ok": False, "error": "Nguồn yêu cầu không hợp lệ (Origin bị từ chối)"}), 403
+                if str(request.headers.get("X-Requested-With") or "").strip() != "BookSortAI":
+                    return jsonify({"ok": False, "error": "Thiếu header X-Requested-With cho yêu cầu ghi dữ liệu"}), 403
+            return None
+        return jsonify({"ok": False, "error": "Cần mã PIN Thủ thư hợp lệ để truy cập thao tác quản trị"}), 401
 
     @app.after_request
     def _security_and_gzip_headers(resp):
         resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; "
+            "img-src 'self' data: blob: https:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+        )
+        if request.is_secure:
+            resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
         try:
@@ -1308,7 +1557,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         items = target_db.list_rfid_tags(
             q=request.args.get("q", ""),
             tag_type=request.args.get("type", ""),
-            limit=int(request.args.get("limit", 200) or 200),
+            limit=max(1, min(1000, _safe_int(request.args.get("limit"), 200))),
         )
         return jsonify({"ok": True, "items": items})
 
@@ -1339,7 +1588,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             )
             return jsonify({"ok": True, "tag": _enrich_rfid_tag(tag)})
         except Exception as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
 
     @app.delete("/api/rfid/tags/<uid>")
     def api_delete_rfid_tag(uid):
@@ -1370,7 +1619,9 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             if not pdf_cover_url:
                 thumb = str(it.get("thumbnail") or "").strip()
                 if thumb.startswith(("http://", "https://")) and not any(pm in thumb for pm in _POISONED_COVER_MARKERS) and not _is_generic_subject_only(_clean_cover_query(it.get("title", ""))):
-                    pdf_cover_url = thumb
+                    pdf_cover_url = _safe_cover_url(thumb)
+            if "thumbnail" in it:
+                it["thumbnail"] = _safe_cover_url(it.get("thumbnail") or "")
             it["real_image_url"] = real_img_url
             it["pdf_cover_url"] = pdf_cover_url
             it["image_url"] = pdf_cover_url or real_img_url
@@ -1390,15 +1641,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         title = str(request.args.get("title") or "").strip()
         author = str(request.args.get("author") or "").strip()
         isbn = str(request.args.get("isbn") or "").strip()
-        scan_id = _safe_int(request.args.get("scan_id"), 0)
         if len(_norm_vn_text(title)) < 3 or _norm_vn_text(title) == "khac truyen":
             return jsonify({"ok": True, "cover_url": "", "cached": True})
+        # GET chỉ đọc: tuyệt đối không ghi DB/không mutate scan từ endpoint công khai.
         cover_url, was_cached = _lookup_official_cover_online(target_db.base_dir, title, author=author, isbn=isbn)
-        if cover_url and scan_id > 0:
-            try:
-                target_db.update_scan_metadata(scan_id, {"thumbnail": cover_url})
-            except Exception:
-                _LOG.debug("Bỏ qua lỗi (%s:1216)", __name__, exc_info=True)
         return jsonify({"ok": True, "cover_url": cover_url, "cached": was_cached})
 
     @app.post("/api/books/import-from-scans")
@@ -1513,7 +1759,9 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             if isinstance(raw_cfg.get("class_rules"), dict) and os.path.abspath(target_db.base_dir) == os.path.abspath(core.BASE_DIR):
                 if hasattr(core, "apply_class_rules_to_modes"):
                     core.apply_class_rules_to_modes(raw_cfg["class_rules"])
-            saved = core.atomic_save_json(cfg_path, raw_cfg)
+            import gemini_vision as _gv_mode
+            _gv_mode.save_app_config(cfg_path, raw_cfg)
+            saved = True
         except Exception:
             tmp = cfg_path + f".tmp_{os.getpid()}"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -1570,7 +1818,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             book = target_db.create_book(body)
             return jsonify({"ok": True, "item": book}), 201
         except ValueError as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
         except sqlite3.IntegrityError:
             return jsonify({"ok": False, "error": "Mã ISBN này đã tồn tại trong cơ sở dữ liệu"}), 409
 
@@ -1583,14 +1831,17 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 return jsonify({"ok": False, "error": "Không tìm thấy đầu sách"}), 404
             return jsonify({"ok": True, "item": book})
         except ValueError as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
         except sqlite3.IntegrityError:
             return jsonify({"ok": False, "error": "Mã ISBN bị trùng với đầu sách khác"}), 409
 
     @app.delete("/api/books/<int:book_id>")
     def api_delete_book(book_id: int):
-        if not target_db.delete_book(book_id):
-            return jsonify({"ok": False, "error": "Không tìm thấy đầu sách"}), 404
+        try:
+            if not target_db.delete_book(book_id):
+                return jsonify({"ok": False, "error": "Không tìm thấy đầu sách"}), 404
+        except ValueError as e:
+            return jsonify({"ok": False, "error": _client_error(e)}), 409
         return jsonify({"ok": True})
 
     @app.post("/api/books/lookup")
@@ -1707,7 +1958,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             openrouter_api_key=or_key,
             openrouter_model=or_model,
         )
-        updated = target_db.update_scan_metadata(scan_id, dossier)
+        updated = target_db.update_scan_metadata(scan_id, dossier, mark_reviewed=False)
         target_db.log_event(
             "INFO", "DB", "SCAN_ENRICHED",
             f"Đã làm giàu hồ sơ sách lượt quét #{scan_id}: {dossier.get('title', '')[:60]}",
@@ -1718,7 +1969,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     @app.put("/api/scans/<int:scan_id>/metadata")
     def api_update_scan_metadata(scan_id: int):
         body = request.get_json(silent=True) or {}
-        updated = target_db.update_scan_metadata(scan_id, body, merge=True)
+        updated = target_db.update_scan_metadata(scan_id, body, merge=True, mark_reviewed=True)
         if not updated:
             return jsonify({"ok": False, "error": "Không tìm thấy lượt quét"}), 404
         target_db.log_event(
@@ -1737,7 +1988,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 return jsonify({"ok": False, "error": "Không tìm thấy lượt quét"}), 404
             return jsonify({"ok": True, "book": book}), 201
         except ValueError as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
         except sqlite3.IntegrityError:
             return jsonify({"ok": False, "error": "ISBN của sách bị trùng trong kho"}), 409
 
@@ -1859,7 +2110,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             )
             return jsonify({"ok": True, "item": res})
         except ValueError as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
 
     # ---------------- LOANS (CIRCULATION & RETURN CONDITION CV COMPARISON) ----------------
     def _scan_url(rel_or_abs: str) -> str:
@@ -1909,9 +2160,9 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             loan = target_db.create_loan(body)
             return jsonify({"ok": True, "item": loan}), 201
         except LookupError as e:
-            return jsonify({"ok": False, "error": str(e)}), 404
+            return jsonify({"ok": False, "error": _client_error(e, "Không tìm thấy dữ liệu")}), 404
         except ValueError as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
 
     @app.post("/api/loans/borrow-photo")
     def api_loan_borrow_photo():
@@ -2147,7 +2398,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 return jsonify({"ok": False, "error": "Không tìm thấy phiếu mượn"}), 404
             return jsonify({"ok": True, "item": loan})
         except ValueError as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
 
     # ---------------- DB ADMIN, SYNC, BACKUP & AUDIT ----------------
     @app.get("/api/db/schema")
@@ -2203,7 +2454,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         return jsonify({
             "items": target_db.list_events(
                 category=request.args.get("category", ""),
-                limit=_safe_int(request.args.get("limit"), 120),
+                limit=max(1, min(1000, (_safe_int(request.args.get("limit"), 120) if _safe_int(request.args.get("limit"), 120) > 0 else 120))),
             )
         })
 
@@ -2263,7 +2514,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 "dkcb": dkcb,
             })
         except Exception as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
 
     # ---------------- SỐ HÓA THƯ VIỆN (4 TRỤ CỘT) ----------------
     import library_digitization as _ld
@@ -2286,13 +2537,12 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         if body.get("operation_mode") in ("conveyor", "desk_scan"):
             cfg_p = os.path.join(target_db.base_dir, "config.json")
             if os.path.isfile(cfg_p):
-                raw_cfg = _load_runtime_cfg(target_db.base_dir)
-                raw_cfg["operation_mode"] = body["operation_mode"]
                 try:
-                    with open(cfg_p, "w", encoding="utf-8") as _cf:
-                        json.dump(raw_cfg, _cf, ensure_ascii=False, indent=2)
+                    import gemini_vision as _gv_cfg
+                    # save_app_config khóa liên tiến trình, ghi atomic và tách secret khỏi config.json
+                    _gv_cfg.save_app_config(cfg_p, {"operation_mode": body["operation_mode"]})
                 except Exception:
-                    _LOG.debug("Bỏ qua lỗi (%s:1995)", __name__, exc_info=True)
+                    _LOG.debug("Bỏ qua lỗi lưu operation_mode (%s:1995)", __name__, exc_info=True)
         return jsonify({"ok": True, "settings": {
             "so_so_dktq": st["so_so_dktq"],
             "dkcb_prefix": st["dkcb_prefix"],
@@ -2321,7 +2571,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             batch_mgr.load_voucher_file(filename, file_bytes, so_so_dktq=so_so, prefix=pref)
             return jsonify({"ok": True, **batch_mgr.reconcile_with_db(target_db)})
         except Exception as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
 
     @app.get("/api/slims/lookup_dktq")
     def api_slims_lookup_dktq():
@@ -2365,14 +2615,23 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             or bool(body.get("save_to_db"))
         )
         st = batch_mgr.get_state()
+        # Nạp cấu hình + cache 1 lần cho cả request thay vì mỗi closure tự đọc lại đĩa
+        try:
+            import gemini_vision as _gv_shared
+            vcfg_shared = _gv_shared.load_app_config()
+        except Exception:
+            vcfg_shared = {}
+        try:
+            import book_lookup as _bl_shared
+            _cache_shared = _bl_shared.get_default_cache()
+        except Exception:
+            _cache_shared = None
 
         def _lookup_wrap(q_str: str, title: str = "", publisher: str = "", isbn: str = "", img_bgr=None, author: str = "", curriculum: str = ""):
             try:
                 import book_lookup as _bl
-                import gemini_vision as _gv
-                cache = _bl.get_default_cache()
-                vcfg = _gv.load_app_config()
-                gb_key = str(vcfg.get("google_books_api_key") or "").strip()
+                cache = _cache_shared if _cache_shared is not None else _bl.get_default_cache()
+                gb_key = str(vcfg_shared.get("google_books_api_key") or "").strip()
                 q_clean = str(q_str or "").strip()
                 eff_title = str(title or "").strip()
                 if not eff_title and q_clean and not re.sub(r"[\s\-Xx]", "", q_clean).isdigit():
@@ -2408,11 +2667,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         def _vision_wrap(im):
             try:
                 import gemini_vision as _gv
-                vcfg = _gv.load_app_config()
-                has_key = bool(str(vcfg.get("openrouter_api_key") or "").strip() or str(vcfg.get("gemini_api_key") or "").strip())
+                has_key = bool(str(vcfg_shared.get("openrouter_api_key") or "").strip() or str(vcfg_shared.get("gemini_api_key") or "").strip())
                 if not has_key:
                     return None
-                return _gv.extract_slims_metadata(im, cfg=vcfg, timeout=15.0, grounded_web=False)
+                return _gv.extract_slims_metadata(im, cfg=vcfg_shared, timeout=15.0, grounded_web=False)
             except Exception:
                 return None
 
@@ -2428,11 +2686,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         def _web_enrich_wrap(im, init_fields):
             try:
                 import gemini_vision as _gv
-                vcfg = _gv.load_app_config()
-                has_key = bool(str(vcfg.get("openrouter_api_key") or "").strip() or str(vcfg.get("gemini_api_key") or "").strip())
+                has_key = bool(str(vcfg_shared.get("openrouter_api_key") or "").strip() or str(vcfg_shared.get("gemini_api_key") or "").strip())
                 if not has_key:
                     return None
-                return _gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=vcfg, timeout=5.5)
+                return _gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=vcfg_shared, timeout=5.5)
             except Exception:
                 return None
 
@@ -2451,17 +2708,30 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             use_cover_cache=True,
             local_ocr_fn=_local_ocr_wrap if (img_bgr is not None and not ocr_text) else None,
         )
-        def _save_slims_book(book_payload: dict, slims_rec: dict, copy_cnt: int) -> dict:
-            isbn_val = str(book_payload.get("isbn") or "").strip() or None
-            existing_id = None
-            if isbn_val:
-                with target_db.transaction() as conn:
-                    row_ex = conn.execute("SELECT id FROM books WHERE isbn = ?", (isbn_val,)).fetchone()
-                    if row_ex:
-                        existing_id = int(row_ex["id"])
+        def _save_slims_book(book_payload: dict, slims_rec: dict, copy_cnt: int, existing_id: int = None) -> dict:
+            isbn_val = _norm_isbn(book_payload.get("isbn"))
+            if existing_id is None:
+                found = _find_book_by_isbn(target_db, isbn_val)
+                if found:
+                    existing_id = int(found["id"])
             if existing_id is not None:
                 import json as _json
                 with target_db.transaction() as conn:
+                    open_n = conn.execute(
+                        "SELECT COUNT(*) FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE')",
+                        (int(existing_id),),
+                    ).fetchone()[0]
+                    if copy_cnt < open_n:
+                        raise ValueError(f"Không thể giảm tổng số bản ({copy_cnt}) xuống dưới số đang mượn ({open_n})")
+                    old_row = conn.execute("SELECT slims_json FROM books WHERE id = ?", (int(existing_id),)).fetchone()
+                    try:
+                        old_rec = json.loads((old_row["slims_json"] if old_row else "") or "{}")
+                    except Exception:
+                        old_rec = {}
+                    for key in ("Mã ĐKCB", "Mã Đoạn"):
+                        if old_rec.get(key) and not slims_rec.get(key):
+                            slims_rec[key] = old_rec[key]
+                    avail_n = max(0, int(copy_cnt) - int(open_n))
                     conn.execute(
                         "UPDATE books SET title=?, author=?, publisher=?, publish_year=?, price_vnd=?, page_count=?, "
                         "total_copies=?, available_copies=?, slims_json=?, updated_at=datetime('now','localtime') WHERE id=?",
@@ -2473,7 +2743,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                             book_payload.get("price_vnd"),
                             book_payload.get("page_count"),
                             copy_cnt,
-                            copy_cnt,
+                            avail_n,
                             _json.dumps(slims_rec, ensure_ascii=False),
                             existing_id,
                         ),
@@ -2481,6 +2751,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                     updated = conn.execute("SELECT * FROM books WHERE id = ?", (existing_id,)).fetchone()
                 return dict(updated)
             payload_full = dict(book_payload)
+            payload_full["isbn"] = isbn_val
             payload_full["total_copies"] = copy_cnt
             payload_full["available_copies"] = copy_cnt
             payload_full["slims_json"] = slims_rec
@@ -2489,19 +2760,25 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         saved_book = None
         if save_flag and info.get("title"):
             cnt_scan = max(1, int((info.get("slims_record") or {}).get("Số bản") or 1))
-            alloc = batch_mgr.allocate_dkcb_range(cnt_scan)
-            info["slims_record"]["Mã ĐKCB"] = alloc["dkcb_first"]
-            info["slims_record"]["Mã Đoạn"] = alloc["dkcb_range"]
-            saved_book = _save_slims_book({
-                "isbn": info.get("isbn") or None,
-                "title": info["title"],
-                "author": info.get("author", ""),
-                "publisher": info.get("publisher", ""),
-                "publish_year": int(info["publish_year"]) if str(info.get("publish_year", "")).isdigit() else None,
-                "price_vnd": int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else None,
-                "page_count": int(info["page_count"]) if str(info.get("page_count", "")).isdigit() else None,
-                "source": "digitize_scan",
-            }, info["slims_record"], cnt_scan)
+            existing_pre = _find_book_by_isbn(target_db, info.get("isbn"))
+            alloc = None
+            if existing_pre is None:
+                alloc = batch_mgr.allocate_dkcb_range(cnt_scan)
+                info["slims_record"]["Mã ĐKCB"] = alloc["dkcb_first"]
+                info["slims_record"]["Mã Đoạn"] = alloc["dkcb_range"]
+            try:
+                saved_book = _save_slims_book({
+                    "isbn": info.get("isbn") or None,
+                    "title": info["title"],
+                    "author": info.get("author", ""),
+                    "publisher": info.get("publisher", ""),
+                    "publish_year": int(info["publish_year"]) if str(info.get("publish_year", "")).isdigit() else None,
+                    "price_vnd": int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else None,
+                    "page_count": int(info["page_count"]) if str(info.get("page_count", "")).isdigit() else None,
+                    "source": "digitize_scan",
+                }, info["slims_record"], cnt_scan, existing_id=(int(existing_pre["id"]) if existing_pre else None))
+            except ValueError as e:
+                return jsonify({"ok": False, "error": _client_error(e)}), 400
         return jsonify({"ok": True, "digitized": info, "saved_book": saved_book})
 
     @app.post("/api/slims/save_record")
@@ -2517,26 +2794,47 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             copy_cnt = max(1, int(rec.get("Số bản") or body.get("copy_count") or 1))
         except (TypeError, ValueError):
             copy_cnt = 1
-        alloc = batch_mgr.allocate_dkcb_range(copy_cnt)
         final_rec = dict(rec)
-        final_rec["Mã ĐKCB"] = alloc["dkcb_first"]
-        final_rec["Mã Đoạn"] = alloc["dkcb_range"]
+        raw_price = re.sub(r"[^0-9]", "", str(final_rec.get("Giá Bìa") or ""))
+        raw_year = re.sub(r"[^0-9]", "", str(final_rec.get("Năm XB") or ""))
+        raw_pages = re.sub(r"[^0-9]", "", str(final_rec.get("Số trang") or ""))
+        isbn_val = _norm_isbn(body.get("isbn"))
+        existing_pre = _find_book_by_isbn(target_db, isbn_val)
+        existing_id = int(existing_pre["id"]) if existing_pre else None
+        if existing_id is not None:
+            try:
+                old_rec = json.loads(existing_pre.get("slims_json") or "{}")
+            except Exception:
+                old_rec = {}
+            for key in ("Mã ĐKCB", "Mã Đoạn"):
+                if not final_rec.get(key) and old_rec.get(key):
+                    final_rec[key] = old_rec[key]
+            alloc = {
+                "dkcb_first": final_rec.get("Mã ĐKCB", ""),
+                "dkcb_range": final_rec.get("Mã Đoạn", ""),
+                "dkcb_list": [],
+                "next_dkcb_seq": batch_mgr.peek_next_dkcb()["next_dkcb_seq"],
+            }
+        else:
+            alloc = batch_mgr.allocate_dkcb_range(copy_cnt)
+            final_rec["Mã ĐKCB"] = alloc["dkcb_first"]
+            final_rec["Mã Đoạn"] = alloc["dkcb_range"]
         final_rec["Số bản"] = copy_cnt
         if not str(final_rec.get("Mã hóa tên sách") or "").strip():
             final_rec["Mã hóa tên sách"] = _sx.make_title_cutter(title)
 
-        raw_price = re.sub(r"[^0-9]", "", str(final_rec.get("Giá Bìa") or ""))
-        raw_year = re.sub(r"[^0-9]", "", str(final_rec.get("Năm XB") or ""))
-        raw_pages = re.sub(r"[^0-9]", "", str(final_rec.get("Số trang") or ""))
-        isbn_val = str(body.get("isbn") or "").strip() or None
-        existing_id = None
-        if isbn_val:
-            with target_db.transaction() as conn:
-                row_ex = conn.execute("SELECT id FROM books WHERE isbn = ?", (isbn_val,)).fetchone()
-                if row_ex:
-                    existing_id = int(row_ex["id"])
         if existing_id is not None:
             with target_db.transaction() as conn:
+                open_n = conn.execute(
+                    "SELECT COUNT(*) FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE')",
+                    (existing_id,),
+                ).fetchone()[0]
+                if copy_cnt < open_n:
+                    return jsonify({
+                        "ok": False,
+                        "error": f"Không thể giảm tổng số bản ({copy_cnt}) xuống dưới số đang mượn ({open_n})",
+                    }), 400
+                avail_n = max(0, copy_cnt - open_n)
                 conn.execute(
                     "UPDATE books SET title=?, author=?, publisher=?, publish_year=?, price_vnd=?, page_count=?, "
                     "total_copies=?, available_copies=?, slims_json=?, updated_at=datetime('now','localtime') WHERE id=?",
@@ -2548,7 +2846,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                         int(raw_price) if raw_price.isdigit() else None,
                         int(raw_pages) if raw_pages.isdigit() else None,
                         copy_cnt,
-                        copy_cnt,
+                        avail_n,
                         _json.dumps(final_rec, ensure_ascii=False),
                         existing_id,
                     ),
@@ -2694,6 +2992,13 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             headers={"Content-Disposition": f'attachment; filename="booksort_nhan_gay_{src}.pdf"'},
         )
 
+    @app.teardown_appcontext
+    def _release_request_db_connection(_exc):
+        try:
+            target_db.release_thread_connection()
+        except Exception:
+            pass
+
     @app.post("/api/loans/quick_scan")
     def api_loans_quick_scan():
         body = request.get_json(silent=True) or {}
@@ -2719,19 +3024,45 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                         b2 = conn.execute("SELECT id FROM books WHERE LOWER(title) = ? LIMIT 1", (hit_dkcb["Tên Sách"].lower(),)).fetchone()
                         if b2:
                             book_id = int(b2["id"])
+                if not book_id and re.fullmatch(r"[A-Za-z]{1,4}\d{4,7}", code_or_q):
+                    row_dk = conn.execute(
+                        "SELECT id FROM books WHERE slims_json LIKE ? ORDER BY id DESC LIMIT 1",
+                        (f"%{code_or_q}%",),
+                    ).fetchone()
+                    if row_dk:
+                        book_id = int(row_dk["id"])
 
         if not book_id:
             return jsonify({"ok": False, "error": f"Không tìm thấy đầu sách khớp '{code_or_q}'"}), 404
 
         if action == "return":
             with target_db.transaction() as conn:
-                loan_row = conn.execute(
-                    "SELECT id FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE') ORDER BY id ASC LIMIT 1",
+                open_loans = [dict(r) for r in conn.execute(
+                    "SELECT id, borrower_name, borrower_code, status FROM loans "
+                    "WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE') ORDER BY id ASC",
                     (book_id,),
-                ).fetchone()
-            if not loan_row:
+                ).fetchall()]
+            if not open_loans:
                 return jsonify({"ok": False, "error": "Không có phiếu đang mượn cho đầu sách này"}), 404
-            ret = target_db.return_loan(int(loan_row["id"]), condition_after=str(body.get("condition") or "Tốt"))
+            chosen = None
+            req_loan_id = _safe_int(body.get("loan_id"), None)
+            req_code = str(body.get("borrower_code") or "").strip()
+            req_name = str(body.get("borrower_name") or "").strip().lower()
+            if req_loan_id:
+                chosen = next((x for x in open_loans if int(x["id"]) == int(req_loan_id)), None)
+            elif req_code:
+                chosen = next((x for x in open_loans if str(x.get("borrower_code") or "").strip() == req_code), None)
+            elif req_name:
+                chosen = next((x for x in open_loans if str(x.get("borrower_name") or "").strip().lower() == req_name), None)
+            if chosen is None and len(open_loans) == 1:
+                chosen = open_loans[0]
+            if chosen is None:
+                return jsonify({
+                    "ok": False,
+                    "error": "Có nhiều phiếu đang mở cho đầu sách này; cần chọn loan_id hoặc borrower_code/borrower_name",
+                    "open_loans": open_loans,
+                }), 409
+            ret = target_db.return_loan(int(chosen["id"]), condition_after=str(body.get("condition") or "Tốt"))
             return jsonify({"ok": True, "action": "return", "loan": ret})
 
         try:
@@ -2744,7 +3075,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             })
             return jsonify({"ok": True, "action": "borrow", "loan": loan}), 201
         except (ValueError, LookupError) as e:
-            return jsonify({"ok": False, "error": str(e)}), 400
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
 
     # ---------------- SAFE SCAN THUMBNAIL SERVING ----------------
     @app.get("/scans/<path:filename>")
@@ -2752,11 +3083,28 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         safe_name = os.path.basename(filename)
         if safe_name != filename:
             return Response("Not Found", status=404)
+        req_pin = _required_admin_pin()
+        is_public_cover = False
+        if req_pin:
+            authed, auth_st = _scan_auth_result(req_pin)
+            if not authed:
+                if auth_st == 429:
+                    return Response("Too Many Requests", status=429, mimetype="text/plain")
+                # Không có header PIN sai: ảnh công khai (bìa/catalog/Judge) vẫn xem được;
+                # ảnh nội bộ khác thì trả 401 trước khi kiểm tra tồn tại để tránh dò tên file.
+                sent_pin_header = bool(str(request.headers.get("X-Admin-Pin") or "").strip())
+                if sent_pin_header or safe_name not in _public_cover_names():
+                    return Response("Unauthorized", status=401, mimetype="text/plain")
+                is_public_cover = True
+        else:
+            if not _remote_is_local():
+                return Response("Forbidden", status=403, mimetype="text/plain")
+            is_public_cover = True
         full_p = os.path.abspath(os.path.join(scans_root, safe_name))
         if not full_p.startswith(os.path.abspath(scans_root) + os.sep) or not os.path.isfile(full_p):
             return Response("Not Found", status=404)
         resp = send_from_directory(scans_root, safe_name)
-        resp.headers["Cache-Control"] = "public, max-age=3600"
+        resp.headers["Cache-Control"] = "public, max-age=3600" if is_public_cover else "private, no-store"
         return resp
 
     return app
@@ -2766,6 +3114,15 @@ _BG_SERVER = None
 _BG_LOCK = threading.Lock()
 
 
+def _required_admin_pin_for_dir(base_dir: str = "") -> str:
+    env_pin = str(os.environ.get("BOOKSORT_ADMIN_PIN") or "").strip()
+    if env_pin:
+        return env_pin
+    base = base_dir or os.environ.get("BOOKSORT_DATA_DIR") or BASE_DIR
+    cfg = _load_runtime_cfg(base)
+    return str(cfg.get("admin_pin") or "").strip()
+
+
 def ensure_dashboard_running(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = False) -> str:
     """Khởi chạy Web Database Server nền (không chặn UI); chỉ mở trình duyệt khi open_browser=True."""
     global _BG_SERVER
@@ -2773,6 +3130,8 @@ def ensure_dashboard_running(host: str = "127.0.0.1", port: int = 8080, open_bro
     with _BG_LOCK:
         if _BG_SERVER is None:
             from booksort.runtime.process_manager import _is_port_open
+            if not _is_loopback_host(host) and not _required_admin_pin_for_dir():
+                raise ValueError("Không thể mở dashboard ra LAN khi chưa cấu hình mã PIN quản trị (BOOKSORT_ADMIN_PIN).")
             if not _is_port_open(host, port):
                 try:
                     logging.getLogger("werkzeug").setLevel(logging.ERROR)
@@ -2817,6 +3176,11 @@ def main():
     args = ap.parse_args()
 
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    if not _is_loopback_host(args.host) and not _required_admin_pin_for_dir():
+        ap.error(
+            "Từ chối bind ra LAN khi chưa cấu hình mã PIN quản trị. "
+            "Đặt biến môi trường BOOKSORT_ADMIN_PIN (hoặc admin_pin trong secrets.local.json) trước khi dùng --host khác loopback."
+        )
     db = ldb.get_db()
     db.sync_legacy_files()
     app = create_app(db)

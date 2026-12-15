@@ -86,9 +86,9 @@ class ScanLoggingMixin:
                 "ocr_conf": round(float(scan.get("conf", 0.0)), 3),
                 "ocr_frames": 1,
                 "ocr_agree": 1.0,
-                "t_ocr_ms": int(scan.get("t_cmd", 0)),
-                "t_cls_ms": 0,
-                "t_cmd_ms": int(scan.get("t_cmd", 0)),
+                "t_ocr_ms": int(scan.get("t_ocr", scan.get("t_cmd", 0))),
+                "t_cls_ms": int(scan.get("t_cmd_send_ms", 0)),
+                "t_cmd_ms": int(scan.get("t_cmd", scan.get("t_ocr", 0))),
                 "ocr_bad": 0,
                 "image": img_rel,
             }

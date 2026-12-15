@@ -11,7 +11,7 @@ import serial.tools.list_ports
 import app_gui_ocr as core
 import gemini_vision as gv
 import library_db as ldb
-from booksort.hardware.esp32_protocol import is_critical_serial_cmd
+from booksort.hardware.esp32_protocol import encode_serial_cmd, is_critical_serial_cmd
 from booksort.ui.theme import C_AMBER, C_EMERALD, C_ROSE, C_SKY
 import logging
 
@@ -147,7 +147,26 @@ class SerialHardwareMixin:
             threading.Thread(target=_close_bg, args=(ser, reader_done), daemon=True).start()
         self.ui_q.put(("esp_pill", ("ESP32: Chưa kết nối", C_ROSE, False)))
 
+    def _serial_heartbeat(self, ser):
+        """Gửi PING định kỳ để firmware biết host còn sống (watchdog dừng băng tải nếu quá 5s)."""
+        while not getattr(self, "_closing", False):
+            with self.ser_lock:
+                if self.ser is not ser:
+                    break
+            try:
+                if not getattr(ser, "is_open", True):
+                    break
+            except Exception:
+                break
+            try:
+                self.send_cmd("PING")
+            except Exception:
+                _LOG.debug("Không gửi được heartbeat PING", exc_info=True)
+                break
+            time.sleep(1.0)
+
     def _serial_reader(self, ser, reader_done=None):
+        threading.Thread(target=self._serial_heartbeat, args=(ser,), daemon=True).start()
         try:
             while True:
                 try:
@@ -305,6 +324,23 @@ class SerialHardwareMixin:
                     )
                 except Exception:
                     _LOG.debug("Bỏ qua lỗi ghi log RFID (%s)", __name__, exc_info=True)
+        elif clean.startswith("STATE:SAFETY_STOP:"):
+            reason = clean.split(":", 2)[2].strip() or "UNKNOWN"
+            self._reject_block_until = 0.0
+            self.conveyor_running = False
+            self.ui_q.put(("conv", False))
+            self.ui_q.put(("fifo", ("0", "0")))
+            self.ui_q.put(("badge", (f"AN TOÀN: {reason}", C_ROSE)))
+            msg = f"[AN TOÀN] Firmware đã tự dừng băng tải & khóa an toàn ({reason}). Xử lý nguyên nhân rồi gửi RESET/CONV_ON."
+            self.log_esp(msg)
+            if hasattr(self, "_play_pc_alarm"):
+                self._play_pc_alarm("siren")
+            try:
+                ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_SAFETY_STOP", msg, {"reason": reason})
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi ghi log safety stop (%s)", __name__, exc_info=True)
+        elif clean.startswith("ERR:BAD_CHECKSUM"):
+            self.log_esp("[CẢNH BÁO] Firmware từ chối lệnh Serial sai checksum (nhiễu đường truyền?)")
         elif clean == "STATE:ESTOP":
             self._reject_block_until = 0.0
             self.conveyor_running = False
@@ -447,7 +483,8 @@ class SerialHardwareMixin:
             if ser is None:
                 return False
             try:
-                ser.write((cmd_s + "\n").encode("utf-8"))
+                # Mọi lệnh gửi xuống ESP32 đều kèm checksum chống nhiễu.
+                ser.write((encode_serial_cmd(cmd_s) + "\n").encode("utf-8"))
                 ser.flush()
                 self._serial_tx_fail_streak = 0
                 if cmd_s in ("1R", "2R", "PASS", "M1R", "M2R", "MPASS", "REJECT_REV") or cmd_s.startswith("REJECT_REV:"):
@@ -512,8 +549,41 @@ class SerialHardwareMixin:
             tx_q.put(cmd)
         return True
 
+    def _invalidate_pending_captures(self):
+        self._capture_session_id = int(getattr(self, "_capture_session_id", 0) or 0) + 1
+        lock = getattr(self, "_pending_timers_lock", None)
+        timers = getattr(self, "_pending_timers", None)
+        if lock is not None and timers is not None:
+            with lock:
+                for tm in list(timers):
+                    try:
+                        tm.cancel()
+                    except Exception:
+                        pass
+                timers.clear()
+
+    def _ui_conv_on(self):
+        self._conveyor_user_stopped = False
+        self.send_cmd("CONV_ON")
+
+    def _ui_conv_off(self):
+        self._conveyor_user_stopped = True
+        self._invalidate_pending_captures()
+        self.send_cmd("CONV_OFF")
+
+    def _ui_reset_esp(self):
+        self._conveyor_user_stopped = True
+        self._invalidate_pending_captures()
+        self.conveyor_running = False
+        self.send_cmd("RESET")
+
     def toggle_conveyor(self):
         starting = not bool(getattr(self, "conveyor_running", False))
+        if starting:
+            self._conveyor_user_stopped = False
+        else:
+            self._conveyor_user_stopped = True
+            self._invalidate_pending_captures()
         self.send_cmd("CONV_ON" if starting else "CONV_OFF")
         if starting and getattr(self, "cloud_provider", "gemini") == "openrouter" and getattr(self, "openrouter_api_key", ""):
             now = time.monotonic()

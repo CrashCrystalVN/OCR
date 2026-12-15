@@ -217,7 +217,7 @@ def main():
         export_dst = os.path.join(ROOT, "exported_ocr_model", "latin_g2_finetuned.pth")
         if os.path.isdir(os.path.dirname(export_dst)):
             shutil.copy2(best_v4_p, export_dst)
-        print(f"[DEPLOY] Updated latin_g2_finetuned.pth in training_easyocr/ & exported_ocr_model/", flush=True)
+        print("[DEPLOY] Updated latin_g2_finetuned.pth in training_easyocr/ & exported_ocr_model/", flush=True)
     else:
         print("[NO IMPROVE] Kept V3 weights as best.", flush=True)
 

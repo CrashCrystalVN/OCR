@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Thư Viện Số BookSort — Cổng Tra Cứu Sách Công Khai</title>
+{% include "_csrf_fetch.html" %}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Merriweather:wght@700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -983,7 +984,7 @@ function renderReadingListModal() {
         </div>
         <div style="min-width:0">
           <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(it.title)}</div>
-          <div style="font-size:12px;color:var(--muted)">${esc(it.shelf_name || it.subject)} • ${it.available_copies > 0 ? 'Còn ' + it.available_copies + ' bản' : 'Tạm hết'}</div>
+          <div style="font-size:12px;color:var(--muted)">${esc(it.shelf_name || it.subject)} • ${Number(it.available_copies) > 0 ? 'Còn ' + Number(it.available_copies) + ' bản' : 'Tạm hết'}</div>
         </div>
       </div>
       <button type="button" class="btn btn-sm" data-rl-remove="${i}">Xóa</button>
@@ -1103,7 +1104,7 @@ async function fetchSuggestions(q) {
         <button type="button" class="suggest-chip" data-title="${esc(it.title)}">
           <span>${esc(it.title)}</span>
           <span style="font-size:11px;color:var(--muted);font-weight:500">${esc(it.publisher)}</span>
-          <span class="pill ${it.available_copies > 0 ? 'ok' : 'accent'}">${it.available_copies > 0 ? 'Còn ' + it.available_copies : 'Hết'}</span>
+          <span class="pill ${it.available_copies > 0 ? 'ok' : 'accent'}">${Number(it.available_copies) > 0 ? 'Còn ' + Number(it.available_copies) : 'Hết'}</span>
         </button>`).join('') + `</div>`;
     bar.classList.add('open');
   } catch (e) { bar.classList.remove('open'); }
@@ -1267,7 +1268,7 @@ function renderBookGrid() {
   grid.innerHTML = displayedItems.map((b, idx) => {
     const availOk = b.available_copies > 0;
     const availHtml = availOk
-      ? `<span class="avail-badge ok">Còn ${b.available_copies} bản</span>`
+      ? `<span class="avail-badge ok">Còn ${Number(b.available_copies) || 0} bản</span>`
       : `<span class="avail-badge out">Đang mượn hết</span>`;
     const priceHtml = b.price_vnd ? `<span class="price-badge">${esc(Number(b.price_vnd).toLocaleString('vi-VN'))} đ</span>` : '';
     const pdfCover = b.pdf_cover_url || '';
@@ -1305,11 +1306,11 @@ function renderPublicInventory(rows) {
   document.getElementById('pub-inv-tbody').innerHTML = rows.map(r => `
     <tr class="clickable" data-subject="${esc(r.subject)}">
       <td><strong>${esc(r.subject)}</strong></td>
-      <td class="mono">${r.g10}</td>
-      <td class="mono">${r.g11}</td>
-      <td class="mono">${r.g12}</td>
-      <td class="mono">${r.other}</td>
-      <td class="mono"><strong>${r.total}</strong></td>
+      <td class="mono">${Number(r.g10) || 0}</td>
+      <td class="mono">${Number(r.g11) || 0}</td>
+      <td class="mono">${Number(r.g12) || 0}</td>
+      <td class="mono">${Number(r.other) || 0}</td>
+      <td class="mono"><strong>${Number(r.total) || 0}</strong></td>
     </tr>`).join('');
 }
 
@@ -1352,7 +1353,7 @@ function openReaderModal(idx) {
   setModalCoverMode(b.real_image_url ? 'real' : 'pdf');
 
   const badges = [];
-  if (b.available_copies > 0) badges.push(`<span class="pill ok">Còn ${b.available_copies}/${b.total_copies} bản sẵn có</span>`);
+  if (b.available_copies > 0) badges.push(`<span class="pill ok">Còn ${Number(b.available_copies) || 0}/${Number(b.total_copies) || 0} bản sẵn có</span>`);
   else badges.push(`<span class="pill accent">Đang được mượn hết</span>`);
   if (b.ppdvn_verified) badges.push(`<span class="pill info">Đã xác thực PPDVN</span>`);
   if (b.language) badges.push(`<span class="pill">${esc(b.language)}</span>`);
@@ -1395,7 +1396,7 @@ function openReaderModal(idx) {
   }
 
   document.getElementById('rm-borrow-guide').innerHTML = b.available_copies > 0
-    ? `<strong>Vị trí mượn sách:</strong> Hiện còn <strong>${b.available_copies} bản</strong> tại <strong>${esc(b.shelf_name)}</strong>. Bạn đọc lấy sách tại kệ và đưa qua quầy Thủ thư để quét mã tạo phiếu mượn.`
+    ? `<strong>Vị trí mượn sách:</strong> Hiện còn <strong>${Number(b.available_copies) || 0} bản</strong> tại <strong>${esc(b.shelf_name)}</strong>. Bạn đọc lấy sách tại kệ và đưa qua quầy Thủ thư để quét mã tạo phiếu mượn.`
     : `<strong>Tạm hết sách trên kệ:</strong> Vui lòng liên hệ Thủ thư để đặt giữ sách khi có người trả.`;
 
   document.getElementById('reader-modal').classList.add('open');

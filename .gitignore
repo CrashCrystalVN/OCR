@@ -60,3 +60,17 @@ platform-tools/
 *.igs
 *.iges
 cad_*/
+# Bổ sung sau khi dọn repo: báo cáo/binary/dữ liệu xuất không commit vào Git
+*.docx
+*.pdf
+*.xlsx
+*.zip
+.firebase/
+training_easyocr/runs/
+training_easyocr/backups_*/
+exported_ocr_model/*.pth
+*.lock.tmp
+
+*.lock
+
+slims_cover_cache.json

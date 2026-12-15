@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import cv2
 import numpy as np
@@ -60,6 +60,19 @@ class TestGeminiVisionCore(unittest.TestCase):
         self.assertIn("dashboard_server.py", dash_bat)
         self.assertFalse(os.path.exists(os.path.join(base, "ui_gemini.py")))
         self.assertFalse(os.path.exists(os.path.join(base, "run_gemini.bat")))
+
+    def test_decision_model_env_override_and_strict(self):
+        with patch.dict(os.environ, {"BOOKSORT_DECISION_MODEL": "google/gemini-decision-1"}, clear=True):
+            cands = gv._decision_model_candidates("typesafe/jev-1.14")
+            self.assertEqual(cands[0], "google/gemini-decision-1")
+            self.assertIn("typesafe/jev-1.14", cands[1:])
+        with patch.dict(
+            os.environ,
+            {"BOOKSORT_DECISION_MODEL": "google/gemini-decision-1", "BOOKSORT_STRICT_DECISION_MODEL": "1"},
+            clear=True,
+        ):
+            cands_strict = gv._decision_model_candidates("typesafe/jev-1.14")
+            self.assertEqual(cands_strict[0], "typesafe/jev-1.14")
 
     def test_roi_encoding_and_mocked_classification_1r_2r_pass(self):
         frame = _make_book_frame()
@@ -798,8 +811,9 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
 
         # 1. Mode 1 -> Grade 10 => 1R
         def _post_m1(url, headers=None, json=None, timeout=10.0):
-            self.assertIn("/api/alpha/decisions", url)
-            self.assertEqual(json["model"], "google/gemini-decision-1")
+            self.assertIn("/api/v1/decisions", url)
+            # Cấu hình Decision-1 cũ được ưu tiên chạy Jev 1.14 (đè tem), Decision-1 làm fallback
+            self.assertEqual(json["model"], gv.DEFAULT_DECISION_OPENROUTER_MODEL)
             return _MockResp(200, {
                 "answers": {
                     "is_empty": {"noul": 0.02},
@@ -815,29 +829,45 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         self.assertEqual(r1["grade"], "10")
         self.assertEqual(r1["subject"], "Tin Học")
 
-        # 2. Mode 3 -> dùng route choice (2R)
-        def _post_m3(url, headers=None, json=None, timeout=10.0):
-            self.assertIn("route", json["questions"])
+        # Jev 1.14 cũng đi qua Decisions API nhưng giữ đúng model id
+        jev_models = []
+        def _post_jev(url, headers=None, json=None, timeout=10.0):
+            jev_models.append((url, json.get("model")))
             return _MockResp(200, {
                 "answers": {
-                    "is_empty": {"noul": 0.01},
-                    "is_book": {"noul": 0.92},
-                    "grade": {"choice": "11", "confidence": 0.90},
-                    "subject": {"choice": "Vật Lí", "confidence": 0.91},
-                    "route": {"choice": "2R", "confidence": 0.89},
+                    "is_empty": {"noul": 0.02},
+                    "is_book": {"noul": 0.96},
+                    "grade": {"choice": "10", "confidence": 0.95},
+                    "subject": {"choice": "Toán", "confidence": 0.95},
                 }
+            })
+        rjev = gv.classify_image_with_openrouter(frame, api_key="sk-or-test", mode_key="mode1", model_name="typesafe/jev-1.14", post_fn=_post_jev)
+        self.assertTrue(rjev["ok"])
+        self.assertEqual(rjev["bin"], "1R")
+        self.assertEqual(jev_models[0][0], gv.OPENROUTER_DECISIONS_URL)
+        self.assertEqual(jev_models[0][1], "typesafe/jev-1.14")
+
+        # 2. Mode 3 -> luôn chuyển sang Gemma 4 (chat completions), không dùng Decision-1
+        m3_calls = []
+        def _post_m3(url, headers=None, json=None, timeout=10.0):
+            m3_calls.append((url, json.get("model")))
+            self.assertIn("/chat/completions", url)
+            self.assertEqual(json.get("model"), gv.DEFAULT_MODE3_OPENROUTER_MODEL)
+            return _MockResp(200, {
+                "choices": [{"message": {"content": '{"bin":"2R","title":"Vật Lí 11","subject":"Vật Lí","grade":"11","confidence":0.91}'}}]
             })
 
         r3 = gv.classify_image_with_openrouter(frame, api_key="sk-or-test", mode_key="mode3", model_name="google/gemini-decision-1", post_fn=_post_m3)
         self.assertTrue(r3["ok"])
         self.assertEqual(r3["bin"], "2R")
+        self.assertEqual(len(m3_calls), 1)
 
         # 3. Fallback từ Decision HTTP 429 sang Qwen 4
         calls = []
 
         def _post_fb(url, headers=None, json=None, timeout=10.0):
             calls.append((url, json.get("model")))
-            if "/api/alpha/decisions" in url:
+            if "/api/v1/decisions" in url:
                 return _MockResp(429, {}, "rate limit")
             return _MockResp(200, {
                 "choices": [{"message": {"content": '{"bin":"PASS","title":"Toán 12","subject":"Toán","grade":"12","confidence":0.95}'}}]
@@ -846,8 +876,25 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         rfb = gv.classify_image_with_openrouter(frame, api_key="sk-or-test", mode_key="mode1", model_name="google/gemini-decision-1", post_fn=_post_fb)
         self.assertTrue(rfb["ok"])
         self.assertEqual(rfb["bin"], "PASS")
-        self.assertEqual(calls[0][1], "google/gemini-decision-1")
-        self.assertEqual(calls[1][1], "qwen/qwen4-35b-a3b")
+        self.assertEqual(calls[0][1], "typesafe/jev-1.14")
+        self.assertEqual(calls[1][1], "google/gemini-decision-1")
+        self.assertEqual(calls[2][1], "qwen/qwen4-35b-a3b")
+
+        # Chế độ strict giữ đúng model legacy Decision-1 (phục vụ tái lập báo cáo đã nộp)
+        strict_calls = []
+        def _post_strict(url, headers=None, json=None, timeout=10.0):
+            strict_calls.append(json.get("model"))
+            return _MockResp(200, {
+                "answers": {
+                    "is_empty": {"noul": 0.01}, "is_book": {"noul": 0.97},
+                    "grade": {"choice": "10", "confidence": 0.95},
+                    "subject": {"choice": "Toán", "confidence": 0.94},
+                }
+            })
+        with patch.dict(os.environ, {"BOOKSORT_STRICT_DECISION_MODEL": "1"}):
+            rst = gv.classify_image_with_openrouter(frame, api_key="sk-or-test", mode_key="mode1", model_name="google/gemini-decision-1", post_fn=_post_strict)
+        self.assertTrue(rst["ok"])
+        self.assertEqual(strict_calls[0], "google/gemini-decision-1")
 
         # 4. Giữ nguyên thông tin Chuyên đề / SBT / Tập / Bộ sách từ Decision-1
         def _post_cd(url, headers=None, json=None, timeout=10.0):
@@ -955,7 +1002,7 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         ui_modern.ModernBookSortApp._enqueue_trigger(app, t_trig=time.monotonic(), from_esp=True)
         item = app.trigger_q.get(timeout=2.0)
         self.assertIsNotNone(item[1])
-        self.assertEqual(sent_cmds, ["CONV_OFF", "CONV_ON", "PENDING"])
+        self.assertEqual(sent_cmds, ["CONV_PAUSE", "CONV_ON"])
         self.assertFalse(app._micro_stop_active)
 
         # Kiểm tra firmware có CONV_PAUSE, build_app có rapidocr_onnxruntime/pygrabber, run_dashboard an toàn localhost
@@ -1034,7 +1081,7 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
             gv.prewarm_openrouter_connection("or-test-key", "google/gemma-4-26b-a4b-it")
             self.assertEqual(len(seen_calls), 2)
             self.assertEqual(seen_calls[0][0], gv.OPENROUTER_DECISIONS_URL)
-            self.assertEqual(seen_calls[0][1].get("model"), "google/gemini-decision-1")
+            self.assertEqual(seen_calls[0][1].get("model"), "typesafe/jev-1.14")
             self.assertEqual(seen_calls[1][0], gv.OPENROUTER_API_URL)
             self.assertEqual(seen_calls[1][1].get("model"), "google/gemma-4-26b-a4b-it")
 
@@ -1147,11 +1194,38 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
             }
             return r
 
+        # Mode 2 bắt buộc subject -> thiếu subject phải báo thiếu trường
         dec_res = gv.classify_image_with_openrouter_decision(
-            frame, api_key="sk-or-test", post_fn=fake_dec_missing
+            frame, api_key="sk-or-test", mode_key="mode2", post_fn=fake_dec_missing
         )
         self.assertFalse(dec_res["ok"])
         self.assertIn("Thiếu trường khóa đầu ra", dec_res["error"])
+
+        # Mode 1 chỉ bắt buộc grade, subject có thể thiếu vẫn route theo lớp nếu đủ tự tin
+        dec_m1_missing_subject = gv.classify_image_with_openrouter_decision(
+            frame, api_key="sk-or-test", mode_key="mode1", post_fn=fake_dec_missing
+        )
+        self.assertTrue(dec_m1_missing_subject["ok"])
+        self.assertEqual(dec_m1_missing_subject["bin"], "1R")
+
+        # Confidence dưới ngưỡng -> từ chối để fallback model khác
+        def fake_dec_low_conf(url, headers=None, json=None, timeout=None):
+            r = MagicMock()
+            r.status_code = 200
+            r.json.return_value = {
+                "answers": {
+                    "is_empty": {"noul": 0.01},
+                    "is_book": {"noul": 0.98},
+                    "grade": {"choice": "10", "confidence": 0.20},
+                    "subject": {"choice": "Toán", "confidence": 0.90},
+                }
+            }
+            return r
+        dec_low = gv.classify_image_with_openrouter_decision(
+            frame, api_key="sk-or-test", mode_key="mode1", post_fn=fake_dec_low_conf
+        )
+        self.assertFalse(dec_low["ok"])
+        self.assertIn("confidence", dec_low["error"].lower())
 
         # 5. Model không hỗ trợ json_schema -> tự lùi về json_object (vẫn giữ prompt khóa 14 trường)
         retry_payloads = []

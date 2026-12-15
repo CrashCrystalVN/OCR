@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import json
 import os
 import sys
 import tempfile
@@ -477,18 +478,22 @@ class TestProductionWebDatabase(unittest.TestCase):
             "",
         )
 
-        # Tạo scan truyện tranh chưa có bìa -> gọi /api/public/cover-lookup -> lưu vào scans.metadata_json
+        # Tạo scan truyện tranh chưa có bìa -> GET /api/public/cover-lookup chỉ đọc, KHÔNG mutate scan (chống CSRF/ghi trái phép)
         sc = self.db.record_scan({"ocr_text": "Doraemon Tập 1", "bin": "PASS"})
         with patch.object(dash, "_lookup_official_cover_online", return_value=("https://books.google.com/doraemon1.jpg", False)):
             r_cov = self.client.get(f"/api/public/cover-lookup?title=Doraemon+T%E1%BA%ADp+1&scan_id={sc['id']}")
         self.assertEqual(r_cov.status_code, 200)
         self.assertEqual(r_cov.get_json()["cover_url"], "https://books.google.com/doraemon1.jpg")
+        with self.db.transaction() as conn:
+            row_meta = conn.execute("SELECT metadata_json FROM scans WHERE id = ?", (sc["id"],)).fetchone()
+        meta_after = json.loads(row_meta["metadata_json"] or "{}")
+        self.assertNotIn("thumbnail", meta_after)
 
         r_cat = self.client.get("/api/public/catalog?q=Doraemon")
         self.assertEqual(r_cat.status_code, 200)
         cat_items = r_cat.get_json()["items"]
         self.assertEqual(len(cat_items), 1)
-        self.assertEqual(cat_items[0]["pdf_cover_url"], "https://books.google.com/doraemon1.jpg")
+        self.assertFalse(cat_items[0].get("pdf_cover_url"))
 
     def test_12_student_rfid_loans_and_borrow_photo(self):
         import io
@@ -634,6 +639,84 @@ class TestProductionWebDatabase(unittest.TestCase):
         self.assertEqual(dash["borrowers"][1]["borrower_name"], "Lê Bảo Ngọc")
         self.assertEqual(dash["borrowers"][1]["status"], "DUE_SOON")
         self.assertEqual(dash["borrowers"][1]["nearest_days_left"], 2)
+
+    def test_60_quick_return_multiple_loans_and_delete_guard(self):
+        b = self.db.create_book({"title": "Sách nhiều bản", "total_copies": 2, "available_copies": 2})
+        l1 = self.db.create_loan({"book_id": b["id"], "borrower_name": "Nguyễn Văn A", "borrower_code": "HS-A"})
+        l2 = self.db.create_loan({"book_id": b["id"], "borrower_name": "Trần Thị B", "borrower_code": "HS-B"})
+        # Không có thông tin phân biệt -> từ chối, không được đóng nhầm phiếu đầu tiên
+        r_amb = self.client.post("/api/loans/quick_scan", json={"action": "return", "book_id": b["id"]})
+        self.assertEqual(r_amb.status_code, 409)
+        # Trả đúng người mượn sau
+        r_ret = self.client.post("/api/loans/quick_scan", json={
+            "action": "return", "book_id": b["id"], "borrower_code": "HS-B",
+        })
+        self.assertEqual(r_ret.status_code, 200)
+        self.assertEqual(r_ret.get_json()["loan"]["id"], l2["id"])
+        loans = {x["id"]: x for x in self.db.list_loans()}
+        self.assertEqual(loans[l1["id"]]["status"], "BORROWED")
+        self.assertEqual(loans[l2["id"]]["status"], "RETURNED")
+        # Không được xóa đầu sách còn phiếu mượn / đã có lịch sử mượn
+        r_del = self.client.delete(f"/api/books/{b['id']}")
+        self.assertEqual(r_del.status_code, 409)
+        self_client = self.db.get_book(b["id"])
+        self.assertIsNotNone(self_client)
+
+    def test_61_slims_update_preserves_available_and_dkcb(self):
+        r1 = self.client.post("/api/slims/save_record", json={
+            "isbn": "9786040999001",
+            "slims_record": {"Nhan đề (Tên sách)": "Sách SLiMS kiểm thử", "Số bản": 3},
+        })
+        self.assertEqual(r1.status_code, 200)
+        d1 = r1.get_json()
+        book_id = d1["saved_book"]["id"]
+        dkcb1 = d1["allocated"]["dkcb_first"]
+        self.db.create_loan({"book_id": book_id, "borrower_name": "A", "borrower_code": "A1"})
+        self.db.create_loan({"book_id": book_id, "borrower_name": "B", "borrower_code": "B1"})
+        r2 = self.client.post("/api/slims/save_record", json={
+            "isbn": "9786040999001",
+            "slims_record": {"Nhan đề (Tên sách)": "Sách SLiMS kiểm thử", "Số bản": 3},
+        })
+        self.assertEqual(r2.status_code, 200)
+        d2 = r2.get_json()
+        self.assertEqual(d2["saved_book"]["total_copies"], 3)
+        self.assertEqual(d2["saved_book"]["available_copies"], 1)
+        self.assertEqual(d2["allocated"]["dkcb_first"], dkcb1)
+        # Không cho giảm tổng số bản xuống dưới số đang mượn
+        r3 = self.client.post("/api/slims/save_record", json={
+            "isbn": "9786040999001",
+            "slims_record": {"Nhan đề (Tên sách)": "Sách SLiMS kiểm thử", "Số bản": 1},
+        })
+        self.assertEqual(r3.status_code, 400)
+
+    def test_62_enrich_and_web_edit_reviewer_flags(self):
+        sc = self.db.record_scan({"ocr_text": "Toán 10", "bin": "1R", "metadata": {"title": "Toán 10"}})
+        self.db.update_scan_metadata(sc["id"], {"drive_file_id": "fid-1", "drive_url": "https://drive.example/1"}, merge=True, mark_reviewed=False)
+        meta = self.db.get_scan_detail(sc["id"])["metadata"]
+        self.assertEqual(meta.get("drive_file_id"), "fid-1")
+        self.assertFalse(meta.get("edited_by_reviewer"))
+        updated = self.db.update_scan_metadata(sc["id"], {"title": "Toán 10 mới"}, merge=True)
+        self.assertEqual(updated["metadata"].get("title"), "Toán 10 mới")
+        self.assertTrue(updated["metadata"].get("edited_by_reviewer"))
+        self.assertTrue(updated["metadata"].get("reviewed_at"))
+
+    def test_63_deleted_scan_tombstone_not_resurrected_by_csv_sync(self):
+        csv_path = os.path.join(self.td.name, "scan_log.csv")
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+            f.write("time,scan_id,ocr_text,bin,via,ocr_conf\n2026-01-01 10:00:00,uid-old-1,Sách cũ,1R,rule,0.9\n")
+        self.db.sync_legacy_files(force=True)
+        before = self.db.list_scans(per_page=50)["items"]
+        self.assertTrue(any(x.get("scan_uid") == "uid-old-1" for x in before))
+        rid = next(x["id"] for x in before if x.get("scan_uid") == "uid-old-1")
+        self.assertTrue(self.db.delete_scan(rid))
+        # Sửa CSV để chắc chắn sync chạy lại, nhưng không làm hồi sinh bản ghi đã xóa
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+            f.write("time,scan_id,ocr_text,bin,via,ocr_conf\n2026-01-01 10:00:00,uid-old-1,Sách cũ,1R,rule,0.9\n2026-01-02 10:00:00,uid-new-2,Sách mới,2R,rule,0.8\n")
+        self.db.sync_legacy_files(force=True)
+        after = self.db.list_scans(per_page=50)["items"]
+        uids = [x.get("scan_uid") for x in after]
+        self.assertNotIn("uid-old-1", uids)
+        self.assertIn("uid-new-2", uids)
 
 
 if __name__ == "__main__":

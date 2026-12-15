@@ -11,7 +11,7 @@ import slims_exporter as sx
 
 
 class TestSlimsExporter(unittest.TestCase):
-    def test_invoice_00013695_totals_and_dkcb_sequence(self):
+    def test_invoice_DEMO0001_totals_and_dkcb_sequence(self):
         # Mặc định không truyền hóa đơn -> trả về danh sách rỗng (không tự nạp hóa đơn mẫu)
         empty_b, empty_d = sx.build_slims_from_invoice()
         self.assertEqual(empty_b, [])
@@ -31,7 +31,7 @@ class TestSlimsExporter(unittest.TestCase):
         self.assertEqual(dkcb[0]["Số ĐKCB"], "GK00001")
         self.assertEqual(dkcb[-1]["Số ĐKCB"], "GK01153")
         self.assertEqual(biblio[0]["Mã Đoạn"], "(GK00001-GK00002)")
-        self.assertEqual(biblio[0]["Số Chứng từ"], "00013695")
+        self.assertEqual(biblio[0]["Số Chứng từ"], "DEMO0001")
         self.assertEqual(biblio[0]["Ngày Chứng từ"], "24/10/2026")
         self.assertEqual(biblio[0]["Mã P.Loại"], "510")
 
@@ -99,7 +99,7 @@ class TestSlimsExporter(unittest.TestCase):
                 r_csv = client.get("/api/export/slims.csv")
                 self.assertEqual(r_csv.status_code, 200)
                 self.assertIn("Vật lí 10", r_csv.data.decode("utf-8-sig"))
-                self.assertIn("00013695", r_csv.data.decode("utf-8-sig"))
+                self.assertIn("DEMO0001", r_csv.data.decode("utf-8-sig"))
 
                 r_xlsx = client.get("/api/export/slims.xlsx")
                 self.assertEqual(r_xlsx.status_code, 200)
