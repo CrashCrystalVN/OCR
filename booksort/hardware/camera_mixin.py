@@ -147,7 +147,7 @@ class CameraPreviewMixin:
                     else:
                         status_lbl.configure(text=f"Cảnh báo: {res.get('error')}", text_color=C_AMBER)
 
-                win.after(0, _apply)
+                self.ui_q.put(("call", _apply))
 
             threading.Thread(target=_worker, daemon=True).start()
 

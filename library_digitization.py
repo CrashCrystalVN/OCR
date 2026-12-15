@@ -41,39 +41,24 @@ class InvoiceBatchManager:
         self._state = self._load_state()
 
     def _default_state(self) -> dict:
-        import library_standards as lstd
-        hdr = dict(sx.INVOICE_00013695_HEADER)
-        items = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
-        imp_yr, sch_yr = lstd.infer_school_year(hdr.get("invoice_date", ""), "01/NH26-27")
         return {
-            "so_so_dktq": "01/NH26-27",
-            "dkcb_prefix": str(hdr.get("dkcb_prefix") or "GK"),
+            "so_so_dktq": "",
+            "dkcb_prefix": "GK",
             "next_dkcb_seq": 1,
             "operation_mode": "conveyor",  # "conveyor" | "desk_scan"
-            "school_name": "THPT NGUYEN THUONG HIEN",
-            "header": hdr,
-            "items": items,
-            "batches_history": [{
-                "invoice_no": hdr.get("invoice_no", ""),
-                "invoice_date": hdr.get("invoice_date", ""),
-                "import_year": imp_yr,
-                "school_year": sch_yr,
-                "so_so_dktq": "01/NH26-27",
-                "titles_count": len(items),
-                "copies_count": sum(int(it.get("qty") or 0) for it in items),
-                "total_amount": int(hdr.get("total_amount") or 0),
-            }],
-            "dktq_registry": {
-                "01/NH26-27": {
-                    "so_so_dktq": "01/NH26-27",
-                    "invoice_no": hdr.get("invoice_no", ""),
-                    "invoice_date": hdr.get("invoice_date", ""),
-                    "supplier": hdr.get("supplier", ""),
-                    "supply_source": hdr.get("supply_source", "Kinh phí"),
-                    "total_qty": sum(int(it.get("qty") or 0) for it in items),
-                    "items": [dict(it) for it in items],
-                },
+            "school_name": "",
+            "header": {
+                "invoice_no": "",
+                "invoice_date": "",
+                "supplier": "",
+                "supply_source": "",
+                "dkcb_prefix": "GK",
+                "total_qty": 0,
+                "total_amount": 0,
             },
+            "items": [],
+            "batches_history": [],
+            "dktq_registry": {},
         }
 
     def _load_state(self) -> dict:
@@ -85,10 +70,10 @@ class InvoiceBatchManager:
                 raw = json.load(f)
             if isinstance(raw, dict):
                 default.update({k: v for k, v in raw.items() if k in default})
-                if not isinstance(default.get("items"), list) or not default["items"]:
-                    default["items"] = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
+                if not isinstance(default.get("items"), list):
+                    default["items"] = []
                 if not isinstance(default.get("header"), dict):
-                    default["header"] = dict(sx.INVOICE_00013695_HEADER)
+                    default["header"] = dict(self._default_state()["header"])
                 if not isinstance(default.get("dktq_registry"), dict):
                     default["dktq_registry"] = {}
                 cur_dktq = str(default.get("so_so_dktq") or "").strip()
@@ -775,7 +760,7 @@ def digitize_book_image(
     Hợp nhất nhận diện Bìa (Vision AI) + Mã vạch ISBN-13 + Văn bản trang CIP + Hóa đơn + Tra cứu ngoài
     thành hồ sơ biên mục SLiMS (37 trường) và phân loại 13 ngăn chuẩn thư viện.
     """
-    hdr = invoice_header or sx.INVOICE_00013695_HEADER
+    hdr = invoice_header or {}
     cip = parse_cip_text(ocr_text)
     eff_prefix = str(dkcb_prefix or "GK").strip().upper() or "GK"
     eff_seq = max(1, int(next_dkcb_seq or 1))

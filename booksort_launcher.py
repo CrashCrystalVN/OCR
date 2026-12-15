@@ -11,12 +11,14 @@ Khi người dùng bấm đúp vào biểu tượng BookSort AI trên Desktop:
   3. Mở giao diện Desktop BookSort AI (CustomTkinter + Camera + EasyOCR + Gemini + ESP32).
 """
 
+import faulthandler
 import multiprocessing
 import os
 import sys
 import logging
 
 _LOG = logging.getLogger(__name__)
+_CRASH_LOG_FH = None
 
 
 def _resolve_data_dir() -> str:
@@ -50,6 +52,12 @@ def main():
     bundle_dir = _resolve_bundle_dir()
     os.environ["BOOKSORT_DATA_DIR"] = data_dir
     os.chdir(data_dir)
+    global _CRASH_LOG_FH
+    try:
+        _CRASH_LOG_FH = open(os.path.join(data_dir, "booksort_crash.log"), "a", encoding="utf-8")
+        faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
+    except Exception:
+        pass
 
     # Nhập các module cốt lõi sau khi đã đặt BOOKSORT_DATA_DIR
     import customtkinter as ctk
@@ -69,25 +77,25 @@ def main():
     except Exception:
         _LOG.debug("Bỏ qua lỗi (%s:67)", __name__, exc_info=True)
 
-    # Tự động khởi chạy nền Web Database Server ở tiến trình riêng (giải phóng GIL cho Camera/ESP32)
-    # Cần chạy chung tiến trình thì đặt BOOKSORT_DASHBOARD_INPROCESS=1; cần LAN thì đặt BOOKSORT_DASHBOARD_HOST=0.0.0.0
+    # Chỉ tự động khởi chạy nền Web Database Server nếu bật BOOKSORT_AUTO_START_WEB=1 (mặc định tắt, chỉ bật khi người dùng bấm mở Web trong app)
     dash_mgr = None
-    try:
-        from booksort.runtime.process_manager import DashboardProcessManager
-        dash_host = (os.environ.get("BOOKSORT_DASHBOARD_HOST") or "127.0.0.1").strip() or "127.0.0.1"
-        dash_mgr = DashboardProcessManager()
-        dash_mgr.start(
-            host=dash_host,
-            port=8080,
-            data_dir=data_dir,
-            templates_dir=bundled_tpl if os.path.isdir(bundled_tpl) else "",
-        )
-    except Exception:
+    if os.environ.get("BOOKSORT_AUTO_START_WEB", "").strip() == "1":
         try:
+            from booksort.runtime.process_manager import DashboardProcessManager
             dash_host = (os.environ.get("BOOKSORT_DASHBOARD_HOST") or "127.0.0.1").strip() or "127.0.0.1"
-            dash.ensure_dashboard_running(host=dash_host, port=8080, open_browser=False)
+            dash_mgr = DashboardProcessManager()
+            dash_mgr.start(
+                host=dash_host,
+                port=8080,
+                data_dir=data_dir,
+                templates_dir=bundled_tpl if os.path.isdir(bundled_tpl) else "",
+            )
         except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:87)", __name__, exc_info=True)
+            try:
+                dash_host = (os.environ.get("BOOKSORT_DASHBOARD_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+                dash.ensure_dashboard_running(host=dash_host, port=8080, open_browser=False)
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi (%s:87)", __name__, exc_info=True)
 
     # Khởi chạy sẵn Phone Cam Server nội bộ (0% GPU) để sẵn sàng kết nối điện thoại bất cứ lúc nào
     try:

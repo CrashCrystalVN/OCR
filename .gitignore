@@ -47,3 +47,16 @@ platform-tools/
 
 # File tạm Office
 ~$*
+
+# File in 3D / CAD (loại trừ khi đẩy lên GitHub)
+*.stl
+*.3mf
+*.step
+*.stp
+*.obj
+*.f3d
+*.gcode
+*.amf
+*.igs
+*.iges
+cad_*/

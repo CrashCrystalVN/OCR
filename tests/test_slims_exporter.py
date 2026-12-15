@@ -12,7 +12,15 @@ import slims_exporter as sx
 
 class TestSlimsExporter(unittest.TestCase):
     def test_invoice_00013695_totals_and_dkcb_sequence(self):
-        biblio, dkcb = sx.build_slims_from_invoice()
+        # Mặc định không truyền hóa đơn -> trả về danh sách rỗng (không tự nạp hóa đơn mẫu)
+        empty_b, empty_d = sx.build_slims_from_invoice()
+        self.assertEqual(empty_b, [])
+        self.assertEqual(empty_d, [])
+
+        biblio, dkcb = sx.build_slims_from_invoice(
+            items=sx.INVOICE_00013695_ITEMS,
+            header=sx.INVOICE_00013695_HEADER,
+        )
         self.assertEqual(len(biblio), 52)
         tot_qty = sum(int(r["Số bản"]) for r in biblio)
         tot_amt = sum(int(r["Số bản"]) * int(r["Giá Bìa"]) for r in biblio)
@@ -28,11 +36,12 @@ class TestSlimsExporter(unittest.TestCase):
         self.assertEqual(biblio[0]["Mã P.Loại"], "510")
 
     def test_match_scanned_book_to_invoice_disambiguation(self):
-        m_t1 = sx.match_scanned_book_to_invoice("Toán 10 tập 1")
-        m_t2 = sx.match_scanned_book_to_invoice("Toán 10 tập 2")
-        m_cd = sx.match_scanned_book_to_invoice("Chuyên đề học tập Vật lí 10")
-        m_nv11_2 = sx.match_scanned_book_to_invoice("Ngữ văn 11 tập 2")
-        m_ta12 = sx.match_scanned_book_to_invoice("Tiếng Anh 12 Global Success")
+        self.assertIsNone(sx.match_scanned_book_to_invoice("Toán 10 tập 1"))
+        m_t1 = sx.match_scanned_book_to_invoice("Toán 10 tập 1", sx.INVOICE_00013695_ITEMS)
+        m_t2 = sx.match_scanned_book_to_invoice("Toán 10 tập 2", sx.INVOICE_00013695_ITEMS)
+        m_cd = sx.match_scanned_book_to_invoice("Chuyên đề học tập Vật lí 10", sx.INVOICE_00013695_ITEMS)
+        m_nv11_2 = sx.match_scanned_book_to_invoice("Ngữ văn 11 tập 2", sx.INVOICE_00013695_ITEMS)
+        m_ta12 = sx.match_scanned_book_to_invoice("Tiếng Anh 12 Global Success", sx.INVOICE_00013695_ITEMS)
 
         self.assertIsNotNone(m_t1)
         self.assertEqual(m_t1["code"], "G1HHXT001h26")
@@ -54,7 +63,10 @@ class TestSlimsExporter(unittest.TestCase):
         self.assertEqual(m_ta12["price"], 37900)
 
     def test_export_csv_and_xlsx_bytes(self):
-        biblio, dkcb = sx.build_slims_from_invoice()
+        biblio, dkcb = sx.build_slims_from_invoice(
+            items=sx.INVOICE_00013695_ITEMS,
+            header=sx.INVOICE_00013695_HEADER,
+        )
         csv_b = sx.export_slims_csv_bytes(biblio[:3])
         self.assertTrue(csv_b.startswith(b"\xef\xbb\xbf"))
         txt = csv_b.decode("utf-8-sig")
@@ -73,6 +85,13 @@ class TestSlimsExporter(unittest.TestCase):
             try:
                 db.create_book({"title": "Vật lí 10", "subject": "Vật Lí", "grade": "10", "total_copies": 2})
                 db.record_scan({"ocr_text": "Toán 10 tập 1", "bin": "1R", "via": "Fast-Rule", "ocr_conf": 0.95})
+
+                import library_digitization as ldig
+                mgr = ldig.InvoiceBatchManager(td)
+                with mgr._lock:
+                    mgr._state["items"] = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
+                    mgr._state["header"] = dict(sx.INVOICE_00013695_HEADER)
+                    mgr._save_state_unlocked()
 
                 app = dashboard_server.create_app(db=db)
                 client = app.test_client()

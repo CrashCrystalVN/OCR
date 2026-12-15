@@ -378,28 +378,109 @@ def lookup_google_books(
         return {"ok": False, "found": False, "status": 0, "latency_ms": int((time.time() - t0) * 1000), "error": err}
 
 
+_PPDVN_PUBLISHER_IDS: tuple[tuple[str, str], ...] = (
+    ("giao duc viet nam", "26"),
+    ("giao duc", "26"),
+    ("kim dong", "8"),
+    ("hoi nha van", "16"),
+    ("van hoc", "5"),
+    ("tre", "37"),
+    ("dai hoc su pham thanh pho ho chi minh", "62"),
+    ("dai hoc su pham", "47"),
+    ("dai hoc quoc gia ha noi", "27"),
+    ("dai hoc quoc gia thanh pho ho chi minh", "45"),
+    ("dai hoc hue", "54"),
+    ("dai hoc kinh te quoc dan", "52"),
+    ("dai hoc can tho", "61"),
+    ("dai hoc vinh", "68"),
+    ("dai hoc thai nguyen", "57"),
+    ("chinh tri quoc gia", "1"),
+    ("the gioi", "4"),
+    ("dan tri", "59"),
+    ("tri thuc", "51"),
+    ("tong hop thanh pho ho chi minh", "35"),
+    ("phu nu", "12"),
+    ("thanh nien", "11"),
+    ("lao dong - xa hoi", "42"),
+    ("lao dong", "14"),
+    ("khoa hoc va ky thuat", "17"),
+    ("khoa hoc tu nhien", "55"),
+    ("thong tin va truyen thong", "41"),
+    ("bach khoa ha noi", "53"),
+    ("hong duc", "56"),
+    ("ha noi", "28"),
+    ("da nang", "33"),
+    ("dong nai", "34"),
+    ("nghe an", "31"),
+    ("thanh hoa", "30"),
+    ("hai phong", "29"),
+    ("thuan hoa", "32"),
+    ("y hoc", "19"),
+    ("nong nghiep", "18"),
+    ("tai chinh", "24"),
+    ("xay dung", "21"),
+    ("giao thong van tai", "23"),
+    ("cong thuong", "60"),
+    ("quan doi nhan dan", "2"),
+    ("cong an nhan dan", "13"),
+    ("my thuat", "10"),
+    ("am nhac", "9"),
+    ("san khau", "15"),
+    ("ton giao", "43"),
+    ("tu phap", "48"),
+)
+
+
+def _resolve_ppdvn_publisher_id(publisher: str) -> str:
+    pn = _norm(publisher)
+    if not pn:
+        return "-1"
+    for kw, pid in _PPDVN_PUBLISHER_IDS:
+        if kw in pn:
+            return pid
+    return "-1"
+
+
 def lookup_ppdvn(
     query: str,
     timeout: float = 8.0,
     get_fn=None,
+    publisher: str = "",
+    author: str = "",
+    use_cache: bool = True,
+    max_records: int = 3,
 ) -> dict:
     """
     Kiểm chứng sách Việt Nam trên cổng Cục Xuất bản, In và Phát hành (ppdvn.gov.vn).
-    Trả về ISBN, Tên xuất bản phẩm chính thống, Tác giả, Nhà xuất bản (giải mã từ số ĐKXB), Đối tác liên kết.
+    Hỗ trợ lọc theo mã NXB (`id_nxb`), chấm điểm theo nhan đề/tác giả/tập, trích năm XB từ ĐKXB và cache 30 ngày.
     """
     q = (query or "").strip()
     if not q:
         return {"ok": False, "found": False, "error": "Truy vấn rỗng"}
 
+    id_nxb = _resolve_ppdvn_publisher_id(publisher)
+    cache_obj = None
+    cache_key = ""
+    if get_fn is None and use_cache:
+        try:
+            cache_obj = get_default_cache()
+            cache_key = f"ppdvn_v2::{_norm(q)}::{id_nxb}::{_norm(author)}"
+            cached = cache_obj.get(cache_key)
+            if isinstance(cached, dict) and cached.get("ok"):
+                return dict(cached, from_cache=True)
+        except Exception:
+            cache_obj = None
+
     req_get = get_fn or _HTTP_SESSION.get
     t0 = time.time()
-    try:
+
+    def _fetch_ppdvn_rows(nxb_id: str, to_sec: float) -> tuple[int, list[dict], str]:
         try:
             resp = req_get(
                 PPDVN_SEARCH_URL,
-                params={"query": q, "id_nxb": "-1"},
+                params={"query": q, "id_nxb": nxb_id},
                 headers={"User-Agent": "BookSortAI/1.0"},
-                timeout=timeout,
+                timeout=to_sec,
                 verify=True,
             )
         except requests.exceptions.SSLError as e:
@@ -410,27 +491,26 @@ def lookup_ppdvn(
                 query=q[:50],
                 err=e,
             )
-            return {"ok": False, "found": False, "status": 0, "latency_ms": int((time.time() - t0) * 1000), "error": err}
+            return 0, [], err
         except TypeError:
             resp = req_get(
                 PPDVN_SEARCH_URL,
-                params={"query": q, "id_nxb": "-1"},
+                params={"query": q, "id_nxb": nxb_id},
                 headers={"User-Agent": "BookSortAI/1.0"},
-                timeout=timeout,
+                timeout=to_sec,
             )
-        elapsed_ms = int((time.time() - t0) * 1000)
-        status = int(getattr(resp, "status_code", 500) or 500)
-        if status >= 400:
-            err = dbglog.log_debug_error(f"ERR_PPDVN_HTTP_{status}", f"Cổng PPDVN trả về HTTP {status}", level="WARNING", query=q[:50])
-            return {"ok": False, "found": False, "status": status, "latency_ms": elapsed_ms, "error": err}
+        st = int(getattr(resp, "status_code", 500) or 500)
+        if st >= 400:
+            err = dbglog.log_debug_error(f"ERR_PPDVN_HTTP_{st}", f"Cổng PPDVN trả về HTTP {st}", level="WARNING", query=q[:50])
+            return st, [], err
 
         html_text = getattr(resp, "text", "") or ""
         tables = re.findall(r"<table[^>]*>.*?</table>", html_text, flags=re.S | re.I)
         if not tables:
-            return {"ok": True, "found": False, "status": 200, "latency_ms": elapsed_ms, "error": ""}
+            return 200, [], ""
 
         rows = re.findall(r"<tr[^>]*>(.*?)</tr>", tables[0], flags=re.S | re.I)
-        records = []
+        recs = []
         for row_html in rows[1:]:
             cells = [
                 html_lib.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip())
@@ -440,37 +520,61 @@ def lookup_ppdvn(
                 continue
             isbn = cells[1]
             title = cells[2]
-            author = cells[3]
+            au_cell = cells[3]
             translator = cells[4]
             self_pub = cells[6]
             partner = cells[7]
             reg_no = cells[8]
-            publisher = decode_ppdvn_publisher(reg_no)
+            pub_decoded = decode_ppdvn_publisher(reg_no)
+            m_yr = re.search(r"-(20\d{2})/", reg_no)
             if title:
-                records.append({
+                recs.append({
                     "isbn": isbn,
                     "title": title,
-                    "authors": [author] if author else [],
+                    "authors": [au_cell] if au_cell else [],
                     "translator": translator,
-                    "publisher": publisher,
+                    "publisher": pub_decoded,
+                    "publish_year": m_yr.group(1) if m_yr else "",
                     "partner": partner,
                     "self_published": bool(self_pub),
                     "registration_no": reg_no,
                 })
+        return 200, recs, ""
 
+    try:
+        status, records, err = _fetch_ppdvn_rows(id_nxb, timeout)
+        if err:
+            return {"ok": False, "found": False, "status": status, "latency_ms": int((time.time() - t0) * 1000), "error": err}
+        if not records and id_nxb != "-1" and get_fn is None:
+            rem_to = float(timeout) - (time.time() - t0)
+            if rem_to >= 1.5:
+                status, records, err = _fetch_ppdvn_rows("-1", rem_to)
+                if err:
+                    return {"ok": False, "found": False, "status": status, "latency_ms": int((time.time() - t0) * 1000), "error": err}
+
+        elapsed_ms = int((time.time() - t0) * 1000)
         if not records:
             return {"ok": True, "found": False, "status": 200, "latency_ms": elapsed_ms, "error": ""}
 
-        # Chọn bản ghi khớp tên sách nhất (ưu tiên khớp chính xác, phạt sách tham khảo 'học tốt / giải bài tập' nếu query không có)
         q_norm = _norm(q)
-        ref_prefixes = ("hoc tot", "giai bai tap", "de kiem tra", "on tap", "boi duong", "phuong phap giai", "luyen thi", "dot pha", "bi quyet", "cam nang", "so tay")
-        best_rec = None
-        best_score = -1.0
+        au_norm = _norm(author)
+        pub_q_norm = _norm(publisher)
+        ref_prefixes = (
+            "hoc tot", "giai bai tap", "de kiem tra", "on tap", "boi duong",
+            "phuong phap giai", "luyen thi", "dot pha", "bi quyet", "cam nang",
+            "so tay", "vo bai tap", "vo thuc hanh", "bai tap thuc hanh",
+            "trong tam kien thuc", "chinh phuc",
+        )
+        scored: list[tuple[float, dict]] = []
         for rec in records:
             t_norm = _norm(rec["title"])
-            # Bỏ qua sách giải/tham khảo nếu truy vấn là SGK gốc
             if any(rp in t_norm and rp not in q_norm for rp in ref_prefixes):
                 continue
+            if ("bai tap " in t_norm or t_norm.startswith("bai tap")) and "bai tap" not in q_norm:
+                continue
+            if ("chuyen de " in t_norm) and "chuyen de" not in q_norm:
+                continue
+
             sim = difflib.SequenceMatcher(None, q_norm, t_norm).ratio()
             if t_norm == q_norm:
                 sim += 0.65
@@ -478,19 +582,39 @@ def lookup_ppdvn(
                 sim += 0.35
             elif q_norm in t_norm:
                 sim += 0.20
-            # Ưu tiên nhà xuất bản SGK chính thống khi khớp tên sách
+
+            if "tap mot" in q_norm or "tap 1" in q_norm:
+                if "tap mot" in t_norm or "tap 1" in t_norm:
+                    sim += 0.25
+                elif "tap hai" in t_norm or "tap 2" in t_norm:
+                    sim -= 0.25
+            elif "tap hai" in q_norm or "tap 2" in q_norm:
+                if "tap hai" in t_norm or "tap 2" in t_norm:
+                    sim += 0.25
+                elif "tap mot" in t_norm or "tap 1" in t_norm:
+                    sim -= 0.25
+
             pub_norm = _norm(rec.get("publisher", ""))
-            if any(k in pub_norm for k in ("giao duc", "dai hoc su pham", "dai hoc hue")):
+            if pub_q_norm and (pub_q_norm in pub_norm or pub_norm in pub_q_norm):
+                sim += 0.30
+            elif any(k in pub_norm for k in ("giao duc", "dai hoc su pham", "dai hoc hue")):
                 sim += 0.22
+
+            if au_norm:
+                rec_au_norm = _norm(" ".join(rec.get("authors") or []))
+                au_tokens = [tok for tok in au_norm.split() if len(tok) >= 2]
+                if au_norm in rec_au_norm or (au_tokens and all(tok in rec_au_norm for tok in au_tokens[-2:])):
+                    sim += 0.45
+
             if rec["self_published"]:
                 sim += 0.08
-            if sim > best_score:
-                best_score = sim
-                best_rec = rec
+            scored.append((sim, rec))
 
-        if best_rec is None or best_score < 0.45:
+        scored.sort(key=lambda x: x[0], reverse=True)
+        if not scored or scored[0][0] < 0.45:
             return {"ok": True, "found": False, "status": 200, "latency_ms": elapsed_ms, "error": ""}
 
+        best_rec = dict(scored[0][1])
         best_rec.update({
             "ok": True,
             "found": True,
@@ -498,8 +622,14 @@ def lookup_ppdvn(
             "latency_ms": elapsed_ms,
             "verified_vn": True,
             "matches_count": len(records),
+            "candidates": [dict(x[1]) for x in scored[: max(1, int(max_records or 3))]],
             "error": "",
         })
+        if cache_obj is not None and cache_key:
+            try:
+                cache_obj.put(cache_key, best_rec, ttl=30.0 * 86400.0)
+            except Exception:
+                pass
         return best_rec
     except requests.exceptions.Timeout:
         err = dbglog.log_debug_error("ERR_PPDVN_TIMEOUT", f"Cổng PPDVN quá thời gian ({timeout}s)", level="WARNING", query=q[:50])
@@ -601,210 +731,8 @@ def lookup_book_metadata(
     return merged
 
 
-# Danh mục chuẩn tham chiếu Sách Giáo Khoa THPT Việt Nam (dùng bổ sung thông tin Bìa 4 như Giá niêm yết, Số trang,
-# Chủ biên, Mã ISBN danh mục khi camera băng tải chỉ chụp Bìa 1 mặt trước)
-VN_TEXTBOOK_CATALOG = {
-    ("Ngữ Văn", "10"): {
-        "authors": ["GS. Phan Trọng Luận (Tổng Chủ biên)", "PGS.TS. Bùi Mạnh Hùng (Tổng Chủ biên CT 2018)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 168,
-        "price_vnd": 24000,
-        "isbn": "978-604-0-31086-6",
-        "target_audience": "Học sinh lớp 10 & Giáo viên Ngữ văn THPT",
-        "summary": (
-            "Sách giáo khoa Ngữ văn 10 (Bộ Giáo dục và Đào tạo – NXB Giáo dục Việt Nam) trang bị cho học sinh "
-            "kiến thức văn học dân gian Việt Nam (sử thi, truyền thuyết, ca dao), văn học trung đại, thơ Đường luật "
-            "cùng các kỹ năng đọc hiểu văn bản, làm văn tự sự, biểu cảm và thuyết minh."
-        ),
-        "key_topics": [
-            "Tổng quan văn học Việt Nam qua các thời kỳ",
-            "Văn học dân gian: Sử thi Đăm Săn, Truyện An Dương Vương, Ca dao",
-            "Văn học trung đại Việt Nam & Thơ Đường luật",
-            "Rèn luyện kỹ năng đọc hiểu và viết văn bản tự sự, nghị luận",
-        ],
-    },
-    ("Ngữ Văn", "11"): {
-        "authors": ["GS. Phan Trọng Luận (Tổng Chủ biên)", "PGS.TS. Bùi Mạnh Hùng"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 176,
-        "price_vnd": 26000,
-        "isbn": "978-604-0-35214-9",
-        "target_audience": "Học sinh lớp 11 & Giáo viên Ngữ văn THPT",
-    },
-    ("Ngữ Văn", "12"): {
-        "authors": ["GS. Phan Trọng Luận (Tổng Chủ biên)", "PGS.TS. Bùi Mạnh Hùng"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2024,
-        "page_count": 184,
-        "price_vnd": 27000,
-        "isbn": "978-604-0-39102-5",
-        "target_audience": "Học sinh lớp 12 & Ôn thi Tốt nghiệp THPT",
-    },
-    ("Toán", "10"): {
-        "authors": ["GS.TSKH. Hà Huy Khoái (Tổng Chủ biên)", "GS. Đoàn Quỳnh"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 132,
-        "price_vnd": 22000,
-        "isbn": "978-604-0-31052-1",
-        "target_audience": "Học sinh lớp 10 & Giáo viên Toán THPT",
-    },
-    ("Toán", "11"): {
-        "authors": ["GS.TSKH. Hà Huy Khoái (Tổng Chủ biên)", "GS. Trần Văn Nhung"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 144,
-        "price_vnd": 25000,
-        "isbn": "978-604-0-35190-6",
-        "target_audience": "Học sinh lớp 11 & Giáo viên Toán THPT",
-    },
-    ("Toán", "12"): {
-        "authors": ["GS.TSKH. Hà Huy Khoái (Tổng Chủ biên)", "PGS.TS. Cung Thế Anh"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2024,
-        "page_count": 140,
-        "price_vnd": 25000,
-        "isbn": "978-604-0-39081-3",
-        "target_audience": "Học sinh lớp 12 & Ôn thi Tốt nghiệp THPT",
-    },
-    ("Tiếng Anh", "10"): {
-        "authors": ["GS. Hoàng Văn Vân (Tổng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 140,
-        "price_vnd": 48000,
-        "isbn": "978-604-0-31110-8",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("Tiếng Anh", "11"): {
-        "authors": ["GS. Hoàng Văn Vân (Tổng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 144,
-        "price_vnd": 50000,
-        "isbn": "978-604-0-35240-8",
-        "target_audience": "Học sinh lớp 11 THPT",
-    },
-    ("Tiếng Anh", "12"): {
-        "authors": ["GS. Hoàng Văn Vân (Tổng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2024,
-        "page_count": 148,
-        "price_vnd": 52000,
-        "isbn": "978-604-0-39150-6",
-        "target_audience": "Học sinh lớp 12 THPT",
-    },
-    ("Vật Lí", "10"): {
-        "authors": ["GS.TS. Vũ Văn Hùng (Tổng Chủ biên)", "GS. Lương Duyên Bình"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 196,
-        "price_vnd": 28000,
-        "isbn": "978-604-0-31068-2",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("Vật Lí", "11"): {
-        "authors": ["GS.TS. Vũ Văn Hùng (Tổng Chủ biên)", "GS. Lương Duyên Bình"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 180,
-        "price_vnd": 27000,
-        "isbn": "978-604-0-35201-9",
-        "target_audience": "Học sinh lớp 11 THPT",
-    },
-    ("Vật Lí", "12"): {
-        "authors": ["GS.TS. Vũ Văn Hùng (Tổng Chủ biên)", "GS. Lương Duyên Bình"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2024,
-        "page_count": 176,
-        "price_vnd": 27000,
-        "isbn": "978-604-0-39092-9",
-        "target_audience": "Học sinh lớp 12 THPT",
-    },
-    ("Hóa Học", "10"): {
-        "authors": ["GS.TS. Lê Kim Long (Tổng Chủ biên)", "GS. Nguyễn Xuân Trường"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 160,
-        "price_vnd": 25000,
-        "isbn": "978-604-0-31072-9",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("Hóa Học", "11"): {
-        "authors": ["GS.TS. Lê Kim Long (Tổng Chủ biên)", "GS. Nguyễn Xuân Trường"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 168,
-        "price_vnd": 26000,
-        "isbn": "978-604-0-35205-7",
-        "target_audience": "Học sinh lớp 11 THPT",
-    },
-    ("Hóa Học", "12"): {
-        "authors": ["GS.TS. Lê Kim Long (Tổng Chủ biên)", "GS. Nguyễn Xuân Trường"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2024,
-        "page_count": 164,
-        "price_vnd": 26000,
-        "isbn": "978-604-0-39095-0",
-        "target_audience": "Học sinh lớp 12 THPT",
-    },
-    ("Sinh Học", "10"): {
-        "authors": ["PGS.TS. Phạm Văn Lập (Tổng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 164,
-        "price_vnd": 25000,
-        "isbn": "978-604-0-31076-7",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("Lịch Sử", "10"): {
-        "authors": ["GS.TS. Vũ Minh Giang (Tổng Chủ biên)", "GS. Phan Ngọc Liên"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 152,
-        "price_vnd": 23000,
-        "isbn": "978-604-0-31090-3",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("Địa Lí", "10"): {
-        "authors": ["GS.TS. Lê Thông (Tổng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 156,
-        "price_vnd": 24000,
-        "isbn": "978-604-0-31094-1",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("GDKT & PL", "10"): {
-        "authors": ["PGS.TS. Trần Thị Mai Phương (Đồng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 144,
-        "price_vnd": 22000,
-        "isbn": "978-604-0-31098-9",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("Tin Học", "10"): {
-        "authors": ["PGS.TS. Hồ Sĩ Đàm (Tổng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 156,
-        "price_vnd": 24000,
-        "isbn": "978-604-0-31102-3",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-    ("Công Nghệ", "10"): {
-        "authors": ["GS.TS. Lê Huy Hoàng (Tổng Chủ biên)"],
-        "publisher": "Nhà xuất bản Giáo dục Việt Nam",
-        "publish_year": 2023,
-        "page_count": 148,
-        "price_vnd": 23000,
-        "isbn": "978-604-0-31106-1",
-        "target_audience": "Học sinh lớp 10 THPT",
-    },
-}
+# Đã gỡ bỏ danh mục SGK điền giả (ISBN/giá/số trang/năm XB ước lượng) — chỉ dùng dữ liệu tra cứu thực tế.
+VN_TEXTBOOK_CATALOG: dict = {}
 
 
 def infer_subject_and_grade(text: str) -> tuple[str, str]:
@@ -843,27 +771,7 @@ _NON_TEXTBOOK_KW = (
 
 
 def match_vn_textbook_catalog(title_or_query: str, subject: str = "", grade: str = "") -> dict | None:
-    """Chỉ tra danh mục chuẩn SGK THPT Việt Nam khi cuốn sách thực sự là SGK tiếng Việt (KHÔNG áp cho sách nước ngoài)."""
-    if not _is_vietnamese_text(title_or_query):
-        return None
-    qn_chk = _norm(title_or_query)
-    if any(re.search(rf"\b{re.escape(kw)}\b", qn_chk) for kw in _NON_TEXTBOOK_KW):
-        return None
-    subj, gr = subject, grade
-    if not subj or subj == "Khác & Truyện" or not gr or gr == "Khác":
-        i_subj, i_gr = infer_subject_and_grade(title_or_query)
-        if not subj or subj == "Khác & Truyện":
-            subj = i_subj
-        if not gr or gr == "Khác":
-            gr = i_gr
-    if subj == "Khác & Truyện" or gr not in ("10", "11", "12"):
-        return None
-    if (subj, gr) in VN_TEXTBOOK_CATALOG:
-        return dict(VN_TEXTBOOK_CATALOG[(subj, gr)], subject=subj, grade=gr)
-    if (subj, "10") in VN_TEXTBOOK_CATALOG:
-        base_ref = dict(VN_TEXTBOOK_CATALOG[(subj, "10")], subject=subj, grade=gr)
-        base_ref["target_audience"] = f"Học sinh lớp {gr} THPT"
-        return base_ref
+    """Đã tắt tra cứu danh mục SGK điền giả để tránh gán sai ISBN/giá/tác giả."""
     return None
 
 
@@ -930,24 +838,6 @@ def lookup_offline_catalog(query: str, cache: BookMetadataCache = None) -> dict:
                 rec.setdefault("sources", [rec.get("source") or "offline_cache"])
                 rec["from_cache"] = True
                 return rec
-    vn_hit = match_vn_textbook_catalog(q)
-    if vn_hit:
-        subj = vn_hit.get("subject", "")
-        gr = vn_hit.get("grade", "")
-        base_t = f"{subj} {gr}".strip()
-        keep_t = q if (len(q) > len(base_t) + 2 and not q.isdigit()) else (base_t or q)
-        return {
-            "found": True,
-            "query": q,
-            "title": keep_t,
-            "authors": list(vn_hit.get("authors") or []),
-            "publisher": vn_hit.get("publisher", ""),
-            "categories": ["Sách giáo khoa", subj, f"Lớp {gr}".strip()],
-            "isbn": vn_hit.get("isbn_ref", ""),
-            "language": "vi",
-            "ppdvn_verified": False,
-            "sources": ["vn_catalog"],
-        }
     off_hit = match_offline_popular_catalog(q)
     if off_hit:
         return {
@@ -1898,40 +1788,6 @@ def enrich_book_dossier(
         except Exception as e:
             dbglog.log_debug_error("ERR_BOOK_ENRICH_GEMINI", "Không làm giàu được hồ sơ sách bằng Cloud AI", level="WARNING", err=e)
 
-    # Bước 3: CHỈ bổ sung từ Danh mục chuẩn SGK THPT Việt Nam nếu thực sự là SGK Việt Nam
-    if dossier.get("is_book", True) is not False and _is_vietnamese_text(dossier["title"] or q):
-        cat_ref = match_vn_textbook_catalog(
-            dossier["title"] or q,
-            subject=dossier.get("subject", ""),
-            grade=dossier.get("grade", ""),
-        )
-        if cat_ref:
-            if not dossier["authors"] and cat_ref.get("authors"):
-                dossier["authors"] = list(cat_ref["authors"])
-            if not dossier["publisher"] and cat_ref.get("publisher"):
-                dossier["publisher"] = cat_ref["publisher"]
-            if not dossier["publish_year"] and cat_ref.get("publish_year"):
-                dossier["publish_year"] = cat_ref["publish_year"]
-            if not dossier["page_count"] and cat_ref.get("page_count"):
-                dossier["page_count"] = cat_ref["page_count"]
-            if not dossier["price_vnd"] and cat_ref.get("price_vnd"):
-                dossier["price_vnd"] = cat_ref["price_vnd"]
-                dossier["price_source"] = "catalog_ref"
-            if not dossier["isbn"] and cat_ref.get("isbn"):
-                dossier["isbn"] = cat_ref["isbn"]
-            if not dossier["target_audience"] and cat_ref.get("target_audience"):
-                dossier["target_audience"] = cat_ref["target_audience"]
-            if not dossier["summary"] and cat_ref.get("summary"):
-                dossier["summary"] = cat_ref["summary"]
-            if not dossier["key_topics"] and cat_ref.get("key_topics"):
-                dossier["key_topics"] = list(cat_ref["key_topics"])
-            if not dossier["categories"]:
-                dossier["categories"] = ["Sách giáo khoa THPT"]
-            if not dossier["cover_condition"]:
-                dossier["cover_condition"] = "Bìa rõ nét, đầy đủ tiêu đề"
-            if "vn_sgk_catalog" not in dossier["sources"]:
-                dossier["sources"].append("vn_sgk_catalog")
-
     return dossier
 
 
@@ -2411,7 +2267,13 @@ def vietnam_book_search(
     def _from_ppdvn() -> list[dict]:
         res: list[dict] = []
         try:
-            pm = lookup_ppdvn(t_clean, timeout=min(1.5, budget))
+            pm = lookup_ppdvn(
+                t_clean,
+                timeout=min(1.5, budget),
+                publisher=publisher,
+                author=author,
+                use_cache=use_cache,
+            )
             if isinstance(pm, dict) and pm.get("found"):
                 bt = str(pm.get("title") or t_clean).strip()
                 au = str(pm.get("author") or "").strip()

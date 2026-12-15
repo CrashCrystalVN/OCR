@@ -1321,26 +1321,7 @@ class ClassificationPipelineMixin:
         has_price_rule, needs_web_meta = ClassificationPipelineMixin._mode3_needs_web_meta(self)
         uncertain = (route == self.default_bin) or (float(conf or 0.0) < 0.78) or has_price_rule
 
-        cat_ref = None
         if not semantic_ai and not gv.is_generic_book_label(text):
-            subj, gr = blookup.infer_subject_and_grade(text)
-            cat_ref = blookup.VN_TEXTBOOK_CATALOG.get((subj, gr))
-            if cat_ref:
-                cat_meta = {
-                    "found": True,
-                    "title": text,
-                    "publisher": cat_ref.get("publisher", ""),
-                    "price": cat_ref.get("price_vnd"),
-                    "currency": "VND",
-                    "categories": ["Sách giáo khoa THPT"],
-                    "description": cat_ref.get("summary", ""),
-                    "ppdvn_verified": True,
-                }
-                m3_cat = blookup.evaluate_mode3_with_metadata(combined, cat_meta, rules)
-                if m3_cat:
-                    self.log_ai(f"[Mode 3 Danh mục SGK] '{text}' → {m3_cat[0]} ({m3_cat[1]})")
-                    return m3_cat[0], m3_cat[1], f"{via} + Danh mục"
-
             # Luôn đối chiếu đệm cục bộ (0ms) ngay cả khi Cloud tự tin
             book_cache = getattr(self, "book_cache", None)
             if book_cache is not None:
@@ -1363,8 +1344,14 @@ class ClassificationPipelineMixin:
                     self.log_ai(f"[Mode 3 Fast-Rule] '{text}' → {rule_comb[0]} ({rule_comb[1]})")
                     return rule_comb[0], rule_comb[1], f"{via} + Fast-Rule"
 
+        if not semantic_ai and not has_price_rule:
+            if ClassificationPipelineMixin._should_mode3_stop_other(self, route, text, combined):
+                return "STOP", "Ngoài 3 ngăn → Dừng băng tải", f"{via} + Mode 3 Stop"
+            if ClassificationPipelineMixin._should_mode3_reject_other(self, route, text, combined):
+                return "REJECT", "Ngoài 3 ngăn → Đi lùi", f"{via} + Mode 3 Reject"
+
         if not semantic_ai and not gv.is_generic_book_label(text) and uncertain:
-            if cat_ref is None and needs_web_meta and self.config.get("web_lookup", True):
+            if needs_web_meta and self.config.get("web_lookup", True):
                 book_cache = getattr(self, "book_cache", None)
                 meta = blookup.lookup_book_metadata(
                     text,
@@ -1541,12 +1528,45 @@ class ClassificationPipelineMixin:
         mode4_subj: str = "",
         mode4_grade: str = "",
         force_mode4: bool = False,
+        extra_meta: dict = None,
     ):
         """Gửi lệnh ESP32 và ghi nhận đồng bộ lịch sử/kiểm kê/cache/CSV/DB dùng chung cho mọi nhánh AI."""
         self.send_cmd(route)
         self._turn_cmd_sent = True
         self.scan_seq += 1
-        scan = {"id": self.scan_seq, "text": text, "bin": route, "via": via, "note": note, "conf": conf, "t_cmd": t_ms}
+        meta_payload = {}
+        if isinstance(extra_meta, dict):
+            for k in ("book_type", "series", "track", "volume", "publisher", "author", "language", "lookup_query", "subject", "grade"):
+                v = extra_meta.get(k)
+                if v not in (None, "", []):
+                    meta_payload[k] = v
+            if isinstance(extra_meta.get("search_meta"), dict):
+                for k, v in extra_meta["search_meta"].items():
+                    if v not in (None, "", []):
+                        meta_payload.setdefault(k, v)
+        if mode4_subj:
+            meta_payload["subject"] = mode4_subj
+        if mode4_grade:
+            meta_payload["grade"] = mode4_grade
+        if text and (not meta_payload.get("subject") or not meta_payload.get("grade")):
+            try:
+                det_s, det_g = core.detect_subject_and_grade(text)
+                if not meta_payload.get("subject") and det_s and det_s != "Khác & Truyện":
+                    meta_payload["subject"] = det_s
+                if not meta_payload.get("grade") and det_g and det_g != "Khác":
+                    meta_payload["grade"] = det_g
+            except Exception:
+                pass
+        scan = {
+            "id": self.scan_seq,
+            "text": text,
+            "bin": route,
+            "via": via,
+            "note": note,
+            "conf": conf,
+            "t_cmd": t_ms,
+            "metadata": meta_payload,
+        }
         if log_crop is not None and getattr(log_crop, "size", 0) > 0:
             try:
                 self._last_scan_crop = log_crop.copy()
@@ -1755,6 +1775,7 @@ class ClassificationPipelineMixin:
                         mode4_subj=gres.get("subject") or "",
                         mode4_grade=gres.get("grade") or "",
                         force_mode4=True,
+                        extra_meta=gres,
                     )
                     return
                 else:
@@ -2262,6 +2283,7 @@ class ClassificationPipelineMixin:
                     mode4_subj=gres.get("subject") or "",
                     mode4_grade=gres.get("grade") or "",
                     force_mode4=True,
+                    extra_meta=gres,
                 )
                 return
             else:

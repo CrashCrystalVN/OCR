@@ -629,13 +629,20 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         self.assertIn("NXB Kim Đồng", n1)
         self.assertIn("Tra cứu", v1)
 
-        # 2. Local VN SGK catalog match (0 ms) when Cloud returns PASS
+        # 2. Cached lookup match (0 ms) when Cloud returns PASS (no fabricated VN_TEXTBOOK_CATALOG)
+        cache.put("Toán 11", {
+            "found": True,
+            "title": "Toán 11",
+            "publisher": "NXB Giáo Dục Việt Nam",
+            "categories": ["Sách giáo khoa"],
+            "ppdvn_verified": True,
+        })
         r2, n2, v2 = uim.ModernBookSortApp._refine_mode3_cloud_result(
             fake_app, "PASS", "Toán 11", "", 0.80, "OpenRouter"
         )
         self.assertEqual(r2, "1R")
         self.assertIn("NXB Giáo Dục", n2)
-        self.assertIn("Danh mục", v2)
+        self.assertIn("Tra cứu", v2)
 
         # 3. Price rule check (0 ms)
         fake_app.custom_rules = {
@@ -1070,6 +1077,104 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         self.assertEqual(cleaned, "Tin Học 10")
         self.assertNotIn("ihang", cleaned.lower())
         self.assertNotIn("hviing", cleaned.lower())
+
+    def test_locked_output_schema_and_enforcement(self):
+        # 1. OpenRouter & Gemini schemas must require all LOCKED_BASIC_FIELDS
+        self.assertEqual(gv.OPENROUTER_LOCKED_RESPONSE_FORMAT["type"], "json_schema")
+        self.assertTrue(gv.OPENROUTER_LOCKED_RESPONSE_FORMAT["json_schema"]["strict"])
+        or_req = gv.OPENROUTER_LOCKED_RESPONSE_FORMAT["json_schema"]["schema"]["required"]
+        gm_req = gv.GEMINI_LOCKED_RESPONSE_SCHEMA["required"]
+        for fld in gv.LOCKED_BASIC_FIELDS:
+            self.assertIn(fld, or_req)
+            self.assertIn(fld, gm_req)
+
+        # 2. parse_gemini_response preserves Chuyên đề + Định hướng even if dropped from sach
+        raw = json.dumps({
+            "la_sach": True,
+            "sach": "Tin Học 10",
+            "loai_sach": "chuyen_de",
+            "mon_hoc": "Tin Học",
+            "lop": "10",
+            "bo_sach": "kntt",
+            "dinh_huong": "Định hướng Tin học ứng dụng",
+            "tap": "none",
+            "nha_xb": "NXB Giáo dục Việt Nam",
+            "tac_gia": "",
+            "ngon_ngu": "vi",
+            "the_loai": "Chuyên đề học tập",
+            "ngan": "1R",
+            "confidence": 0.96,
+        }, ensure_ascii=False)
+        parsed = gv.parse_gemini_response(raw)
+        self.assertTrue(parsed["output_locked"])
+        self.assertEqual(parsed["book_type"], "chuyen_de")
+        self.assertEqual(parsed["series"], "kntt")
+        self.assertEqual(parsed["track"], "Định hướng Tin học ứng dụng")
+        self.assertIn("Chuyên đề học tập", parsed["title"])
+        self.assertIn("Định hướng Tin học ứng dụng", parsed["title"])
+        self.assertIn("NXB Giáo dục Việt Nam", parsed["lookup_query"])
+
+        # 3. classify_image_with_openrouter sends strict json_schema and returns locked metadata
+        frame = _make_book_frame()
+        captured_payloads = []
+
+        def fake_or_post(url, headers=None, json=None, timeout=None):
+            captured_payloads.append(json)
+            r = MagicMock()
+            r.status_code = 200
+            r.json.return_value = {"choices": [{"message": {"content": raw}}]}
+            return r
+
+        res = gv.classify_image_with_openrouter(
+            frame, api_key="sk-or-test", model_name="qwen/qwen4-35b-a3b", post_fn=fake_or_post
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["output_locked"])
+        self.assertEqual(captured_payloads[0]["response_format"]["type"], "json_schema")
+        self.assertEqual(res["book_type"], "chuyen_de")
+        self.assertEqual(res["series"], "kntt")
+
+        # 4. Decision-1 rejects incomplete answers missing required basic fields (grade/subject)
+        def fake_dec_missing(url, headers=None, json=None, timeout=None):
+            r = MagicMock()
+            r.status_code = 200
+            r.json.return_value = {
+                "answers": {
+                    "is_empty": {"noul": 0.01},
+                    "is_book": {"noul": 0.98},
+                    "grade": {"choice": "10", "confidence": 0.95},
+                }
+            }
+            return r
+
+        dec_res = gv.classify_image_with_openrouter_decision(
+            frame, api_key="sk-or-test", post_fn=fake_dec_missing
+        )
+        self.assertFalse(dec_res["ok"])
+        self.assertIn("Thiếu trường khóa đầu ra", dec_res["error"])
+
+        # 5. Model không hỗ trợ json_schema -> tự lùi về json_object (vẫn giữ prompt khóa 14 trường)
+        retry_payloads = []
+
+        def fake_schema_400(url, headers=None, json=None, timeout=None):
+            retry_payloads.append(json)
+            r = MagicMock()
+            if len(retry_payloads) == 1:
+                r.status_code = 400
+                r.text = "json_schema structured output not supported"
+                r.json.return_value = {"error": {"message": "json_schema structured output not supported"}}
+                return r
+            r.status_code = 200
+            r.json.return_value = {"choices": [{"message": {"content": raw}}]}
+            return r
+
+        res_fb = gv.classify_image_with_openrouter(
+            frame, api_key="sk-or-test", model_name="qwen/qwen4-35b-a3b", post_fn=fake_schema_400
+        )
+        self.assertTrue(res_fb["ok"])
+        self.assertEqual(len(retry_payloads), 2)
+        self.assertEqual(retry_payloads[0]["response_format"]["type"], "json_schema")
+        self.assertEqual(retry_payloads[1]["response_format"], {"type": "json_object"})
 
 
 if __name__ == "__main__":

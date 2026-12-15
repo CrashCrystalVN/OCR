@@ -142,18 +142,18 @@ def draw_wiring_and_layout():
     ax1.set_ylim(0, 5.2)
     ax1.axis("off")
 
-    ax1.text(7.0, 4.95, "SƠ ĐỒ NỐI DÂY PHẦN CỨNG ESP32-S3 N16R8 & BỐ TRÍ BĂNG TẢI MÔ PHỎNG",
-             ha="center", va="center", fontsize=13.0, fontweight="bold", color="#0F172A")
-    ax1.text(7.0, 4.63, "A. Sơ đồ kết nối chân GPIO (khớp mã nguồn esp32_firmware.ino V2.1)",
+    ax1.text(7.0, 4.95, "SƠ ĐỒ NỐI DÂY ESP32-S3 & BỐ TRÍ KÍCH THƯỚC BĂNG TẢI MÔ PHỎNG (98.5 × 20.0 cm)",
+             ha="center", va="center", fontsize=12.5, fontweight="bold", color="#0F172A")
+    ax1.text(7.0, 4.63, "A. Sơ đồ kết nối chân GPIO & RFID MFRC522 (khớp esp32_firmware.ino V2.7.0)",
              ha="center", va="center", fontsize=9.5, fontweight="bold", color="#1E3A8A")
 
-    # Khối bên trái: Cầu phân áp (trên), Adapter 12V (giữa), XL4015 5V (dưới)
-    _box(ax1, 0.25, 3.15, 3.25, 1.18, "Cầu phân áp 10 kΩ / 20 kΩ",
-         "3 cảm biến E18-D80NK PNP (5V)\nV_out = 5×20/(10+20) ≈ 3,33V", fc="#E0F2FE", ec="#0284C7", title_color="#075985")
+    # Khối bên trái: 3 Cảm biến OMRON E3Z-LS61, Adapter 12V + 2x XL4015
+    _box(ax1, 0.25, 3.15, 3.25, 1.18, "3 Cảm biến OMRON E3Z-LS61",
+         "S0 (GPIO 18) | S1 (GPIO 17) | S2 (GPIO 16)\nNguồn 12V • NPN Open-Collector (3.3V)", fc="#E0F2FE", ec="#0284C7", title_color="#075985")
     _box(ax1, 0.25, 1.72, 3.25, 1.15, "Adapter 12V 10A",
-         "12V trực tiếp → BTS7960 (động cơ)\n12V vào → Mạch hạ áp XL4015", fc="#FEF3C7", ec="#D97706", title_color="#92400E")
-    _box(ax1, 0.25, 0.30, 3.25, 1.12, "Mạch hạ áp XL4015 (5V)",
-         "Cấp 5V → ESP32, 2 Servo, 3 IR\n(Nối chung GND toàn hệ thống)", fc="#FEF3C7", ec="#D97706", title_color="#92400E")
+         "12V trực tiếp → BTS7960 & 3 Cảm biến\n12V vào → 2× Mạch hạ áp XL4015", fc="#FEF3C7", ec="#D97706", title_color="#92400E")
+    _box(ax1, 0.25, 0.30, 3.25, 1.12, "2× XL4015 (5V & 5–6V)",
+         "XL4015 #1 (5V) → ESP32 & Buzzer (3.3V RFID)\nXL4015 #2 (5–6V) + Tụ lọc → 2 Servo", fc="#FEF3C7", ec="#D97706", title_color="#92400E")
 
     # Khối trung tâm ESP32-S3 (mở rộng bề ngang 4.8 để chia 2 cột trái/phải tuyệt đối không chồng chữ)
     _box(ax1, 4.45, 0.45, 4.90, 3.85, "", fc="#EEF2FF", ec="#4338CA", lw=2.0)
@@ -162,10 +162,11 @@ def draw_wiring_and_layout():
     ax1.plot([6.85, 6.85], [0.65, 3.45], color="#C7D2FE", lw=1.0, ls="--", zorder=4)
 
     left_pins = [
-        (3.15, "GPIO 18 ← IR S0 (Camera)"),
-        (2.55, "GPIO 17 ← IR S1 (1R)"),
-        (1.95, "GPIO 16 ← IR S2 (2R)"),
-        (1.10, "5V / GND ← XL4015"),
+        (3.25, "GPIO 18 ← IR S0 (Camera)"),
+        (2.75, "GPIO 17 ← IR S1 (1R)"),
+        (2.25, "GPIO 16 ← IR S2 (2R)"),
+        (1.65, "GPIO 10,12,13,15,4 ↔ RFID RC522"),
+        (1.05, "5V / GND ← XL4015"),
     ]
     right_pins = [
         (3.20, "GPIO 11 → Servo 1 (1R)"),
@@ -215,11 +216,11 @@ def draw_wiring_and_layout():
     _arrow(ax2, 4, 14, 15, 14, "", "#38BDF8", lw=2.4)
     ax2.text(9.5, 17.5, "Chiều chạy", ha="center", va="center", fontsize=8.0, fontweight="bold", color="#7DD3FC", zorder=5)
 
-    # Các vị trí S0 = 20, S1 = 40, S2 = 70.5, Cuối = 98.5
+    # Các vị trí S0 = 20.0, S1 = 42.0 (+22.0), S2 = 75.5 (+33.5), Cuối = 98.5 (+23.0)
     pts = [
         (20.0, "S0 (Camera + IR)\nGPIO 18", "#38BDF8"),
-        (40.0, "S1 (Tâm Servo 1)\n1R • GPIO 11", "#F59E0B"),
-        (70.5, "S2 (Tâm Servo 2)\n2R • GPIO 9", "#10B981"),
+        (42.0, "S1 (Tâm Servo 1)\n1R • GPIO 11", "#F59E0B"),
+        (75.5, "S2 (Tâm Servo 2)\n2R • GPIO 9", "#10B981"),
     ]
     for px, lbl, col in pts:
         ax2.plot([px, px], [2.5, 25.5], color=col, ls="--", lw=1.5, zorder=4)
@@ -227,18 +228,18 @@ def draw_wiring_and_layout():
         ax2.text(px, 27.6, lbl, ha="center", va="center", fontsize=7.8, fontweight="bold", color="#0F172A")
 
     # Vẽ cánh tay gạt 26 cm (minh họa góc mở gạt sách về ngăn phía dưới)
-    ax2.plot([40.0, 56.0], [24.0, 5.5], color="#F59E0B", lw=3.2, zorder=5)
-    ax2.plot([70.5, 86.5], [24.0, 5.5], color="#10B981", lw=3.2, zorder=5)
-    ax2.text(58.0, 17.8, "Tay gạt 26 cm\n(28 cm tới trục)", ha="center", va="center",
+    ax2.plot([42.0, 58.0], [24.0, 5.5], color="#F59E0B", lw=3.2, zorder=5)
+    ax2.plot([75.5, 91.5], [24.0, 5.5], color="#10B981", lw=3.2, zorder=5)
+    ax2.text(60.0, 17.8, "Tay gạt 26 cm\n(28 cm tới trục)", ha="center", va="center",
              fontsize=7.3, color="#FEF3C7", fontweight="bold", zorder=6)
 
-    # Nhãn 3 ngăn phân loại: mở rộng bề ngang tới sát đầu mút tay gạt (cam: 56 cm, xanh lá: 86,5 cm)
-    _box(ax2, 34.0, -5.8, 24.5, 6.2, "Ngăn 1 (1R)", fc="#E0F2FE", ec="#0284C7", title_color="#0369A1", fs_title=8.2)
-    _box(ax2, 64.5, -5.8, 24.5, 6.2, "Ngăn 2 (2R)", fc="#FEF3C7", ec="#D97706", title_color="#92400E", fs_title=8.2)
+    # Nhãn 3 ngăn phân loại
+    _box(ax2, 36.0, -5.8, 24.5, 6.2, "Ngăn 1 (1R)", fc="#E0F2FE", ec="#0284C7", title_color="#0369A1", fs_title=8.2)
+    _box(ax2, 69.5, -5.8, 24.5, 6.2, "Ngăn 2 (2R)", fc="#FEF3C7", ec="#D97706", title_color="#92400E", fs_title=8.2)
     _box(ax2, 99.8, 8.5, 8.0, 11.0, "Ngăn 3\n(PASS)", fc="#ECFDF5", ec="#059669", title_color="#065F46", fs_title=7.8)
 
     # Đường gióng kích thước phía dưới (y = -9.5)
-    segs = [(0, 20.0, "20 cm"), (20.0, 40.0, "20 cm"), (40.0, 70.5, "30,5 cm (S0→S2: 50,5 cm)"), (70.5, 98.5, "28 cm")]
+    segs = [(0, 20.0, "20.0 cm"), (20.0, 42.0, "22.0 cm"), (42.0, 75.5, "33.5 cm (S0→S2: 55.5 cm)"), (75.5, 98.5, "23.0 cm")]
     for x1, x2, txt in segs:
         ax2.annotate("", xy=(x2, -9.0), xytext=(x1, -9.0),
                      arrowprops=dict(arrowstyle="<->", color="#334155", lw=1.2))

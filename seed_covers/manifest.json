@@ -2254,5 +2254,61 @@
     "group_idx": 2,
     "group_name": "Khác & Truyện",
     "mode2_bin": "PASS"
+  },
+  {
+    "title": "Chuyên đề học tập Tin học 10 - Định hướng Tin học ứng dụng",
+    "clean_title": "Chuyên đề học tập Tin học 10 - Định hướng Tin học ứng dụng",
+    "path": "seed_covers\\hts_100.png",
+    "source": "official_seed",
+    "grade_name": "Lớp 10"
+  },
+  {
+    "title": "Tiếng Anh 10 - Global Success",
+    "clean_title": "Tiếng Anh 10 - Global Success",
+    "path": "seed_covers\\hts_101.jpg",
+    "source": "official_seed",
+    "grade_name": "Lớp 10"
+  },
+  {
+    "title": "Giáo dục quốc phòng và an ninh 11",
+    "clean_title": "Giáo dục quốc phòng và an ninh 11",
+    "path": "seed_covers\\hts_102.jpg",
+    "source": "official_seed",
+    "grade_name": "Lớp 11"
+  },
+  {
+    "title": "Tiếng Anh 12 - Global Success",
+    "clean_title": "Tiếng Anh 12 - Global Success",
+    "path": "seed_covers\\hts_103.jpg",
+    "source": "official_seed",
+    "grade_name": "Lớp 12"
+  },
+  {
+    "title": "Giáo dục quốc phòng và an ninh 10",
+    "clean_title": "Giáo dục quốc phòng và an ninh 10",
+    "path": "seed_covers\\hts_104.jpg",
+    "source": "official_seed",
+    "grade_name": "Lớp 10"
+  },
+  {
+    "title": "Toán 12 - Tập một",
+    "clean_title": "Toán 12 - Tập một",
+    "path": "seed_covers\\hts_105.png",
+    "source": "official_seed",
+    "grade_name": "Lớp 12"
+  },
+  {
+    "title": "Hóa học 12",
+    "clean_title": "Hóa học 12",
+    "path": "seed_covers\\hts_106.jpg",
+    "source": "official_seed",
+    "grade_name": "Lớp 12"
+  },
+  {
+    "title": "Giáo dục Kinh tế và Pháp luật 11",
+    "clean_title": "Giáo dục Kinh tế và Pháp luật 11",
+    "path": "seed_covers\\hts_107.jpg",
+    "source": "official_seed",
+    "grade_name": "Lớp 11"
   }
 ]

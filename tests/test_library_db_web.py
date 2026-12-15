@@ -179,17 +179,16 @@ class TestProductionWebDatabase(unittest.TestCase):
         from unittest.mock import patch
         import book_lookup as blookup
 
-        # 1. Kiểm tra Danh mục chuẩn SGK THPT tự điền Giá bìa, ISBN, Năm xuất bản, Số trang khi chụp Bìa 1
+        # 1. Khi tra cứu ngoài không có kết quả, enrich_book_dossier chỉ suy luận môn/lớp từ tiêu đề, KHÔNG bịa giá/ISBN/năm XB/số trang/tác giả
         with patch.object(blookup, "lookup_book_metadata", return_value={"found": False, "sources": [], "ppdvn_verified": False}):
             dossier = blookup.enrich_book_dossier("Ngữ văn 10, tập 1", gemini_api_key="")
         self.assertEqual(dossier["subject"], "Ngữ Văn")
         self.assertEqual(dossier["grade"], "10")
-        self.assertIsNotNone(dossier["price_vnd"])
-        self.assertGreater(dossier["price_vnd"], 10000)
-        self.assertTrue(bool(dossier["isbn"]))
-        self.assertIsNotNone(dossier["publish_year"])
-        self.assertIsNotNone(dossier["page_count"])
-        self.assertTrue(len(dossier["authors"]) > 0)
+        self.assertIsNone(dossier["price_vnd"])
+        self.assertEqual(dossier["isbn"], "")
+        self.assertIsNone(dossier["publish_year"])
+        self.assertIsNone(dossier["page_count"])
+        self.assertEqual(dossier["authors"], [])
 
         # 2. Kiểm tra chỉnh sửa nhanh hồ sơ sách (PUT /api/scans/<id>/metadata) của người kiểm duyệt
         sc = self.db.record_scan({"ocr_text": "Ngữ văn 10, tập 1", "bin": "1R", "via": "Gemini", "ocr_conf": 0.98})
@@ -490,6 +489,151 @@ class TestProductionWebDatabase(unittest.TestCase):
         cat_items = r_cat.get_json()["items"]
         self.assertEqual(len(cat_items), 1)
         self.assertEqual(cat_items[0]["pdf_cover_url"], "https://books.google.com/doraemon1.jpg")
+
+    def test_12_student_rfid_loans_and_borrow_photo(self):
+        import io
+        import cv2
+        import numpy as np
+
+        # 1. Đăng ký thẻ học sinh RFID (có borrower_code)
+        r_tag = self.client.post("/api/rfid/tags", json={
+            "uid": "a1:b2:c3:d4",
+            "tag_type": "borrower",
+            "borrower_name": "Trần Minh Quân",
+            "borrower_class": "10A2",
+            "borrower_code": "HS10201",
+            "notes": "Thẻ học sinh mới",
+        })
+        self.assertEqual(r_tag.status_code, 200)
+        tag_data = r_tag.get_json()["tag"]
+        self.assertEqual(tag_data["uid"], "A1B2C3D4")
+        self.assertEqual(tag_data["borrower_code"], "HS10201")
+
+        # 2. Tải ảnh bìa lúc cho mượn qua /api/loans/borrow-photo
+        img = np.full((120, 90, 3), (200, 180, 160), dtype=np.uint8)
+        ok_enc, buf = cv2.imencode(".jpg", img)
+        self.assertTrue(ok_enc)
+        r_photo = self.client.post(
+            "/api/loans/borrow-photo",
+            data={"image": (io.BytesIO(buf.tobytes()), "cover.jpg")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(r_photo.status_code, 200)
+        p_json = r_photo.get_json()
+        self.assertTrue(p_json["ok"])
+        self.assertTrue(p_json["image_path"].startswith("scans/borrow_upload_"))
+        self.assertTrue(p_json["image_url"].startswith("/scans/"))
+
+        # 3. Tạo 2 phiếu mượn gắn borrower_rfid_uid & borrow_image (1 BORROWED, 1 OVERDUE)
+        bk1 = self.db.create_book({"title": "Vật lí 10", "total_copies": 3, "available_copies": 3})
+        bk2 = self.db.create_book({"title": "Hóa học 10", "total_copies": 2, "available_copies": 2})
+
+        r_l1 = self.client.post("/api/loans", json={
+            "book_id": bk1["id"],
+            "borrower_name": "Trần Minh Quân",
+            "borrower_class": "10A2",
+            "borrower_code": "HS10201",
+            "borrower_rfid_uid": "A1B2C3D4",
+            "borrow_image": p_json["image_path"],
+            "due_at": "2099-12-31",
+        })
+        self.assertEqual(r_l1.status_code, 201)
+        l1 = r_l1.get_json()["item"]
+
+        r_l2 = self.client.post("/api/loans", json={
+            "book_id": bk2["id"],
+            "borrower_name": "Trần Minh Quân",
+            "borrower_class": "10A2",
+            "borrower_rfid_uid": "A1B2C3D4",
+            "borrow_image": p_json["image_path"],
+            "due_at": "2020-01-01",
+        })
+        self.assertEqual(r_l2.status_code, 201)
+        l2 = r_l2.get_json()["item"]
+
+        # 4. Ghi nhận sự kiện quẹt thẻ RFID và kiểm tra /api/rfid/latest trả về đủ 2 phiếu đang mượn/quá hạn
+        self.db.log_event("INFO", "HARDWARE", "RFID_SCAN", "Quẹt thẻ A1B2C3D4", {"uid": "A1B2C3D4"})
+        r_latest = self.client.get("/api/rfid/latest")
+        self.assertEqual(r_latest.status_code, 200)
+        lat = r_latest.get_json()
+        self.assertGreater(lat["event_id"], 0)
+        self.assertEqual(lat["uid"], "A1B2C3D4")
+        self.assertEqual(lat["tag"]["active_loan_count"], 2)
+        statuses = {x["id"]: x["status"] for x in lat["tag"]["active_loans"]}
+        self.assertEqual(statuses[l1["id"]], "BORROWED")
+        self.assertEqual(statuses[l2["id"]], "OVERDUE")
+        self.assertTrue(all(x["borrow_image_url"].startswith("/scans/") for x in lat["tag"]["active_loans"]))
+
+        # 5. Trả phiếu quá hạn -> active_loan_count giảm còn 1
+        r_ret = self.client.post(f"/api/loans/{l2['id']}/return", json={"condition_after": "Tốt"})
+        self.assertEqual(r_ret.status_code, 200)
+        r_latest2 = self.client.get("/api/rfid/latest")
+        self.assertEqual(r_latest2.get_json()["tag"]["active_loan_count"], 1)
+
+    def test_13_loans_dashboard_and_auto_register_rfid(self):
+        import datetime
+
+        bk1 = self.db.create_book({"title": "Ngữ văn 10", "total_copies": 4, "available_copies": 4})
+        bk2 = self.db.create_book({"title": "Toán 10", "total_copies": 4, "available_copies": 4})
+
+        # 1. Lần đầu mượn thủ công có UID thẻ chưa đăng ký -> tự động lưu vào rfid_tags
+        due_soon = (datetime.date.today() + datetime.timedelta(days=2)).isoformat()
+        r_auto = self.client.post("/api/loans", json={
+            "book_id": bk1["id"],
+            "borrower_name": "Lê Bảo Ngọc",
+            "borrower_class": "10A5",
+            "borrower_code": "HS10509",
+            "borrower_rfid_uid": "DEADBEEF",
+            "due_at": due_soon,
+        })
+        self.assertEqual(r_auto.status_code, 201)
+        tag = self.db.get_rfid_tag("DEADBEEF")
+        self.assertIsNotNone(tag)
+        self.assertEqual(tag["tag_type"], "borrower")
+        self.assertEqual(tag["borrower_name"], "Lê Bảo Ngọc")
+        self.assertEqual(tag["active_loan_count"], 1)
+        self.assertTrue(tag["active_loans"][0]["is_due_soon"])
+        self.assertEqual(tag["active_loans"][0]["days_left"], 2)
+
+        # 2. Tạo thêm 1 phiếu quá hạn cho học sinh khác
+        overdue_d = (datetime.date.today() - datetime.timedelta(days=5)).isoformat()
+        self.db.upsert_rfid_tag(uid="CAFEBABE", tag_type="borrower", borrower_name="Phạm Anh Khoa", borrower_class="11A1", borrower_code="HS11102")
+        r_ov = self.client.post("/api/loans", json={
+            "book_id": bk2["id"],
+            "borrower_name": "Phạm Anh Khoa",
+            "borrower_class": "11A1",
+            "borrower_code": "HS11102",
+            "borrower_rfid_uid": "CAFEBABE",
+            "due_at": overdue_d,
+        })
+        self.assertEqual(r_ov.status_code, 201)
+
+        # 3. Kiểm tra /api/loans?status=DUE_SOON lọc đúng phiếu sắp đến hạn
+        r_soon = self.client.get("/api/loans?status=DUE_SOON")
+        self.assertEqual(r_soon.status_code, 200)
+        soon_items = r_soon.get_json()["items"]
+        self.assertEqual(len(soon_items), 1)
+        self.assertEqual(soon_items[0]["borrower_name"], "Lê Bảo Ngọc")
+
+        # 4. Kiểm tra /api/loans/dashboard trả về summary & danh sách học sinh đầy đủ
+        r_dash = self.client.get("/api/loans/dashboard")
+        self.assertEqual(r_dash.status_code, 200)
+        dash = r_dash.get_json()
+        self.assertTrue(dash["ok"])
+        self.assertEqual(dash["summary"]["borrowed_count"], 2)
+        self.assertEqual(dash["summary"]["due_soon_count"], 1)
+        self.assertEqual(dash["summary"]["overdue_count"], 1)
+        self.assertEqual(dash["summary"]["active_borrowers_count"], 2)
+        self.assertEqual(dash["summary"]["registered_cards_count"], 2)
+
+        # Học sinh quá hạn xếp đầu tiên
+        self.assertEqual(dash["borrowers"][0]["borrower_name"], "Phạm Anh Khoa")
+        self.assertEqual(dash["borrowers"][0]["status"], "OVERDUE")
+        self.assertEqual(dash["borrowers"][0]["nearest_days_left"], -5)
+        self.assertIn("Quá hạn 5 ngày", dash["borrowers"][0]["nearest_due_label"])
+        self.assertEqual(dash["borrowers"][1]["borrower_name"], "Lê Bảo Ngọc")
+        self.assertEqual(dash["borrowers"][1]["status"], "DUE_SOON")
+        self.assertEqual(dash["borrowers"][1]["nearest_days_left"], 2)
 
 
 if __name__ == "__main__":

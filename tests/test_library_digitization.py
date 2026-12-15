@@ -16,6 +16,11 @@ class TestLibraryDigitization(unittest.TestCase):
             db = library_db.LibraryDB(db_path=os.path.join(td, "test.db"), base_dir=td)
             try:
                 mgr = ld.InvoiceBatchManager(td)
+                self.assertEqual(mgr.get_state()["items"], [])
+                with mgr._lock:
+                    mgr._state["items"] = [dict(it) for it in ld.sx.INVOICE_00013695_ITEMS]
+                    mgr._state["header"] = dict(ld.sx.INVOICE_00013695_HEADER)
+                    mgr._save_state_unlocked()
                 st = mgr.update_settings(
                     so_so_dktq="02/NH26-27",
                     dkcb_prefix="TK",
@@ -65,7 +70,12 @@ class TestLibraryDigitization(unittest.TestCase):
         self.assertEqual(parsed.get("publish_year"), "2026")
         self.assertEqual(parsed.get("ddc"), "510")
 
-        dig = ld.digitize_book_image(img_bgr=None, ocr_text=cip_sample)
+        dig = ld.digitize_book_image(
+            img_bgr=None,
+            ocr_text=cip_sample,
+            invoice_items=ld.sx.INVOICE_00013695_ITEMS,
+            invoice_header=ld.sx.INVOICE_00013695_HEADER,
+        )
         self.assertTrue(dig["matched_invoice"])
         self.assertEqual(dig["invoice_code"], "G1HHXT001h26")
         self.assertEqual(dig["price_vnd"], 12800)
@@ -97,6 +107,11 @@ class TestLibraryDigitization(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             db = library_db.LibraryDB(db_path=os.path.join(td, "test.db"), base_dir=td)
             try:
+                mgr = ld.InvoiceBatchManager(td)
+                with mgr._lock:
+                    mgr._state["items"] = [dict(it) for it in ld.sx.INVOICE_00013695_ITEMS]
+                    mgr._state["header"] = dict(ld.sx.INVOICE_00013695_HEADER)
+                    mgr._save_state_unlocked()
                 app = dashboard_server.create_app(db=db)
                 client = app.test_client()
 
@@ -292,6 +307,8 @@ class TestLibraryDigitization(unittest.TestCase):
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         res = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=ld.sx.INVOICE_00013695_ITEMS,
+            invoice_header=ld.sx.INVOICE_00013695_HEADER,
             lookup_fn=lambda q, **kw: {"found": True, "title": "Học Tốt Toán 11", "price_vnd": 108000, "author": "Nguyễn Bá Kim"},
             vision_fn=lambda _im: {
                 "ok": True,
@@ -424,6 +441,8 @@ class TestLibraryDigitization(unittest.TestCase):
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         res = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=ld.sx.INVOICE_00013695_ITEMS,
+            invoice_header=ld.sx.INVOICE_00013695_HEADER,
             vision_fn=lambda _im: {
                 "ok": True,
                 "via": "OpenRouter",

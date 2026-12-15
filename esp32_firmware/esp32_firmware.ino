@@ -5,7 +5,7 @@
  * =========================================================================================
  * - Servo 1 (Ngăn 1 [1R]):          GPIO 11 (PWM LEDC)
  * - Servo 2 (Ngăn 2 [2R]):          GPIO 9  (PWM LEDC)
- * - Còi báo (Buzzer):               GPIO 14 (Tone 2500Hz)
+ * - Còi báo (Buzzer):               GPIO 12 (Tone 2500Hz)
  * - Driver Động cơ BTS7960:
  *     + Chân LPWM:                  GPIO 3  (PWM chiều nghịch / dừng)
  *     + Chân RPWM:                  GPIO 8  (PWM chiều thuận / chạy tới)
@@ -51,6 +51,7 @@ String lastRfidUid = "";
 // ---------- 1. CẤU HÌNH CHÂN PHẦN CỨNG (Định nghĩa trong hw_pins.h) ----------
 bool s1Attached = false;
 bool s2Attached = false;
+bool doorAttached = false;
 
 // Cấu hình được lưu NVS Flash (giá trị mặc định khớp config.json thực tế)
 bool sensorActiveLow        = false;
@@ -59,6 +60,11 @@ int SERVO1_CLOSE_ANGLE      = 25;
 int SERVO1_OPEN_ANGLE       = 125;
 int SERVO2_CLOSE_ANGLE      = 20;
 int SERVO2_OPEN_ANGLE       = 85;
+int DOOR_CLOSE_ANGLE        = 0;
+int DOOR_OPEN_ANGLE         = 90;
+bool doorIsOpen             = false;
+unsigned long doorDetachTime = 0;
+unsigned long doorAutoCloseAt = 0;
 unsigned long sweepHoldMs   = 380;
 int conveyorSpeed           = 68;
 bool autoRelaxServos        = false;
@@ -329,6 +335,8 @@ void loadConfigNVS() {
   SERVO1_OPEN_ANGLE  = constrain(prefs.getInt("s1_o", 125), 0, 180);
   SERVO2_CLOSE_ANGLE = constrain(prefs.getInt("s2_c", 20), 0, 180);
   SERVO2_OPEN_ANGLE  = constrain(prefs.getInt("s2_o", 85), 0, 180);
+  DOOR_CLOSE_ANGLE   = constrain(prefs.getInt("dr_c", 0), 0, 180);
+  DOOR_OPEN_ANGLE    = constrain(prefs.getInt("dr_o", 90), 0, 180);
   sensorActiveLow    = prefs.getBool("s_low", false);
   conveyorActiveLow  = prefs.getBool("c_low", false);
   sweepHoldMs        = constrain(prefs.getULong("sw_ms_v2", 380), 150, 5000);
@@ -354,6 +362,8 @@ void saveConfigNVS() {
   prefs.putInt("s1_o", SERVO1_OPEN_ANGLE);
   prefs.putInt("s2_c", SERVO2_CLOSE_ANGLE);
   prefs.putInt("s2_o", SERVO2_OPEN_ANGLE);
+  prefs.putInt("dr_c", DOOR_CLOSE_ANGLE);
+  prefs.putInt("dr_o", DOOR_OPEN_ANGLE);
   prefs.putBool("s_low", sensorActiveLow);
   prefs.putBool("c_low", conveyorActiveLow);
   prefs.putULong("sw_ms_v2", sweepHoldMs);
@@ -450,6 +460,42 @@ void setServo2Angle(int angle) {
   s2DetachTime = autoRelaxServos ? (millis() + relaxDelayMs) : 0;
 }
 
+void relaxDoorServo() {
+  doorDetachTime = 0;
+  if (doorAttached) {
+    ledcDetach(PIN_SERVO_DOOR);
+    pinMode(PIN_SERVO_DOOR, OUTPUT);
+    digitalWrite(PIN_SERVO_DOOR, LOW);
+    doorAttached = false;
+  }
+}
+
+void setDoorServoAngle(int angle) {
+  angle = constrain(angle, 0, 180);
+  if (!doorAttached) {
+    ledcAttach(PIN_SERVO_DOOR, SERVO_FREQ, SERVO_RES);
+    doorAttached = true;
+  }
+  ledcWrite(PIN_SERVO_DOOR, angleToDuty(angle));
+  doorDetachTime = autoRelaxServos ? (millis() + relaxDelayMs) : 0;
+}
+
+void openFrontDoor(unsigned long autoCloseMs = 0) {
+  setDoorServoAngle(DOOR_OPEN_ANGLE);
+  doorIsOpen = true;
+  doorAutoCloseAt = (autoCloseMs > 0) ? (millis() + autoCloseMs) : 0;
+  startBeep(70, 1);
+  Serial.println("DOOR:OPEN");
+}
+
+void closeFrontDoor() {
+  setDoorServoAngle(DOOR_CLOSE_ANGLE);
+  doorIsOpen = false;
+  doorAutoCloseAt = 0;
+  startBeep(50, 1);
+  Serial.println("DOOR:CLOSED");
+}
+
 void startServo1SweepNow(unsigned long now) {
   setServo1Angle(SERVO1_OPEN_ANGLE);
   s1Sweeping = true;
@@ -475,6 +521,13 @@ void updateServos() {
   if (s2DetachTime > 0 && (long)(now - s2DetachTime) >= 0) {
     s2DetachTime = 0;
     relaxServo2();
+  }
+  if (doorDetachTime > 0 && (long)(now - doorDetachTime) >= 0) {
+    doorDetachTime = 0;
+    relaxDoorServo();
+  }
+  if (doorIsOpen && doorAutoCloseAt > 0 && (long)(now - doorAutoCloseAt) >= 0) {
+    closeFrontDoor();
   }
 }
 
@@ -951,7 +1004,7 @@ void handleCommand(String cmd) {
   // 8. Test Còi
   else if (cmd == "BEEP") {
     startBeep(120, 2);
-    Serial.println("ACK: BEEP (Còi chân 14)");
+    Serial.println("ACK: BEEP (Còi chân 12)");
   }
   // 9. Cực tính Cảm biến (lưu Flash)
   else if (cmd == "POLARITY:HIGH") {
@@ -1129,6 +1182,53 @@ void handleCommand(String cmd) {
     setServo2Angle(SERVO2_CLOSE_ANGLE);
     Serial.println("ACK: HOLD:2");
   }
+  // 7b. Điều khiển Servo 3 (Cửa trước - GPIO 10)
+  else if (cmd == "DOOR_OPEN") {
+    openFrontDoor(0);
+    Serial.println("ACK: DOOR_OPEN (Chân 10)");
+  }
+  else if (cmd.startsWith("DOOR_OPEN:")) {
+    unsigned long ms = constrain(cmd.substring(10).toInt(), 500, 60000);
+    openFrontDoor(ms);
+    Serial.print("ACK: DOOR_OPEN (");
+    Serial.print(ms);
+    Serial.println("ms)");
+  }
+  else if (cmd == "DOOR_CLOSE") {
+    closeFrontDoor();
+    Serial.println("ACK: DOOR_CLOSE (Chân 10)");
+  }
+  else if (cmd == "DOOR_TOGGLE") {
+    if (doorIsOpen) closeFrontDoor();
+    else openFrontDoor(0);
+  }
+  else if (cmd.startsWith("DOOR_SET:")) {
+    int ang = constrain(cmd.substring(9).toInt(), 0, 180);
+    setDoorServoAngle(ang);
+    Serial.print("ACK: DOOR_ANGLE=");
+    Serial.println(ang);
+  }
+  else if (cmd.startsWith("DOOR_LIMITS:")) {
+    String val = cmd.substring(12);
+    int p1 = val.indexOf(',');
+    if (p1 > 0) {
+      DOOR_CLOSE_ANGLE = constrain(val.substring(0, p1).toInt(), 0, 180);
+      DOOR_OPEN_ANGLE  = constrain(val.substring(p1 + 1).toInt(), 0, 180);
+      saveConfigNVS();
+      setDoorServoAngle(doorIsOpen ? DOOR_OPEN_ANGLE : DOOR_CLOSE_ANGLE);
+      Serial.print("ACK: DOOR_LIMITS (Saved Flash) DOOR(");
+      Serial.print(DOOR_CLOSE_ANGLE); Serial.print(","); Serial.print(DOOR_OPEN_ANGLE);
+      Serial.println(")");
+    }
+  }
+  else if (cmd == "RELAX:DOOR") {
+    relaxDoorServo();
+    Serial.println("ACK: RELAX:DOOR");
+  }
+  else if (cmd == "HOLD:DOOR") {
+    setDoorServoAngle(doorIsOpen ? DOOR_OPEN_ANGLE : DOOR_CLOSE_ANGLE);
+    Serial.println("ACK: HOLD:DOOR");
+  }
   else if (cmd == "AUTO_RELAX:1") {
     autoRelaxServos = true;
     saveConfigNVS();
@@ -1180,6 +1280,9 @@ void handleCommand(String cmd) {
     s2LastPassMs = 0;
     setServo1Angle(SERVO1_CLOSE_ANGLE);
     setServo2Angle(SERVO2_CLOSE_ANGLE);
+    doorIsOpen = false;
+    doorAutoCloseAt = 0;
+    setDoorServoAngle(DOOR_CLOSE_ANGLE);
     startBeep(160, 3);
     Serial.println("STATE:ESTOP");
   }
@@ -1224,10 +1327,15 @@ void handleCommand(String cmd) {
     Serial.print("|RFID:");
 #if ENABLE_RFID_MFRC522
     Serial.print(rfidReady ? "1," : "0,");
-    Serial.println(rfidEnabled ? "1" : "0");
+    Serial.print(rfidEnabled ? "1" : "0");
 #else
-    Serial.println("0,0");
+    Serial.print("0,0");
 #endif
+    Serial.print("|DOOR:");
+    Serial.print(doorIsOpen ? "OPEN," : "CLOSED,");
+    Serial.print(DOOR_CLOSE_ANGLE);
+    Serial.print(",");
+    Serial.println(DOOR_OPEN_ANGLE);
   }
   else if (cmd == "RESET") {
     station1Queue.clear();
@@ -1244,6 +1352,9 @@ void handleCommand(String cmd) {
     s2LastPassMs = 0;
     setServo1Angle(SERVO1_CLOSE_ANGLE);
     setServo2Angle(SERVO2_CLOSE_ANGLE);
+    doorIsOpen = false;
+    doorAutoCloseAt = 0;
+    setDoorServoAngle(DOOR_CLOSE_ANGLE);
     stopConveyor();
     startBeep(100, 1);
     Serial.println("ACK: RESET (Xóa hàng đợi, Servos về góc nghỉ, Băng tải dừng)");
@@ -1284,17 +1395,22 @@ void setup() {
   // Khởi tạo 2 Servo về đúng góc nghỉ đã lưu trong Flash (không quay về 0° gây kẹt)
   pinMode(PIN_SERVO1, OUTPUT);
   pinMode(PIN_SERVO2, OUTPUT);
+  pinMode(PIN_SERVO_DOOR, OUTPUT);
   digitalWrite(PIN_SERVO1, LOW);
   digitalWrite(PIN_SERVO2, LOW);
+  digitalWrite(PIN_SERVO_DOOR, LOW);
   setServo1Angle(SERVO1_CLOSE_ANGLE);
   setServo2Angle(SERVO2_CLOSE_ANGLE);
+  doorIsOpen = false;
+  doorAutoCloseAt = 0;
+  setDoorServoAngle(DOOR_CLOSE_ANGLE);
 
   stopConveyor();
   startBeep(120, 1);
 
   lastLoopMs = millis();
   Serial.println("=================================================");
-  Serial.println("ESP32-S3 BOOK SORTING V2.7.0 READY (OCR-II + MFRC522-RFID + OMRON-E3Z + AI-PENDING-FIFO + NVS)");
+  Serial.println("ESP32-S3 BOOK SORTING V2.7.0 READY (OCR-II + FRONT-DOOR-GPIO10 + OMRON-E3Z + AI-PENDING-FIFO + NVS)");
   Serial.print("Limits: S1("); Serial.print(SERVO1_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO1_OPEN_ANGLE);
   Serial.print(") S2("); Serial.print(SERVO2_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO2_OPEN_ANGLE); Serial.println(")");
 #if ENABLE_RFID_MFRC522

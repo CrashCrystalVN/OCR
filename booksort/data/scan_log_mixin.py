@@ -125,6 +125,7 @@ class ScanLoggingMixin:
                     "t1_ms": int(scan.get("t1_ms", 0) or 0),
                     "t2_ms": int(scan.get("t2_ms", 0) or 0),
                     "shelf_location": shelf_loc,
+                    "metadata_json": scan.get("metadata") or scan.get("metadata_json") or scan.get("search_meta") or {},
                 })
                 if shelf_loc and hasattr(self, "log_ai"):
                     self.log_ai(f"[Vị trí kệ] {shelf_loc}")
