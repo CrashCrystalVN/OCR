@@ -218,7 +218,7 @@ class BackgroundSlimsPool:
 
                 db = self._db_getter()
                 if db is not None and int(db_scan_id or 0) > 0:
-                    db.update_scan_metadata(int(db_scan_id), meta, merge=True)
+                    db.update_scan_metadata(int(db_scan_id), meta, merge=True, mark_reviewed=False)
                     if shelf_detail:
                         try:
                             with db.transaction() as conn:

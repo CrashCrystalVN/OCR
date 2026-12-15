@@ -101,3 +101,34 @@ def classify_esp_line_event(clean: str) -> tuple:
     if msg.startswith("UNKNOWN_CMD:"):
         return ("unknown_cmd", {"cmd": msg.split(":", 1)[1].strip()})
     return ("other", {"raw": msg})
+
+def compute_checksum(payload: str) -> str:
+    """XOR 8-bit của toàn bộ byte lệnh, trả về 2 ký tự hex in hoa."""
+    cs = 0
+    for b in str(payload or "").encode("utf-8"):
+        cs ^= b
+    return f"{cs:02X}"
+
+
+def encode_serial_cmd(cmd: str) -> str:
+    """Đóng gói lệnh Serial kèm checksum: ``CMD*XX`` (chống nhiễu đường truyền)."""
+    c = str(cmd or "").strip()
+    return f"{c}*{compute_checksum(c)}"
+
+
+def decode_serial_cmd(line: str):
+    """Trả về (hợp_lệ, payload). Yêu cầu checksum đúng định dạng ``*XX``."""
+    raw = str(line or "").strip()
+    if "*" not in raw:
+        return False, raw
+    payload, _, cs = raw.rpartition("*")
+    if not payload or len(cs) != 2:
+        return False, payload
+    try:
+        int(cs, 16)
+    except ValueError:
+        return False, payload
+    if compute_checksum(payload) != cs.upper():
+        return False, payload
+    return True, payload
+

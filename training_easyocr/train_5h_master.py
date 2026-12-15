@@ -23,16 +23,40 @@ import unicodedata
 import cv2
 import numpy as np
 import requests
-import torch
-import torch.nn as nn
 from PIL import Image, ImageDraw, ImageFont
-from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
-from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
+
+try:
+    import torch
+    import torch.nn as nn
+    from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
+    from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
+    _HAS_TORCH = True
+except ImportError:
+    torch = None
+    _HAS_TORCH = False
+
+    class _DummyNN:
+        class Module:
+            pass
+    nn = _DummyNN()
+    DataLoader = Dataset = WeightedRandomSampler = object
+    MobileNet_V3_Small_Weights = None
+    mobilenet_v3_small = None
 
 sys.path.insert(0, os.getcwd())
 import app_gui_ocr as core
-import easyocr
-from training_easyocr.train_cover_cnn import augment_conveyor_bgr, bgr_to_tensor
+try:
+    import easyocr
+except ImportError:
+    easyocr = None
+try:
+    from training_easyocr.train_cover_cnn import augment_conveyor_bgr, bgr_to_tensor
+except ImportError:
+    def augment_conveyor_bgr(img, *a, **k):
+        return img
+
+    def bgr_to_tensor(img):
+        return img
 
 TOTAL_BUDGET_S = 14400  # 4.0 giờ còn lại
 PHASE1_BUDGET_S = 7200   # 2.0 giờ cho EasyOCR (tinh chỉnh nhẹ chống tụt ảnh thật)

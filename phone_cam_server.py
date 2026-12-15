@@ -15,6 +15,7 @@ Khởi chạy nhanh:
 
 import argparse
 import datetime
+import hashlib
 import hmac
 import io
 import ipaddress
@@ -652,6 +653,20 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
     app.relay_buffer = buf
     app.auth_token = str(auth_token or "").strip()
 
+    @app.after_request
+    def _phone_security_headers(resp):
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        resp.headers.setdefault("Permissions-Policy", "camera=(self), microphone=()")
+        resp.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'",
+        )
+        resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
+
     @app.before_request
     def _lan_token_guard():
         tok = app.auth_token
@@ -669,10 +684,10 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
 
     @app.get("/")
     def phone_page():
-        resp = Response(PHONE_WEB_HTML, mimetype="text/html; charset=utf-8")
         tok = app.auth_token
         qtok = str(request.args.get("t") or "").strip()
         if tok and qtok and hmac.compare_digest(qtok.encode("utf-8"), tok.encode("utf-8")):
+            resp = Response("", status=302, headers={"Location": "/"})
             resp.set_cookie(
                 "bs_cam_token",
                 tok,
@@ -680,11 +695,14 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
                 samesite="Strict",
                 secure=bool(request.is_secure),
             )
-        return resp
+            return resp
+        return Response(PHONE_WEB_HTML, mimetype="text/html; charset=utf-8")
 
     @app.post("/upload")
     def upload_frame():
         raw = request.get_data()
+        if len(raw) > 6 * 1024 * 1024:
+            return jsonify({"ok": False, "error": "Khung JPEG vượt quá 6 MB"}), 413
         if not raw or len(raw) < 128 or raw[:2] != b"\xff\xd8":
             return jsonify({"ok": False, "error": "Khung JPEG không hợp lệ"}), 400
         info = buf.update(raw)
@@ -871,12 +889,28 @@ def download_official_adb(target_dir: str = None) -> str:
     os.makedirs(pt_dir, exist_ok=True)
     with urllib.request.urlopen(ADB_ZIP_URL, timeout=45) as resp:
         raw = resp.read()
+    if len(raw) > 100 * 1024 * 1024:
+        raise ValueError("Gói platform-tools vượt quá giới hạn 100 MB")
+    digest = hashlib.sha256(raw).hexdigest()
+    expected_sha = str(os.environ.get("BOOKSORT_ADB_SHA256") or "").strip().lower()
+    if expected_sha and not hmac.compare_digest(expected_sha, digest):
+        raise ValueError("SHA-256 gói platform-tools không khớp biến môi trường BOOKSORT_ADB_SHA256")
+    _LOG.info("Đã tải platform-tools, SHA-256=%s", digest)
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        bad_member = zf.testzip()
+        if bad_member:
+            raise ValueError(f"Gói platform-tools bị hỏng tại {bad_member}")
         for name in zf.namelist():
             fn = os.path.basename(name)
             if fn in ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"):
-                with open(os.path.join(pt_dir, fn), "wb") as out:
-                    out.write(zf.read(name))
+                data = zf.read(name)
+                if not data:
+                    continue
+                dst_p = os.path.join(pt_dir, fn)
+                tmp_p = dst_p + ".tmp"
+                with open(tmp_p, "wb") as out:
+                    out.write(data)
+                os.replace(tmp_p, dst_p)
     adb_p = os.path.join(pt_dir, "adb.exe")
     if not os.path.isfile(adb_p):
         raise FileNotFoundError("Không giải nén được adb.exe từ gói platform-tools")

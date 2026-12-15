@@ -34,6 +34,9 @@ def _run_dashboard_worker(host: str, port: int, data_dir: str, templates_dir: st
 
     if templates_dir and os.path.isdir(templates_dir):
         dash.TEMPLATES_DIR = templates_dir
+    if not dash._is_loopback_host(host) and not dash._required_admin_pin_for_dir(data_dir):
+        print("[Dashboard] Từ chối bind LAN khi chưa cấu hình BOOKSORT_ADMIN_PIN.")
+        return
     app = dash.create_app()
     srv = make_server(host, int(port), app, threaded=True)
     srv.serve_forever()
@@ -59,6 +62,10 @@ class DashboardProcessManager:
         in_process: bool = False,
     ) -> str:
         url = f"http://{host}:{port}"
+        if str(host or "").strip().lower() not in ("127.0.0.1", "localhost", "::1"):
+            import dashboard_server as _dash
+            if not _dash._required_admin_pin_for_dir(data_dir):
+                raise ValueError("Không thể mở dashboard ra LAN khi chưa cấu hình mã PIN quản trị (BOOKSORT_ADMIN_PIN).")
         if _is_port_open(host, port):
             return url
 

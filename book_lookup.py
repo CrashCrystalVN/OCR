@@ -261,17 +261,28 @@ class BookMetadataCache:
             out = dict(entry)
             out.pop("_cached_at", None)
             out.pop("_ttl", None)
+            if set(out.keys()) == {"__bs_list_payload__"}:
+                payload = out.get("__bs_list_payload__")
+                return list(payload) if isinstance(payload, list) else []
             return out
 
-    def put(self, query: str, record: dict, ttl: float = None):
+    def put(self, query: str, record, ttl: float = None):
+        """Lưu cache cho dict (metadata) hoặc list (kết quả tìm kiếm nhiều snippet)."""
         key = _compact(query)
-        if not key or not isinstance(record, dict):
+        if not key:
             return
         now = time.time()
+        if isinstance(record, list):
+            stored = {"__bs_list_payload__": list(record)}
+            is_found = bool(record)
+        elif isinstance(record, dict):
+            stored = dict(record)
+            is_found = bool(record.get("found"))
+        else:
+            return
         use_ttl = float(ttl) if ttl is not None else (
-            self.positive_ttl_sec if record.get("found") else self.negative_ttl_sec
+            self.positive_ttl_sec if is_found else self.negative_ttl_sec
         )
-        stored = dict(record)
         stored["_cached_at"] = now
         stored["_ttl"] = max(1.0, use_ttl)
         with self._lock:
@@ -292,10 +303,15 @@ def lookup_google_books(
         return {"ok": False, "found": False, "error": "Truy vấn rỗng"}
 
     params = {"q": q, "maxResults": 5, "printType": "books"}
-    key = (api_key or "").strip()
+    key = (api_key or os.environ.get("GOOGLE_BOOKS_API_KEY") or "").strip()
     if key:
         params["key"] = key
 
+    if not _provider_circuit_allows("google_books", get_fn):
+        return {
+            "ok": False, "found": False, "status": 429, "latency_ms": 0,
+            "error": "circuit_open: Google Books tạm tắt sau lỗi 429/5xx", "circuit_open": True,
+        }
     req_get = get_fn or _HTTP_SESSION.get
     t0 = time.time()
     try:
@@ -303,6 +319,7 @@ def lookup_google_books(
         elapsed_ms = int((time.time() - t0) * 1000)
         status = int(getattr(resp, "status_code", 500) or 500)
         if status >= 400:
+            _provider_circuit_note("google_books", False, status, _retry_after_seconds(resp), get_fn)
             err = dbglog.log_debug_error(
                 f"ERR_GBOOKS_HTTP_{status}",
                 f"Google Books API trả về HTTP {status}",
@@ -313,6 +330,7 @@ def lookup_google_books(
             )
             return {"ok": False, "found": False, "status": status, "latency_ms": elapsed_ms, "error": err}
 
+        _provider_circuit_note("google_books", True, status, 0.0, get_fn)
         data = resp.json() if hasattr(resp, "json") else {}
         items = data.get("items") or []
         if not items:
@@ -320,11 +338,14 @@ def lookup_google_books(
 
         # Chọn kết quả có tiêu đề gần khớp nhất với query
         q_norm = _norm(q)
-        best_item = items[0]
+        generic_gb = _is_generic_short_title_query(q)
+        best_item = None
         best_sim = -1.0
         for it in items:
             vi = it.get("volumeInfo") or {}
             title_c = _norm(vi.get("title") or "")
+            if generic_gb and not (title_c == q_norm or title_c.startswith(q_norm + " ")):
+                continue
             sim = difflib.SequenceMatcher(None, q_norm, title_c).ratio()
             if q_norm in title_c or title_c in q_norm:
                 sim += 0.3
@@ -332,6 +353,8 @@ def lookup_google_books(
                 best_sim = sim
                 best_item = it
 
+        if best_item is None:
+            return {"ok": True, "found": False, "status": 200, "latency_ms": elapsed_ms, "error": ""}
         vi = best_item.get("volumeInfo") or {}
         best_title = str(vi.get("title") or "").strip()
         if not re.sub(r"[\s\-Xx]", "", q).isdigit():
@@ -471,6 +494,11 @@ def lookup_ppdvn(
         except Exception:
             cache_obj = None
 
+    if not _provider_circuit_allows("ppdvn", get_fn):
+        return {
+            "ok": False, "found": False, "status": 429, "latency_ms": 0,
+            "error": "circuit_open: PPDVN tạm tắt sau lỗi 429/5xx", "circuit_open": True,
+        }
     req_get = get_fn or _HTTP_SESSION.get
     t0 = time.time()
 
@@ -501,8 +529,10 @@ def lookup_ppdvn(
             )
         st = int(getattr(resp, "status_code", 500) or 500)
         if st >= 400:
+            _provider_circuit_note("ppdvn", False, st, _retry_after_seconds(resp), get_fn)
             err = dbglog.log_debug_error(f"ERR_PPDVN_HTTP_{st}", f"Cổng PPDVN trả về HTTP {st}", level="WARNING", query=q[:50])
             return st, [], err
+        _provider_circuit_note("ppdvn", True, st, 0.0, get_fn)
 
         html_text = getattr(resp, "text", "") or ""
         tables = re.findall(r"<table[^>]*>.*?</table>", html_text, flags=re.S | re.I)
@@ -566,8 +596,11 @@ def lookup_ppdvn(
             "trong tam kien thuc", "chinh phuc",
         )
         scored: list[tuple[float, dict]] = []
+        generic_q = _is_generic_short_title_query(q)
         for rec in records:
             t_norm = _norm(rec["title"])
+            if generic_q and not (t_norm == q_norm or t_norm.startswith(q_norm + " ")):
+                continue
             if any(rp in t_norm and rp not in q_norm for rp in ref_prefixes):
                 continue
             if ("bai tap " in t_norm or t_norm.startswith("bai tap")) and "bai tap" not in q_norm:
@@ -580,7 +613,7 @@ def lookup_ppdvn(
                 sim += 0.65
             elif t_norm.startswith(q_norm):
                 sim += 0.35
-            elif q_norm in t_norm:
+            elif q_norm in t_norm and not generic_q:
                 sim += 0.20
 
             if "tap mot" in q_norm or "tap 1" in q_norm:
@@ -639,6 +672,61 @@ def lookup_ppdvn(
         return {"ok": False, "found": False, "status": 0, "latency_ms": int((time.time() - t0) * 1000), "error": err}
 
 
+def _lookup_openlibrary_simple(query: str, timeout: float = 2.0) -> dict:
+    """Fallback metadata sạch cho sách ngoại ngữ khi Google Books bị 429/quota."""
+    q = (query or "").strip()
+    if not q or not _provider_circuit_allows("openlibrary"):
+        return {"found": False}
+    try:
+        resp = _HTTP_SESSION.get(
+            "https://openlibrary.org/search.json",
+            params={
+                "q": q, "limit": 3,
+                "fields": "title,author_name,publisher,first_publish_year,number_of_pages_median,isbn,cover_i,language",
+            },
+            headers={"User-Agent": "BookSortAI/1.0"},
+            timeout=max(0.8, min(float(timeout or 2.0), 2.5)),
+        )
+        st = int(getattr(resp, "status_code", 0) or 0)
+        if st >= 400:
+            _provider_circuit_note("openlibrary", False, st, _retry_after_seconds(resp))
+            return {"found": False}
+        _provider_circuit_note("openlibrary", True, st)
+        docs = ((resp.json() if hasattr(resp, "json") else {}) or {}).get("docs") or []
+        best = None
+        best_sc = 0.0
+        for d in docs:
+            title = str(d.get("title") or "").strip()
+            if not title or not _title_matches_short_query(q, title):
+                continue
+            sc = _score_book_match(q, title)
+            if sc > best_sc:
+                best_sc = sc
+                best = d
+        if not best or best_sc < 0.45:
+            return {"found": False}
+        isbns = [re.sub(r"[^0-9Xx]", "", str(x)) for x in (best.get("isbn") or [])]
+        isbn13 = next((x for x in isbns if len(x) == 13 and x.startswith(("978", "979"))), "")
+        isbn10 = next((x for x in isbns if len(x) == 10), "")
+        cover_i = best.get("cover_i")
+        title = str(best.get("title") or "").strip()
+        return {
+            "found": True,
+            "title": title,
+            "authors": [str(a).strip() for a in (best.get("author_name") or []) if str(a).strip()],
+            "publisher": str(((best.get("publisher") or []) or [""])[0]).strip(),
+            "publish_year": str(best.get("first_publish_year") or "").strip(),
+            "page_count": best.get("number_of_pages_median"),
+            "isbn": isbn13 or isbn10,
+            "thumbnail": f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else "",
+            "language": str(((best.get("language") or []) or [""])[0]).strip(),
+            "score": round(best_sc, 3),
+        }
+    except Exception:
+        _provider_circuit_note("openlibrary", False, 0)
+        return {"found": False}
+
+
 def lookup_book_metadata(
     query: str,
     google_books_api_key: str = "",
@@ -673,19 +761,30 @@ def lookup_book_metadata(
             pp = fut_pp.result()
     else:
         gb = lookup_google_books(q, api_key=google_books_api_key, timeout=timeout, get_fn=gb_get_fn)
-        pp = lookup_ppdvn(q, timeout=pp_timeout, get_fn=ppdvn_get_fn) if not gb.get("found") else {"ok": False, "found": False}
+        # PPDVN là cổng sách Việt Nam: không gọi cho truy vấn ngoại ngữ (tránh cộng thêm 7s timeout vô ích)
+        pp = (
+            lookup_ppdvn(q, timeout=pp_timeout, get_fn=ppdvn_get_fn)
+            if (_is_vietnamese_text(q) and not gb.get("found"))
+            else {"ok": False, "found": False}
+        )
+
+    ol = {}
+    if not gb.get("found") and not pp.get("found") and not _is_vietnamese_text(q):
+        ol = _lookup_openlibrary_simple(q, timeout=min(float(timeout or 2.0), 2.0))
 
     sources = []
     if gb.get("found"):
         sources.append("google_books")
     if pp.get("found"):
         sources.append("ppdvn")
+    if ol.get("found"):
+        sources.append("openlibrary")
 
     found = bool(sources)
-    title = (pp.get("title") if pp.get("found") and _is_vietnamese_text(q) else "") or gb.get("title") or pp.get("title") or ""
-    publisher = (pp.get("publisher") if pp.get("found") else "") or gb.get("publisher") or ""
-    authors = (gb.get("authors") or []) or (pp.get("authors") or [])
-    isbn = (pp.get("isbn") if pp.get("found") else "") or gb.get("isbn") or ""
+    title = (pp.get("title") if pp.get("found") and _is_vietnamese_text(q) else "") or gb.get("title") or pp.get("title") or ol.get("title") or ""
+    publisher = (pp.get("publisher") if pp.get("found") else "") or gb.get("publisher") or ol.get("publisher") or ""
+    authors = (gb.get("authors") or []) or (pp.get("authors") or []) or (ol.get("authors") or [])
+    isbn = (pp.get("isbn") if pp.get("found") else "") or gb.get("isbn") or ol.get("isbn") or ""
     categories = gb.get("categories", []) if gb.get("found") else []
     language = gb.get("language", "") if gb.get("found") else ("vi" if pp.get("found") else "")
 
@@ -707,8 +806,8 @@ def lookup_book_metadata(
         "title": title,
         "authors": authors,
         "publisher": publisher,
-        "published_date": gb.get("published_date", "") if gb.get("found") else "",
-        "page_count": gb.get("page_count") if gb.get("found") else None,
+        "published_date": gb.get("published_date", "") if gb.get("found") else ol.get("publish_year", ""),
+        "page_count": gb.get("page_count") if gb.get("found") else ol.get("page_count"),
         "partner": pp.get("partner", "") if pp.get("found") else "",
         "translator": pp.get("translator", "") if pp.get("found") else "",
         "registration_no": pp.get("registration_no", "") if pp.get("found") else "",
@@ -717,8 +816,8 @@ def lookup_book_metadata(
         "description": gb.get("description", "") if gb.get("found") else "",
         "price": gb.get("price") if gb.get("found") else None,
         "currency": gb.get("currency", "") if gb.get("found") else "",
-        "language": language,
-        "thumbnail": gb.get("thumbnail", "") if gb.get("found") else "",
+        "language": language or (ol.get("language", "") if ol.get("found") else ""),
+        "thumbnail": gb.get("thumbnail", "") if gb.get("found") else ol.get("thumbnail", ""),
         "ppdvn_verified": bool(pp.get("found")),
         "sources": sources,
         "from_cache": False,
@@ -942,6 +1041,181 @@ def _score_book_match(query_title: str, cand_title: str) -> float:
     return 0.45 * seq + 0.55 * tok_f1
 
 
+_TIKI_CIRCUIT_LOCK = threading.Lock()
+_TIKI_CIRCUIT = {"open_until": 0.0, "failures": 0}
+
+
+def _reset_tiki_circuit() -> None:
+    with _TIKI_CIRCUIT_LOCK:
+        _TIKI_CIRCUIT["open_until"] = 0.0
+        _TIKI_CIRCUIT["failures"] = 0
+
+
+def _tiki_circuit_allows() -> bool:
+    with _TIKI_CIRCUIT_LOCK:
+        return time.time() >= float(_TIKI_CIRCUIT.get("open_until") or 0.0)
+
+
+def _tiki_circuit_note(ok: bool, status: int = 0) -> None:
+    """Ngắt tạm Tiki 60s sau 2 lỗi liên tiếp (403/429/5xx/timeout) để nhanh & tránh bị chặn hơn."""
+    with _TIKI_CIRCUIT_LOCK:
+        if ok:
+            _TIKI_CIRCUIT["failures"] = 0
+            _TIKI_CIRCUIT["open_until"] = 0.0
+            return
+        if status not in (0, 403, 429) and status < 500:
+            return
+        _TIKI_CIRCUIT["failures"] = int(_TIKI_CIRCUIT.get("failures") or 0) + 1
+        if _TIKI_CIRCUIT["failures"] >= 2:
+            _TIKI_CIRCUIT["open_until"] = time.time() + 60.0
+            _TIKI_CIRCUIT["failures"] = 0
+
+
+_PROVIDER_CIRCUIT_LOCK = threading.Lock()
+_PROVIDER_CIRCUITS: dict[str, dict] = {}
+
+
+def _reset_provider_circuits(provider: str = "") -> None:
+    with _PROVIDER_CIRCUIT_LOCK:
+        if provider:
+            _PROVIDER_CIRCUITS.pop(provider, None)
+        else:
+            _PROVIDER_CIRCUITS.clear()
+
+
+def _provider_circuit_allows(provider: str, get_fn=None) -> bool:
+    # Mock/injected get_fn luôn chạy để unit test xác định; chỉ ngắt mạng thật
+    if get_fn is not None:
+        return True
+    with _PROVIDER_CIRCUIT_LOCK:
+        st = _PROVIDER_CIRCUITS.get(provider) or {}
+        return time.time() >= float(st.get("open_until") or 0.0)
+
+
+def _provider_circuit_note(provider: str, ok: bool, status: int = 0, retry_after: float = 0.0, get_fn=None) -> None:
+    if get_fn is not None:
+        return
+    with _PROVIDER_CIRCUIT_LOCK:
+        st = _PROVIDER_CIRCUITS.setdefault(provider, {"failures": 0, "open_until": 0.0})
+        if ok:
+            st["failures"] = 0
+            st["open_until"] = 0.0
+            return
+        if status not in (0, 403, 429) and status < 500:
+            return
+        st["failures"] = int(st.get("failures") or 0) + 1
+        threshold = 1 if status == 429 else 2
+        if st["failures"] >= threshold:
+            cooldown = float(retry_after or (300.0 if status == 429 else 60.0))
+            st["open_until"] = time.time() + min(3600.0, max(15.0, cooldown))
+            st["failures"] = 0
+
+
+def _retry_after_seconds(resp) -> float:
+    try:
+        headers = getattr(resp, "headers", None) or {}
+        val = headers.get("Retry-After") if hasattr(headers, "get") else ""
+        if val is None:
+            val = headers.get("retry-after", "") if hasattr(headers, "get") else ""
+        return max(0.0, float(str(val).strip())) if str(val).strip() else 0.0
+    except Exception:
+        return 0.0
+
+
+def _is_generic_short_title_query(q: str) -> bool:
+    toks = [x for x in _norm(q).split() if len(x) >= 2 or x.isdigit()]
+    return 0 < len(toks) <= 2
+
+
+def _title_matches_short_query(q: str, cand_title: str) -> bool:
+    if not _is_generic_short_title_query(q):
+        return True
+    qn = _norm(q)
+    cn = _norm(cand_title)
+    return cn == qn or cn.startswith(qn + " ")
+
+
+def _is_safe_external_url(url: str) -> bool:
+    """Chặn SSRF cơ bản khi tải ảnh/URL bên ngoài: chỉ http(s), host công khai, không IP nội bộ."""
+    import ipaddress
+    import urllib.parse
+    try:
+        u = urllib.parse.urlsplit(str(url or "").strip())
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return False
+        host = u.hostname.strip().lower().rstrip(".")
+        if host in ("localhost",) or host.endswith(".localhost"):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                # Chặn dạng IP rút gọn/thập phân/hex mà trình duyệt vẫn phân giải (vd 2130706433, 127.1)
+                import socket
+                ip = ipaddress.IPv4Address(socket.inet_aton(host))
+            except (OSError, ValueError):
+                ip = None
+        if ip is not None:
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                ip = ip.ipv4_mapped
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _tiki_api_search_raw(
+    query: str,
+    limit: int = 6,
+    timeout: float = 1.3,
+    get_fn=None,
+    cache: BookMetadataCache | None = None,
+) -> list:
+    """Gọi Tiki Product Search 1 lần và cache raw items để dùng chung giữa lookup giá & lookups SLiMS."""
+    q = " ".join(str(query or "").split()).strip()
+    if not q:
+        return []
+    lim = max(1, int(limit or 6))
+    cache_key = f"tiki_api::v1::{lim}::{_norm(q)}"
+    if cache is not None:
+        try:
+            cached = cache.get(cache_key)
+            if isinstance(cached, list):
+                return list(cached)
+        except Exception:
+            pass
+    use_breaker = get_fn is None
+    if use_breaker and not _tiki_circuit_allows():
+        return []
+    getter = get_fn or _HTTP_SESSION.get
+    hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    items = []
+    status = 0
+    try:
+        import urllib.parse
+        url = f"https://tiki.vn/api/v2/products?limit={lim}&category=8322&q={urllib.parse.quote(q)}"
+        resp = getter(url, headers=hdrs, timeout=float(timeout or 1.3))
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status == 200:
+            data = resp.json() if hasattr(resp, "json") else {}
+            items = list((data or {}).get("data") or [])[:lim]
+            if use_breaker:
+                _tiki_circuit_note(True)
+        elif use_breaker:
+            _tiki_circuit_note(False, status)
+    except Exception:
+        _LOG.debug("Bỏ qua lỗi Tiki search (%s:search_raw)", __name__, exc_info=True)
+        if use_breaker:
+            _tiki_circuit_note(False, 0)
+    if cache is not None:
+        try:
+            cache.put(cache_key, items, ttl=(86400.0 if items else 600.0))
+        except Exception:
+            pass
+    return items
+
+
 def lookup_official_vn_price(
     title: str,
     publisher: str = "",
@@ -961,7 +1235,7 @@ def lookup_official_vn_price(
     if not q or re.sub(r"[\s\-Xx]", "", q).isdigit():
         return {"found": False, "price_vnd": 0, "source": "", "error": "Thiếu tên sách hợp lệ"}
 
-    cache_key = f"vn_price::{_norm(q)}::{_norm(publisher)}"
+    cache_key = f"vn_price::{_norm(q)}::{_norm(publisher)}::{_norm(isbn)}"
     if cache is not None:
         cached = cache.get(cache_key)
         if isinstance(cached, dict):
@@ -1010,43 +1284,45 @@ def lookup_official_vn_price(
         return cands
 
     def _fetch_tiki():
-        url = f"https://tiki.vn/api/v2/products?limit=6&category=8322&q={q_enc}"
         cands = []
-        try:
-            resp = getter(url, headers=hdrs, timeout=eff_to)
-            if int(getattr(resp, "status_code", 0) or 0) != 200:
-                return cands
-            data = resp.json()
-            for item in (data.get("data") or [])[:6]:
-                ctitle = str(item.get("name") or "").strip()
-                price_v = _parse_vnd_int(item.get("original_price")) or _parse_vnd_int(item.get("price"))
-                if not ctitle or not price_v:
-                    continue
-                sc = _score_book_match(q, ctitle)
-                if sc < 0.64:
-                    continue
-                u_path = str(item.get("url_path") or "").strip().lstrip("/")
-                full_url = f"https://tiki.vn/{u_path}" if u_path else ""
-                cands.append({
-                    "score": sc,
-                    "price_vnd": price_v,
-                    "source": "tiki.vn",
-                    "source_label": "Nhà Sách Tiki (Giá bìa)",
-                    "matched_title": ctitle,
-                    "url": full_url,
-                    "author": str(item.get("author_name") or "").strip(),
-                })
-        except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:1147)", __name__, exc_info=True)
+        items = _tiki_api_search_raw(
+            q, limit=6, timeout=eff_to,
+            get_fn=get_fn, cache=(cache if get_fn is None else None),
+        )
+        for item in items[:6]:
+            ctitle = str(item.get("name") or "").strip()
+            price_v = _parse_vnd_int(item.get("original_price")) or _parse_vnd_int(item.get("price"))
+            if not ctitle or not price_v:
+                continue
+            sc = _score_book_match(q, ctitle)
+            if sc < 0.64:
+                continue
+            u_path = str(item.get("url_path") or "").strip().lstrip("/")
+            full_url = f"https://tiki.vn/{u_path}" if u_path else ""
+            cands.append({
+                "score": sc,
+                "price_vnd": price_v,
+                "source": "tiki.vn",
+                "source_label": "Nhà Sách Tiki (Giá bìa)",
+                "matched_title": ctitle,
+                "url": full_url,
+                "author": str(item.get("author_name") or "").strip(),
+            })
         return cands
 
-    all_cands = []
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        futs = [
-            pool.submit(_fetch_sapo, "nxbkimdong.com.vn", "NXB Kim Đồng"),
-            pool.submit(_fetch_sapo, "nhanam.vn", "Nhã Nam"),
-            pool.submit(_fetch_tiki),
+    sapo_sites = [("nxbkimdong.com.vn", "NXB Kim Đồng"), ("nhanam.vn", "Nhã Nam")]
+    if pub_norm:
+        # Nhà XB đã xác định: chỉ gọi đúng sàn Sapo khớp NXB thay vì gọi cả 2 sàn vô ích
+        sapo_sites = [
+            (d, lbl) for d, lbl in sapo_sites
+            if ("kim dong" in pub_norm and "kimdong" in d) or ("nha nam" in pub_norm and "nhanam" in d)
         ]
+
+    all_cands = []
+    with ThreadPoolExecutor(max_workers=max(1, len(sapo_sites) + 1)) as pool:
+        futs = [pool.submit(_fetch_tiki)]
+        for d, lbl in sapo_sites:
+            futs.append(pool.submit(_fetch_sapo, d, lbl))
         for f in futs:
             try:
                 all_cands.extend(f.result())
@@ -1123,16 +1399,75 @@ def _fetch_tiki_product_detail(
     timeout: float = 2.5,
     get_fn=None,
 ) -> dict:
+    """Lấy chi tiết Tiki có cache bền vững + single-flight; bỏ qua cache khi test inject get_fn."""
+    if get_fn is not None:
+        return _fetch_tiki_product_detail_uncached(product_id, timeout, get_fn)
+    pid = str(product_id or "").strip()
+    if not pid:
+        return {}
+    cache_obj = None
+    cache_key = f"tiki_detail::{pid}"
+    try:
+        cache_obj = get_default_cache()
+        cached = cache_obj.get(cache_key)
+        if isinstance(cached, dict) and cached:
+            return dict(cached)
+    except Exception:
+        cache_obj = None
+    lk = _get_tiki_detail_lock(pid)
+    with lk:
+        if cache_obj is not None:
+            try:
+                cached = cache_obj.get(cache_key)
+                if isinstance(cached, dict) and cached:
+                    return dict(cached)
+            except Exception:
+                pass
+        data = _fetch_tiki_product_detail_uncached(product_id, timeout, None)
+        if isinstance(data, dict) and data and cache_obj is not None:
+            try:
+                cache_obj.put(cache_key, data, ttl=7.0 * 86400.0)
+            except Exception:
+                pass
+        return data
+
+
+_TIKI_DETAIL_LOCKS = {}
+_TIKI_DETAIL_LOCKS_GUARD = threading.Lock()
+
+
+def _get_tiki_detail_lock(pid: str):
+    with _TIKI_DETAIL_LOCKS_GUARD:
+        lk = _TIKI_DETAIL_LOCKS.get(pid)
+        if lk is None:
+            lk = threading.Lock()
+            _TIKI_DETAIL_LOCKS[pid] = lk
+        return lk
+
+
+def _fetch_tiki_product_detail_uncached(
+    product_id: int | str,
+    timeout: float = 2.5,
+    get_fn=None,
+) -> dict:
     """Lấy chi tiết tác giả, đồng tác giả, NXB, năm XB, số trang, khổ cỡ, ISBN, giá bìa từ Tiki Product API."""
     pid = str(product_id or "").strip()
     if not pid:
+        return {}
+    use_breaker = get_fn is None
+    if use_breaker and not _tiki_circuit_allows():
         return {}
     getter = get_fn or _HTTP_SESSION.get
     hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
         resp = getter(f"https://tiki.vn/api/v2/products/{pid}", headers=hdrs, timeout=float(timeout or 2.5))
-        if int(getattr(resp, "status_code", 0) or 0) != 200:
+        st = int(getattr(resp, "status_code", 0) or 0)
+        if st != 200:
+            if use_breaker:
+                _tiki_circuit_note(False, st)
             return {}
+        if use_breaker:
+            _tiki_circuit_note(True)
         data = resp.json() if hasattr(resp, "json") else {}
         if not isinstance(data, dict):
             return {}
@@ -1195,6 +1530,8 @@ def _fetch_tiki_product_detail(
             "price_vnd": price_v,
         }
     except Exception:
+        if get_fn is None:
+            _tiki_circuit_note(False, 0)
         return {}
 
 
@@ -1232,6 +1569,20 @@ def lookup_slims_web_match(
     eff_title = "" if is_numeric_title else q_title
     q_for_meta = q_isbn or (f"{eff_title} {q_author}".strip() if (eff_title and q_author) else eff_title)
 
+    web_cache_key = ""
+    if cache is not None and get_fn is None and img_bgr is None:
+        web_cache_key = "slims_web_match::v1::" + "::".join(
+            (_norm(eff_title), _norm(q_author), _norm(publisher), q_isbn, q_curr)
+        )
+        try:
+            cached_web = cache.get(web_cache_key)
+            if isinstance(cached_web, dict):
+                out_cw = dict(cached_web)
+                out_cw["from_cache"] = True
+                return out_cw
+        except Exception:
+            web_cache_key = ""
+
     eff_to = min(max(1.0, float(timeout or 2.2)), 5.0)
     getter = get_fn or _HTTP_SESSION.get
     hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -1240,43 +1591,48 @@ def lookup_slims_web_match(
     def _search_tiki():
         if not eff_title and not q_isbn:
             return []
-        q_enc = urllib.parse.quote(eff_title or q_isbn)
-        url = f"https://tiki.vn/api/v2/products?limit=6&category=8322&q={q_enc}"
         out = []
-        try:
-            resp = getter(url, headers=hdrs, timeout=min(eff_to, 1.3))
-            if int(getattr(resp, "status_code", 0) or 0) != 200:
-                return out
-            data = resp.json() if hasattr(resp, "json") else {}
-            for item in (data.get("data") or [])[:6]:
-                ctitle = str(item.get("name") or "").strip()
-                if not ctitle:
-                    continue
-                if q_curr == "ct2006" and _is_ct2018_title(ctitle):
-                    continue
-                sc = _score_book_match(eff_title, ctitle) if eff_title else 0.72
-                if eff_title and sc < 0.58:
-                    continue
-                price_v = _parse_vnd_int(item.get("original_price")) or _parse_vnd_int(item.get("price"))
-                u_path = str(item.get("url_path") or "").strip().lstrip("/")
-                out.append({
-                    "source": "tiki.vn",
-                    "source_label": "Nhà Sách Tiki",
-                    "product_id": item.get("id"),
-                    "matched_title": ctitle,
-                    "title_score": sc,
-                    "price_vnd": price_v,
-                    "author": str(item.get("author_name") or "").strip(),
-                    "thumbnail_url": str(item.get("thumbnail_url") or "").strip(),
-                    "url": f"https://tiki.vn/{u_path}" if u_path else "",
-                })
-        except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:1381)", __name__, exc_info=True)
+        items = _tiki_api_search_raw(
+            eff_title or q_isbn, limit=6, timeout=min(eff_to, 1.3),
+            get_fn=get_fn, cache=(cache if get_fn is None else None),
+        )
+        for item in items[:6]:
+            ctitle = str(item.get("name") or "").strip()
+            if not ctitle:
+                continue
+            if q_curr == "ct2006" and _is_ct2018_title(ctitle):
+                continue
+            sc = _score_book_match(eff_title, ctitle) if eff_title else 0.72
+            if eff_title and sc < 0.58:
+                continue
+            if eff_title and not _title_matches_short_query(eff_title, ctitle):
+                continue
+            price_v = _parse_vnd_int(item.get("original_price")) or _parse_vnd_int(item.get("price"))
+            u_path = str(item.get("url_path") or "").strip().lstrip("/")
+            out.append({
+                "source": "tiki.vn",
+                "source_label": "Nhà Sách Tiki",
+                "product_id": item.get("id"),
+                "matched_title": ctitle,
+                "title_score": sc,
+                "price_vnd": price_v,
+                "author": str(item.get("author_name") or "").strip(),
+                "thumbnail_url": str(item.get("thumbnail_url") or "").strip(),
+                "url": f"https://tiki.vn/{u_path}" if u_path else "",
+            })
         return out
 
     def _search_sapo(domain: str, label: str):
         if not eff_title:
             return []
+        sapo_cache_key = f"sapo_search::v1::{domain}::{_norm(eff_title)}"
+        if cache is not None and get_fn is None:
+            try:
+                cached_sp = cache.get(sapo_cache_key)
+                if isinstance(cached_sp, list):
+                    return list(cached_sp)
+            except Exception:
+                pass
         q_enc = urllib.parse.quote(eff_title)
         url = f"https://{domain}/search?type=product&q={q_enc}&view=json"
         out = []
@@ -1293,6 +1649,8 @@ def lookup_slims_web_match(
                     continue
                 sc = _score_book_match(eff_title, ctitle)
                 if sc < 0.62:
+                    continue
+                if eff_title and not _title_matches_short_query(eff_title, ctitle):
                     continue
                 if ("kim dong" in pub_norm and "kimdong" in domain) or ("nha nam" in pub_norm and "nhanam" in domain):
                     sc += 0.15
@@ -1313,6 +1671,11 @@ def lookup_slims_web_match(
                 })
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:1422)", __name__, exc_info=True)
+        if cache is not None and get_fn is None:
+            try:
+                cache.put(sapo_cache_key, out, ttl=(86400.0 if out else 600.0))
+            except Exception:
+                pass
         return out
 
     def _search_openlibrary_meta():
@@ -1392,10 +1755,14 @@ def lookup_slims_web_match(
         thumb_urls = [c["thumbnail_url"] for c in top_cands if c.get("thumbnail_url")]
         if thumb_urls:
             def _dl_thumb(u: str) -> tuple[str, bytes]:
+                if get_fn is None and not _is_safe_external_url(u):
+                    return u, b""
                 try:
                     r = getter(u, headers=hdrs, timeout=0.7)
                     if int(getattr(r, "status_code", 0) or 0) == 200:
-                        return u, getattr(r, "content", b"") or b""
+                        content = getattr(r, "content", b"") or b""
+                        # Giới hạn kích thước thumbnail tránh tốn RAM/DoS từ URL lạ
+                        return u, content[:2_500_000]
                 except Exception:
                     _LOG.debug("Bỏ qua lỗi (%s:1506)", __name__, exc_info=True)
                 return u, b""
@@ -1432,6 +1799,11 @@ def lookup_slims_web_match(
         "sources": [],
     }
     if not out["found"]:
+        if cache is not None and web_cache_key:
+            try:
+                cache.put(web_cache_key, out, ttl=getattr(cache, "negative_ttl_sec", 900.0))
+            except Exception:
+                pass
         return out
 
     # Hợp nhất thông tin từ Tiki Detail -> Meta (PPDVN / Google Books) -> OpenLibrary -> Candidate
@@ -1479,6 +1851,11 @@ def lookup_slims_web_match(
         for s in (meta_res.get("sources") or []):
             if s not in out["sources"]:
                 out["sources"].append(s)
+    if cache is not None and web_cache_key:
+        try:
+            cache.put(web_cache_key, out, ttl=getattr(cache, "positive_ttl_sec", 30.0 * 86400.0))
+        except Exception:
+            pass
     return out
 
 
@@ -2120,7 +2497,7 @@ def vietnam_book_search(
             cache_obj = get_default_cache()
             cache_key = f"vn_book_search::{_norm(full_q)}::{int(max_results or 5)}"
             cached = cache_obj.get(cache_key)
-            if isinstance(cached, list) and cached:
+            if isinstance(cached, list):
                 return cached
         except Exception:
             cache_obj = None
@@ -2131,6 +2508,14 @@ def vietnam_book_search(
 
     def _from_tiki() -> list[dict]:
         res: list[dict] = []
+        tk_key = f"vn_tiki_snippets::v1::{_norm(full_q)}"
+        if cache_obj is not None:
+            try:
+                cached_tk = cache_obj.get(tk_key)
+                if isinstance(cached_tk, list):
+                    return list(cached_tk)
+            except Exception:
+                pass
         try:
             r = _VN_SEARCH_SESSION.get(
                 "https://tiki.vn/api/v2/products",
@@ -2164,10 +2549,23 @@ def vietnam_book_search(
                         )
         except Exception:
             pass
+        if cache_obj is not None:
+            try:
+                cache_obj.put(tk_key, res, ttl=(86400.0 if res else 600.0))
+            except Exception:
+                pass
         return res
 
     def _from_gbooks() -> list[dict]:
         res: list[dict] = []
+        gb_key = f"vn_gbooks_snippets::v1::{_norm(full_q)}"
+        if cache_obj is not None:
+            try:
+                cached_gb = cache_obj.get(gb_key)
+                if isinstance(cached_gb, list):
+                    return list(cached_gb)
+            except Exception:
+                pass
         try:
             r = _VN_SEARCH_SESSION.get(
                 "https://www.googleapis.com/books/v1/volumes",
@@ -2223,6 +2621,11 @@ def vietnam_book_search(
                         res.append({"source": "GoogleBooks", "title": bt, "snippet": meta, "link": ""})
         except Exception:
             pass
+        if cache_obj is not None:
+            try:
+                cache_obj.put(gb_key, res, ttl=(7.0 * 86400.0 if res else 600.0))
+            except Exception:
+                pass
         return res
 
     def _from_openlibrary() -> list[dict]:
@@ -2305,8 +2708,9 @@ def vietnam_book_search(
     pending = {
         _VN_SEARCH_POOL.submit(_from_tiki),
         _VN_SEARCH_POOL.submit(_from_gbooks),
-        _VN_SEARCH_POOL.submit(_from_ppdvn),
     }
+    if is_clearly_vn or publisher:
+        pending.add(_VN_SEARCH_POOL.submit(_from_ppdvn))
     if not is_clearly_vn:
         pending.add(_VN_SEARCH_POOL.submit(_from_openlibrary))
     try:
@@ -2411,9 +2815,10 @@ def vietnam_book_search(
         except Exception:
             pass
 
-    if use_cache and cache_obj is not None and cache_key and top_n:
+    if use_cache and cache_obj is not None and cache_key:
         try:
-            cache_obj.put(cache_key, top_n, ttl=30.0 * 86400.0)
+            # Cache cả kết quả rỗng (negative cache) để tránh gọi lại mạng liên tục khi không tìm thấy
+            cache_obj.put(cache_key, top_n, ttl=(30.0 * 86400.0 if top_n else 300.0))
         except Exception:
             pass
     return top_n

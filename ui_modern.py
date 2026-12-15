@@ -622,6 +622,8 @@ class ModernBookSortApp(
         self.stop_settle_ms = min(800, max(40, int(self.config.get("stop_settle_ms", 140) or 140)))
         self._micro_stop_active = False
         self._micro_stop_lock = threading.Lock()
+        self._conveyor_user_stopped = False
+        self._capture_session_id = 0
 
         self.inventory = core.InventoryManager(core.INVENTORY_FILE)
         self.store = core.LearnStore(core.LEARN_FILE)
@@ -1807,10 +1809,10 @@ class ModernBookSortApp(
         br1.pack(fill="x", padx=14, pady=6)
         br1.grid_columnconfigure((0, 1, 2), weight=1)
         self.btn_hw_conv_on = ctk.CTkButton(br1, text="Chạy", width=0, corner_radius=10, fg_color=C_EMERALD,
-                                            hover_color=C_EMERALD_H, command=lambda: self.send_cmd("CONV_ON"))
+                                            hover_color=C_EMERALD_H, command=self._ui_conv_on)
         self.btn_hw_conv_on.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.btn_hw_conv_off = ctk.CTkButton(br1, text="Dừng", width=0, corner_radius=10, fg_color=C_ROSE,
-                                             hover_color=C_ROSE_H, command=lambda: self.send_cmd("CONV_OFF"))
+                                             hover_color=C_ROSE_H, command=self._ui_conv_off)
         self.btn_hw_conv_off.grid(row=0, column=1, sticky="ew", padx=3)
         ctk.CTkButton(br1, text="Đảo chiều", width=0, corner_radius=10, fg_color=C_SURFACE,
                       hover_color=C_HOVER, command=lambda: self.send_cmd("CONV_REV")).grid(row=0, column=2, sticky="ew", padx=(4, 0))
@@ -1833,7 +1835,7 @@ class ModernBookSortApp(
         ctk.CTkButton(br3, text="Xóa FIFO", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
                       hover_color=C_HOVER, command=lambda: self.send_cmd("CLEAR_QUEUE")).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         ctk.CTkButton(br3, text="Reset ESP32", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
-                      hover_color=C_ROSE_H, command=lambda: self.send_cmd("RESET")).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
+                      hover_color=C_ROSE_H, command=self._ui_reset_esp).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
         ctk.CTkButton(br3, text="Đảo loại vật lạ", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
                       hover_color=C_ROSE_H, command=lambda: self.send_cmd("REJECT_REV")).grid(row=1, column=0, sticky="ew", padx=(0, 4))
         ctk.CTkButton(br3, text="Test còi", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
@@ -3182,9 +3184,25 @@ class ModernBookSortApp(
         if not isinstance(info, dict) or not info.get("title") or getattr(self, "lib_db", None) is None:
             return None
         import library_digitization as ld
+        import uuid
+        key = str(info.get("save_uid") or "").strip() or ("slims_" + uuid.uuid4().hex)
+        info["save_uid"] = key
         with self._slims_batch_lock:
-            alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
-        return ld.save_slims_book_to_db(self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_batch", copy_count=1)
+            existed = None
+            try:
+                existed = self.lib_db.get_book_by_save_op(key)
+            except Exception:
+                existed = None
+            if existed:
+                alloc = None
+            else:
+                alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
+        saved = ld.save_slims_book_to_db(
+            self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_batch", copy_count=1, save_uid=key,
+        )
+        if alloc and alloc.get("dkcb_first"):
+            info["dkcb_scanned"] = alloc["dkcb_first"]
+        return saved
 
     def _run_slims_scan_async(self, img_bgr, source_label: str = "", merge_with_last: bool = False, auto_save: bool | None = None):
         eff_auto_save = (
@@ -3277,12 +3295,18 @@ class ModernBookSortApp(
                     local_ocr_fn=_local_ocr_cb if not merge_with_last else None,
                 )
                 if merge_with_last and isinstance(getattr(self, "_last_slims_info", None), dict):
+                    prev_uid = str(self._last_slims_info.get("save_uid") or "").strip()
                     info = ld.merge_slims_scans(
                         self._last_slims_info,
                         info,
                         so_so_dktq=str(st.get("so_so_dktq") or "01/NH26-27"),
                         copy_count=1,
                     )
+                    if prev_uid:
+                        info["save_uid"] = prev_uid
+                if not info.get("save_uid"):
+                    import uuid as _uuid
+                    info["save_uid"] = "slims_" + _uuid.uuid4().hex
                 saved_auto = None
                 if eff_auto_save and not merge_with_last and info.get("title"):
                     saved_auto = self._save_slims_info_to_db(info)
@@ -3481,11 +3505,26 @@ class ModernBookSortApp(
             return
         try:
             import library_digitization as ld
+            import uuid
+            key = str(info.get("save_uid") or "").strip() or ("slims_" + uuid.uuid4().hex)
+            info["save_uid"] = key
             with self._slims_batch_lock:
-                alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
-            saved = ld.save_slims_book_to_db(self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_scan", copy_count=1)
+                existed = None
+                try:
+                    existed = self.lib_db.get_book_by_save_op(key)
+                except Exception:
+                    existed = None
+                alloc = None if existed else ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
+            saved = ld.save_slims_book_to_db(
+                self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_scan", copy_count=1, save_uid=key,
+            )
+            if alloc and alloc.get("dkcb_first"):
+                info["dkcb_scanned"] = alloc["dkcb_first"]
             self._refresh_slims_19_rows()
-            messagebox.showinfo("Đã lưu", f"Đã lưu '{info['title']}' (ĐKCB {alloc['dkcb_first']}, ID #{saved.get('id')}).")
+            if existed:
+                messagebox.showinfo("Đã cập nhật", f"Lượt quét này đã lưu trước đó — cập nhật '{info['title']}' (ID #{saved.get('id')}), không tạo bản mới.")
+            else:
+                messagebox.showinfo("Đã lưu", f"Đã lưu '{info['title']}' (ĐKCB {alloc['dkcb_first']}, ID #{saved.get('id')}).")
         except Exception as e:
             messagebox.showerror("Lỗi lưu Kho", str(e))
 

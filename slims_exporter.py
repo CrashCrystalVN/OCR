@@ -5,7 +5,7 @@ slims_exporter.py - Xuất dữ liệu biên mục & Đăng ký cá biệt (ĐKC
 cho Hệ thống Phân loại Sách AI (BookSort AI).
 
 Hỗ trợ:
-  1. Dữ liệu Hóa đơn GTGT số 00013695 (Ký hiệu 1C26TDN, ngày 24/10/2026 - DEIDCO -> Trường THPT Nguyễn Thượng Hiền):
+  1. Dữ liệu Hóa đơn GTGT số DEMO0001 (Ký hiệu 1C26TDN, ngày 24/10/2026 - DEIDCO -> Trường THPT Demo):
      52 đầu sách, 1.153 bản (GK00001 .. GK01153), tổng giá trị 17.403.000 đ.
   2. Đối chiếu tự động sách quét từ BookSortAI (LibraryDB: books + scans) với hóa đơn để làm giàu
      Giá Bìa, Số Chứng từ, Ngày Chứng từ, Nhà C. cấp, Mã hàng và Mã phân loại DDC.
@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+from functools import lru_cache
 import unicodedata
 from typing import Any, Iterable
 import logging
@@ -81,19 +82,20 @@ SLIMS_DKCB_HEADERS = [
     "Ngày Chứng từ",
 ]
 
+# Bộ dữ liệu DEMO đã ẩn danh trường/hóa đơn; giữ tên biến cũ để tương thích test.
 INVOICE_00013695_HEADER = {
-    "invoice_no": "00013695",
+    "invoice_no": "DEMO0001",
     "invoice_serial": "1C26TDN",
     "invoice_date": "24/10/2026",
     "supplier": "Công ty Cổ phần Đầu tư và Phát triển Giáo dục Đà Nẵng (DEIDCO)",
-    "buyer": "Trường THPT Nguyễn Thượng Hiền",
+    "buyer": "Trường THPT Demo",
     "supply_source": "Kinh phí",
     "dkcb_prefix": "GK",
     "total_qty": 1153,
     "total_amount": 17403000,
 }
 
-# 52 đầu sách trích chính xác từ Hóa đơn GTGT số 00013695 (trang 1–4)
+# 52 đầu sách trích chính xác từ Hóa đơn GTGT số DEMO0001 (trang 1–4)
 INVOICE_00013695_ITEMS = [
     # Trang 1 (STT 1-15)
     {"stt": 1,  "raw_title": "Toán 10 tập 1 (Kết nối tri thức với cuộc sống)", "code": "G1HHXT001h26", "unit": "Bản", "qty": 2,   "price": 12800, "amount": 25600},
@@ -461,7 +463,8 @@ _SIG_SUBJ_RULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
 )
 
 
-def _match_signature(text: str) -> dict:
+@lru_cache(maxsize=4096)
+def _match_signature_cached(text: str) -> dict:
     t = _norm_text(text)
     t = t.replace("tap mot", "tap 1").replace("tap hai", "tap 2")
     is_cd = "chuyen de" in t
@@ -502,6 +505,11 @@ def _match_signature(text: str) -> dict:
     return {"is_cd": is_cd, "is_sbt": is_sbt, "is_ct2006": is_ct2006, "series": series, "grade": grade, "vol": vol, "subj": subj, "sub_topic": sub_topic, "norm": t}
 
 
+def _match_signature(text: str) -> dict:
+    """Cache kết quả phân tích chữ ký tên sách (hóa đơn thường 50-100 dòng, quét lặp nhiều lần)."""
+    return dict(_match_signature_cached(str(text or "")))
+
+
 def match_scanned_book_to_invoice(ocr_text: str, items: list[dict] | None = None) -> dict | None:
     """
     Khớp nhanh tên sách từ OCR/DB với danh mục hóa đơn (phân biệt rõ Chuyên đề vs SGK thường, Tập 1 vs Tập 2).
@@ -526,6 +534,8 @@ def match_scanned_book_to_invoice(ocr_text: str, items: list[dict] | None = None
         if q["is_cd"] != sig["is_cd"]:
             continue
         if q.get("is_ct2006") and sig["series"] in ("kntt", "ctst", "cd"):
+            continue
+        if sig.get("is_ct2006") and q["series"] in ("kntt", "ctst", "cd"):
             continue
         if q["series"] and sig["series"] and q["series"] != sig["series"]:
             continue
@@ -1311,9 +1321,9 @@ if __name__ == "__main__":
 
     out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slims_exports")
     os.makedirs(out_dir, exist_ok=True)
-    xlsx_p = os.path.join(out_dir, "SLiMS_BienMuc_HD00013695_20261024.xlsx")
-    csv_b_p = os.path.join(out_dir, "SLiMS_BienMuc_HD00013695_20261024.csv")
-    csv_d_p = os.path.join(out_dir, "SLiMS_DKCB_HD00013695_20261024.csv")
+    xlsx_p = os.path.join(out_dir, "SLiMS_BienMuc_HD_DEMO0001_20261024.xlsx")
+    csv_b_p = os.path.join(out_dir, "SLiMS_BienMuc_HD_DEMO0001_20261024.csv")
+    csv_d_p = os.path.join(out_dir, "SLiMS_DKCB_HD_DEMO0001_20261024.csv")
 
     with open(xlsx_p, "wb") as f:
         f.write(export_slims_xlsx_bytes(biblio, dkcb))

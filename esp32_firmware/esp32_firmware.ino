@@ -1,6 +1,6 @@
 /*
  * =========================================================================================
- * BĂNG TẢI PHÂN LOẠI SÁCH 2-SERVO • ESP32-S3 FIRMWARE V2.2 (ORDER-FIFO S1->S2 + NVS)
+ * BĂNG TẢI PHÂN LOẠI SÁCH 2-SERVO • ESP32-S3 FIRMWARE V2.8.0 (ORDER-FIFO S1->S2 + NVS)
  * Sơ đồ chân chuẩn xác:
  * =========================================================================================
  * - Servo 1 (Ngăn 1 [1R]):          GPIO 11 (PWM LEDC)
@@ -11,7 +11,7 @@
  *     + Chân RPWM:                  GPIO 8  (PWM chiều thuận / chạy tới)
  * - Cảm biến 1 (Trạm 1 Quét Sách):  GPIO 18 (IR Sensor)
  * - Cảm biến 2 (Trước Ngăn 1 [1R]): GPIO 17 (IR Sensor)
- * - Cảm biến 3 (Trước Ngăn 2 [2R]): GPIO 16 (IR Sensor)
+ * - Cảm biến 3 (Trước Ngăn 2 [2R]): GPIO 15 (IR Sensor)
  *
  * Nâng cấp V2.2:
  *   1. Hàng đợi FIFO bảo toàn thứ tự qua từng trạm (station1Queue -> station2Queue) -> Mọi cuốn
@@ -166,10 +166,10 @@ struct StationQueue {
 
   bool push(BookTarget t) {
     if (count >= MAX_QUEUE) {
-      // Nếu đầy, bỏ phần tử cũ nhất để không bị kẹt và cảnh báo về PC
-      head = (head + 1) % MAX_QUEUE;
-      count--;
+      // Từ chối lệnh mới khi FIFO đầy thay vì âm thầm bỏ cuốn cũ đang ở trên băng tải
       Serial.println("WARN:QUEUE_OVERFLOW");
+      Serial.println("ERR:QUEUE_FULL");
+      return false;
     }
     targets[tail] = t;
     activeAgeMs[tail] = 0;
@@ -298,6 +298,10 @@ void resetSensorLatches(bool clearAiPending = true) {
 
 bool conveyorRunning = false;
 bool conveyorForward = true;
+bool conveyorPaused = false;
+unsigned long conveyorPausedAt = 0;
+String lastTurnCmd = "";
+unsigned long lastTurnCmdAt = 0;
 int currentDriveDir = 0; // 0=dừng, 1=thuận, -1=nghịch
 unsigned long lastTr1TriggerTime = 0;
 unsigned long lastLoopMs = 0;
@@ -327,6 +331,12 @@ unsigned long nextBeepTime = 0;
 
 char inputBuf[128];
 size_t inputLen = 0;
+
+// ---------- AN TOÀN: E-STOP CỨNG + WATCHDOG MẤT KẾT NỐI HOST + CHECKSUM ----------
+bool safetyStopLatched = false;
+String safetyStopReason = "";
+unsigned long lastHostCmdMs = 0;
+const unsigned long HOST_LINK_TIMEOUT_MS = 5000UL;
 
 // ---------- 4. LƯU / TẢI CẤU HÌNH NVS FLASH ----------
 void loadConfigNVS() {
@@ -537,6 +547,10 @@ void setBtsOutputs(int lpwmVal, int rpwmVal) {
 }
 
 void stopConveyor() {
+  conveyorPaused = false;
+  conveyorPausedAt = 0;
+  lastTurnCmd = "";
+  lastTurnCmdAt = 0;
   convPendingApply = false;
   rejectReversing = false;
   rejectWaitTr1Clear = false;
@@ -545,6 +559,30 @@ void stopConveyor() {
   rejectTr1GoneSince = 0;
   s1DelayPending = false;
   s2DelayPending = false;
+  conveyorRunning = false;
+  currentDriveDir = 0;
+  int idlePwm = conveyorActiveLow ? 255 : 0;
+  setBtsOutputs(idlePwm, idlePwm);
+  ledcDetach(PIN_BTS_LPWM);
+  ledcDetach(PIN_BTS_RPWM);
+  pinMode(PIN_BTS_LPWM, OUTPUT);
+  pinMode(PIN_BTS_RPWM, OUTPUT);
+  if (conveyorActiveLow) {
+    digitalWrite(PIN_BTS_LPWM, HIGH);
+    digitalWrite(PIN_BTS_RPWM, HIGH);
+  } else {
+    digitalWrite(PIN_BTS_LPWM, LOW);
+    digitalWrite(PIN_BTS_RPWM, LOW);
+  }
+  Serial.println("CONV:OFF");
+}
+
+void pauseConveyor() {
+  // Tạm dừng Stop & Go: chỉ ngắt motor, giữ nguyên FIFO và các bộ đếm chờ AI/lệnh gạt
+  if (rejectReversing || conveyorPaused) return;
+  conveyorPaused = true;
+  conveyorPausedAt = millis();
+  convPendingApply = false;
   conveyorRunning = false;
   currentDriveDir = 0;
   int idlePwm = conveyorActiveLow ? 255 : 0;
@@ -583,7 +621,7 @@ void applyConveyorOutputsNow(int spd, bool forward) {
 }
 
 void updateConveyorDeadtime(unsigned long now) {
-  if (convPendingApply && (long)(now - convPendingReadyMs) >= 0) {
+  if (!conveyorPaused && convPendingApply && (long)(now - convPendingReadyMs) >= 0) {
     convPendingApply = false;
     applyConveyorOutputsNow(convPendingPwm, convPendingForward);
   }
@@ -737,14 +775,96 @@ void updateRfid(unsigned long now) {
 }
 
 // ---------- 7. XỬ LÝ LỆNH TỪ PC ----------
+void triggerSafetyStop(const char* reason) {
+  if (safetyStopLatched) return;
+  safetyStopLatched = true;
+  safetyStopReason = String(reason);
+  stopConveyor();
+  station1Queue.clear();
+  station2Queue.clear();
+  resetSensorLatches();
+  s1DelayPending = false;
+  s2DelayPending = false;
+  s1Sweeping = false;
+  s2Sweeping = false;
+  aiPendingCount = 0;
+  s1UnmatchedPasses = 0;
+  s1LastPassMs = 0;
+  s2LastPassMs = 0;
+  setServo1Angle(SERVO1_CLOSE_ANGLE);
+  setServo2Angle(SERVO2_CLOSE_ANGLE);
+  doorIsOpen = false;
+  doorAutoCloseAt = 0;
+  setDoorServoAngle(DOOR_CLOSE_ANGLE);
+  startBeep(300, 5);
+  Serial.print("STATE:SAFETY_STOP:");
+  Serial.println(safetyStopReason);
+}
+
 void handleCommand(String cmd) {
   cmd.trim();
   if (cmd.length() == 0) return;
 
+  // 0. Bắt buộc checksum "*XX" (XOR 8-bit) — từ chối lệnh nhiễu/không hợp lệ.
+  int star = cmd.lastIndexOf('*');
+  if (star <= 0 || star != (int)cmd.length() - 3) {
+    Serial.println("ERR:BAD_CHECKSUM");
+    startBeep(250, 3);
+    return;
+  }
+  String checksumHex = cmd.substring(star + 1);
+  checksumHex.toUpperCase();
+  String payload = cmd.substring(0, star);
+  uint8_t calc = 0;
+  for (unsigned int i = 0; i < payload.length(); i++) {
+    calc ^= (uint8_t)payload.charAt(i);
+  }
+  char hexBuf[3];
+  snprintf(hexBuf, sizeof(hexBuf), "%02X", calc);
+  if (checksumHex != String(hexBuf)) {
+    Serial.println("ERR:BAD_CHECKSUM");
+    startBeep(250, 3);
+    return;
+  }
+  cmd = payload;
+
   unsigned long now = millis();
+  lastHostCmdMs = now;
+
+  // 0b. Nút E-stop cứng (active LOW) + khóa an toàn: chỉ RESET mới mở khóa khi nút đã nhả.
+  bool estopPressed = (digitalRead(PIN_ESTOP) == LOW);
+  if (estopPressed) {
+    triggerSafetyStop("ESTOP_BUTTON");
+  }
+  if (safetyStopLatched) {
+    if (cmd == "RESET") {
+      if (estopPressed) {
+        Serial.println("ERR:ESTOP_ACTIVE");
+        return;
+      }
+      safetyStopLatched = false;
+      safetyStopReason = "";
+    } else if (cmd != "PING" && cmd != "STATUS") {
+      Serial.print("ERR:SAFETY_STOP_LATCHED:");
+      Serial.println(safetyStopReason);
+      return;
+    }
+  }
+
 
   if (s1UnmatchedPasses > 0 && (now - s1EarlyPassMs) > 6000UL) {
     s1UnmatchedPasses = 0;
+  }
+
+  // Chống lệnh phân loại bị gửi lặp khi PC retry sau timeout ACK
+  if (cmd == "1R" || cmd == "2R" || cmd == "PASS" || cmd == "M1R" || cmd == "M2R" || cmd == "MPASS") {
+    if (cmd == lastTurnCmd && (now - lastTurnCmdAt) < 600UL) {
+      Serial.print("ACK: DUP ");
+      Serial.println(cmd);
+      return;
+    }
+    lastTurnCmd = cmd;
+    lastTurnCmdAt = now;
   }
 
   // 1. Lệnh Phân Loại 1R -> Đẩy vào hàng đợi Trạm 1 (giữ đúng thứ tự vật lý trên băng tải)
@@ -858,6 +978,15 @@ void handleCommand(String cmd) {
   }
   // 4. Bật / Tắt / Đảo chiều / Đảo loại vật lạ Băng Tải
   else if (cmd == "CONV_ON") {
+    if (conveyorPaused) {
+      unsigned long pausedFor = now - conveyorPausedAt;
+      if (s1DelayPending) s1DelayStart += pausedFor;
+      if (s2DelayPending) s2DelayStart += pausedFor;
+      if (s1Sweeping) s1SweepStart += pausedFor;
+      if (s2Sweeping) s2SweepStart += pausedFor;
+      conveyorPaused = false;
+      conveyorPausedAt = 0;
+    }
     rejectReversing = false;
     rejectWaitTr1Clear = false;
     rejectTr1ClearSince = 0;
@@ -878,9 +1007,9 @@ void handleCommand(String cmd) {
     setConveyor(false);
   }
   else if (cmd == "CONV_PAUSE") {
-    // Tạm dừng ngắn để chụp ảnh Stop & Go: KHÔNG xóa aiPendingCount / s1UnmatchedPasses / rejectReversing
+    // Tạm dừng ngắn để chụp ảnh Stop & Go: KHÔNG xóa aiPendingCount / s1UnmatchedPasses / lệnh gạt đang chờ
     if (!rejectReversing) {
-      setConveyor(false);
+      pauseConveyor();
     }
   }
   else if (cmd == "CONV_REV") {
@@ -1268,22 +1397,8 @@ void handleCommand(String cmd) {
     Serial.println(fifoTimeout2Ms);
   }
   else if (cmd == "ESTOP") {
-    stopConveyor();
-    station1Queue.clear();
-    station2Queue.clear();
-    resetSensorLatches();
-    s1DelayPending = false;
-    s2DelayPending = false;
-    s1Sweeping = false;
-    s2Sweeping = false;
-    s1LastPassMs = 0;
-    s2LastPassMs = 0;
-    setServo1Angle(SERVO1_CLOSE_ANGLE);
-    setServo2Angle(SERVO2_CLOSE_ANGLE);
-    doorIsOpen = false;
-    doorAutoCloseAt = 0;
-    setDoorServoAngle(DOOR_CLOSE_ANGLE);
-    startBeep(160, 3);
+    // E-stop phần mềm cũng phải khóa an toàn; chỉ RESET (sau khi nhả nút cứng) mới mở khóa.
+    triggerSafetyStop("ESTOP_CMD");
     Serial.println("STATE:ESTOP");
   }
   // 12. Trạng thái & Ping
@@ -1381,6 +1496,7 @@ void setup() {
   initRfid();
 
   // Cấu hình cảm biến & bộ lọc
+  pinMode(PIN_ESTOP, INPUT_PULLUP);
   pinMode(PIN_SENSOR_TR1, INPUT_PULLUP);
   pinMode(PIN_SENSOR_1R,  INPUT_PULLUP);
   pinMode(PIN_SENSOR_2R,  INPUT_PULLUP);
@@ -1410,7 +1526,7 @@ void setup() {
 
   lastLoopMs = millis();
   Serial.println("=================================================");
-  Serial.println("ESP32-S3 BOOK SORTING V2.7.0 READY (OCR-II + FRONT-DOOR-GPIO10 + OMRON-E3Z + AI-PENDING-FIFO + NVS)");
+  Serial.println("ESP32-S3 BOOK SORTING V2.8.0 READY (SAFETY-LOCK + ESTOP-GPIO13 + HEARTBEAT-5S + CHECKSUM)");
   Serial.print("Limits: S1("); Serial.print(SERVO1_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO1_OPEN_ANGLE);
   Serial.print(") S2("); Serial.print(SERVO2_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO2_OPEN_ANGLE); Serial.println(")");
 #if ENABLE_RFID_MFRC522
@@ -1447,6 +1563,17 @@ void loop() {
     } else if (inputLen < sizeof(inputBuf) - 1) {
       inputBuf[inputLen++] = c;
     }
+  }
+
+  // Đọc lại millis() sau khi xử lý Serial để mọi phép trừ thời gian dùng cùng mốc hiện tại
+  now = millis();
+
+  // 1b. Kiểm tra E-stop cứng + watchdog mất kết nối host (không nhận lệnh > 5s)
+  if (digitalRead(PIN_ESTOP) == LOW) {
+    triggerSafetyStop("ESTOP_BUTTON");
+  }
+  if (conveyorRunning && lastHostCmdMs > 0 && (millis() - lastHostCmdMs) > HOST_LINK_TIMEOUT_MS) {
+    triggerSafetyStop("HOST_LINK_TIMEOUT");
   }
 
   // 2. Cập nhật bộ lọc chống nhiễu 25ms & cảnh báo kẹt sách tại cảm biến
@@ -1501,15 +1628,19 @@ void loop() {
   if (sensorTr1.checkJam(now, dtMs, forwardRunning)) {
     startBeep(120, 2);
     Serial.println("WARN:SENSOR_STUCK_TR1");
+    triggerSafetyStop("JAM_TR1");
   }
   if (sensor1R.checkJam(now, dtMs, forwardRunning)) {
     startBeep(120, 2);
     Serial.println("WARN:SENSOR_STUCK_1R");
+    triggerSafetyStop("JAM_1R");
   }
   if (sensor2R.checkJam(now, dtMs, forwardRunning)) {
     startBeep(120, 2);
     Serial.println("WARN:SENSOR_STUCK_2R");
+    triggerSafetyStop("JAM_2R");
   }
+  if (safetyStopLatched) { return; }
 
   // Chỉ tích lũy tuổi FIFO khi băng tải đang chạy thuận (tạm dừng/đảo ngược không làm hỏng hàng đợi)
   station1Queue.tick(dtMs, forwardRunning);
@@ -1560,19 +1691,19 @@ void loop() {
     }
   }
 
-  if (s1DelayPending) {
+  if (s1DelayPending && !conveyorPaused) {
     if ((now - s1DelayStart) >= s1DelayMs) {
       s1DelayPending = false;
       startServo1SweepNow(now);
     }
-  } else if (s1Sweeping) {
+  } else if (s1Sweeping && !conveyorPaused) {
     if (now - s1SweepStart >= sweepHoldMs) {
       setServo1Angle(SERVO1_CLOSE_ANGLE);
       s1Sweeping = false;
       s1LastDoneMs = now;
       Serial.println("DONE_1R");
     }
-  } else if (station1Queue.count > 0) {
+  } else if (!conveyorPaused && station1Queue.count > 0) {
     if (s1Armed && (s1Rising || (s1EdgeLatched && sensor1R.stableState))) {
       s1EdgeLatched = false;
       unsigned long s1Age = station1Queue.peekAge();
@@ -1635,19 +1766,19 @@ void loop() {
     }
   }
 
-  if (s2DelayPending) {
+  if (s2DelayPending && !conveyorPaused) {
     if ((now - s2DelayStart) >= s2DelayMs) {
       s2DelayPending = false;
       startServo2SweepNow(now);
     }
-  } else if (s2Sweeping) {
+  } else if (s2Sweeping && !conveyorPaused) {
     if (now - s2SweepStart >= sweepHoldMs) {
       setServo2Angle(SERVO2_CLOSE_ANGLE);
       s2Sweeping = false;
       s2LastDoneMs = now;
       Serial.println("DONE_2R");
     }
-  } else if (station2Queue.count > 0) {
+  } else if (!conveyorPaused && station2Queue.count > 0) {
     if (s2Armed && (s2Rising || (s2EdgeLatched && sensor2R.stableState))) {
       s2EdgeLatched = false;
       unsigned long s2Age = station2Queue.peekAge();

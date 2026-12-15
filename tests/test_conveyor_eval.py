@@ -31,11 +31,33 @@ class TestConveyorExperimentEvaluator(unittest.TestCase):
         self.assertEqual(res["mech_error_rate"], 20.0)
         self.assertEqual(res["e2e_accuracy"], 60.0)
 
-        with tempfile.TemporaryDirectory() as td:
-            out_png = os.path.join(td, "cm.png")
-            ev.save_confusion_matrix_png(res["cm"], out_png)
-            self.assertTrue(os.path.isfile(out_png))
-            self.assertGreater(os.path.getsize(out_png), 5000)
+        try:
+            import matplotlib  # noqa: F401
+            has_matplotlib = True
+        except ImportError:
+            has_matplotlib = False
+        if has_matplotlib:
+            with tempfile.TemporaryDirectory() as td:
+                out_png = os.path.join(td, "cm.png")
+                ev.save_confusion_matrix_png(res["cm"], out_png)
+                self.assertTrue(os.path.isfile(out_png))
+                self.assertGreater(os.path.getsize(out_png), 5000)
+
+    def test_reject_rows_remain_in_denominator_and_unverified_mechanical(self):
+        rows = [{"expected_bin": "1R", "pred_bin": "1R"}] * 90
+        rows += [{"expected_bin": "1R", "pred_bin": "REJECT"}] * 10
+        res = ev.evaluate_rows(rows)
+        self.assertEqual(res["total"], 100)
+        self.assertEqual(res["ai_accuracy"], 90.0)
+        self.assertEqual(res["classified_accuracy"], 100.0)
+        self.assertEqual(res["rejected"], 10)
+        self.assertEqual(res["reject_rate"], 10.0)
+        self.assertIsNone(res["mech_success_rate"])
+        self.assertEqual(res["mech_unverified"], 100)
+        # Hỗ trợ cột tiếng Việt từ export_scans_csv
+        res_vi = ev.evaluate_rows([{"Ngăn xác nhận": "2R", "Ngăn dự đoán": "2R", "Độ trễ (ms)": "120"}])
+        self.assertEqual(res_vi["total"], 1)
+        self.assertEqual(res_vi["lat_p95_ms"], 120)
 
     def test_realtime_constraint_math(self):
         # 5 lần đo 100 cm mất 10.0 s => v = 10 cm/s => S1 (20 cm) = 2.0 s, S2 (50.5 cm) = 5.05 s

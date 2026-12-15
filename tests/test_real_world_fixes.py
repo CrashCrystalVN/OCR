@@ -380,11 +380,12 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app._process_book()
         self.assertEqual(ocr_calls["n"], 2)
 
-        # Kiểm tra bản sao lưu Undo tồn tại đầy đủ
+        # Kiểm tra công cụ Undo tồn tại; snapshot backup là dữ liệu local không commit (nếu có thì hợp lệ)
         snap_dir = os.path.join(ROOT, "backups", "snapshot_pre_opt_20261124")
-        self.assertTrue(os.path.isdir(snap_dir))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "undo_restore.py")))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "UNDO_RESTORE.bat")))
+        if os.path.isdir(snap_dir):
+            self.assertTrue(len(os.listdir(snap_dir)) > 0)
 
     def test_8_reading_order_small_tilt_portrait_roi_and_tracked_phash_cache(self):
         import cv2
@@ -1614,7 +1615,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app2.ui_q = queue.Queue()
         app2.port_var = types.SimpleNamespace(get=lambda: "COM6")
         app2.log_esp = lambda m: None
-        app2._serial_reader = lambda s: None
+        app2._serial_reader = lambda *a, **k: None
         seen_serial_kwargs = {}
         created_ports = []
         opened_ev = threading.Event()
@@ -1965,7 +1966,11 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertEqual(pclient.post("/upload", data=jpg, environ_base=lan_env).status_code, 401)
         self.assertEqual(pclient.get("/snapshot.jpg", environ_base=lan_env).status_code, 401)
         self.assertEqual(pclient.get("/video", environ_base=lan_env).status_code, 401)
-        self.assertEqual(pclient.get("/?t=cam-secret-tok", environ_base=lan_env).status_code, 200)
+        r_token_page = pclient.get("/?t=cam-secret-tok", environ_base=lan_env)
+        self.assertEqual(r_token_page.status_code, 302)
+        self.assertEqual(r_token_page.headers.get("Location"), "/")
+        self.assertEqual(r_token_page.headers.get("Referrer-Policy"), "no-referrer")
+        self.assertEqual(pclient.get("/", environ_base=lan_env).status_code, 200)
         self.assertEqual(
             pclient.post("/upload", data=jpg, headers={"X-Cam-Token": "cam-secret-tok"}, environ_base=lan_env).status_code,
             200,

@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>BookSort Library • BookSort AI</title>
+{% include "_csrf_fetch.html" %}
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -823,9 +824,12 @@
 
           <input type="hidden" id="cfg-mode-sel" value="mode1" />
           <div class="seg-group" id="mode-pills-bar" role="tablist" aria-label="Chọn chế độ phân loại">
-            <button type="button" class="seg-btn active" data-mode="mode1" onclick="pickModePill('mode1')">1. Lớp 10 / 11 / 12</button>
-            <button type="button" class="seg-btn" data-mode="mode3" onclick="pickModePill('mode3')">2. Tùy chỉnh AI</button>
-            <button type="button" class="seg-btn" data-mode="mode6" onclick="pickModePill('mode6')">3. Chia bộ Lớp học</button>
+            <button type="button" class="seg-btn active" data-mode="mode1" onclick="pickModePill('mode1')">Mode 1 · Lớp 10–12</button>
+            <button type="button" class="seg-btn" data-mode="mode2" onclick="pickModePill('mode2')">Mode 2 · Khối TN/XH</button>
+            <button type="button" class="seg-btn" data-mode="mode3" onclick="pickModePill('mode3')">Mode 3 · Tùy chỉnh AI</button>
+            <button type="button" class="seg-btn" data-mode="mode4" onclick="pickModePill('mode4')">Mode 4 · Kiểm kê</button>
+            <button type="button" class="seg-btn" data-mode="mode5" onclick="pickModePill('mode5')">Mode 5 · Theo môn</button>
+            <button type="button" class="seg-btn" data-mode="mode6" onclick="pickModePill('mode6')">Mode 6 · Chia bộ lớp</button>
           </div>
 
           <div class="toolbar" style="margin-bottom:8px">
@@ -1716,6 +1720,7 @@
 <script>
 let DASH = null;
 let autoRefresh = true;
+let authBlocked = false;
 let activeView = 'overview';
 let chart4Mode = 'real';
 let binsScope = 'active';
@@ -1876,14 +1881,30 @@ function openPinModal(errMsg = '') {
     if (inp) { inp.value = ''; inp.focus(); }
   }
 }
-function submitAdminPin(e) {
+async function submitAdminPin(e) {
   e.preventDefault();
   const inp = document.getElementById('pm-pin');
   const pin = (inp ? inp.value : '').trim();
+  const errEl = document.getElementById('pm-err');
   if (!pin) return;
-  document.cookie = 'booksort_pin=' + encodeURIComponent(pin) + '; path=/; SameSite=Strict';
-  closeModals();
-  refreshAll();
+  try {
+    const r = await fetch('/api/admin/login', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ pin: pin })
+    });
+    let d = {};
+    try { d = await r.json(); } catch (_) {}
+    if (!r.ok) {
+      if (errEl) { errEl.textContent = d.error || 'Không xác thực được mã PIN'; errEl.style.display = 'block'; }
+      return;
+    }
+    authBlocked = false;
+    closeModals();
+    refreshAll();
+  } catch (_) {
+    if (errEl) { errEl.textContent = 'Không kết nối được máy chủ'; errEl.style.display = 'block'; }
+  }
 }
 function closeModals() {
   stopConveyorReturnWatch();
@@ -1921,6 +1942,7 @@ function chartColors() {
   return { tick: dark ? '#9AA0A6' : '#5F6368', grid: dark ? '#282A2C' : '#E1E5EA', legend: dark ? '#E3E3E3' : '#444746' };
 }
 function upsertChart(id, cfg) {
+  if (typeof Chart === 'undefined') return;
   if (charts[id]) { charts[id].data = cfg.data; charts[id].update('none'); }
   else { charts[id] = new Chart(document.getElementById(id), cfg); }
 }
@@ -2122,7 +2144,7 @@ function _populateM6Editor(cr) {
       const bAssigned = binForClass[cname];
       const binBadge = bAssigned ? `<span class="badge b-${esc(bAssigned.split(',')[0].trim())}">${esc(bAssigned)}</span>` : '<span style="color:var(--muted)">Chờ</span>';
       return `<tr style="${isCur ? 'background:var(--primary-container);font-weight:600' : ''}">
-        <td><a href="#" onclick="pickM6Class('${esc(cname)}');return false" style="color:var(--primary);text-decoration:none">${esc(cname)}${isCur ? ' *' : ''}</a></td>
+        <td><a href="#" onclick="pickM6Class(this.dataset.cls);return false" data-cls="${esc(cname)}" style="color:var(--primary);text-decoration:none">${esc(cname)}${isCur ? ' *' : ''}</a></td>
         <td>${binBadge}</td>
         <td class="mono">${esc(cfg.grade || '-')}</td>
         <td>${esc(s1)}: <span class="mono">${d1}/${q1}</span></td>
@@ -2411,11 +2433,13 @@ async function loadDashboard() {
     if (resp.status === 401 || resp.status === 429) {
       let msg = 'Cần nhập mã PIN Thủ thư hợp lệ';
       try { const ed = await resp.json(); if (ed && ed.error) msg = ed.error; } catch (_) {}
+      authBlocked = true;
       document.getElementById('offline-banner').classList.remove('show');
       openPinModal(msg);
       return;
     }
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    authBlocked = false;
     DASH = await resp.json();
     setConnectedState(true, DASH.health);
 
@@ -2468,7 +2492,7 @@ function renderInventory() {
 function invStepper(subj, grade, val) {
   return `<div class="inv-cell">
     <button class="inv-step" type="button" aria-label="Giảm ${esc(subj)} lớp ${esc(grade)}" data-subj="${esc(subj)}" data-grade="${esc(grade)}" data-delta="-1">-</button>
-    <span class="inv-num mono">${val}</span>
+    <span class="inv-num mono">${esc(val)}</span>
     <button class="inv-step" type="button" aria-label="Tăng ${esc(subj)} lớp ${esc(grade)}" data-subj="${esc(subj)}" data-grade="${esc(grade)}" data-delta="1">+</button>
   </div>`;
 }
@@ -2525,14 +2549,14 @@ function renderRealBench() {
     const pt = r.photo_type === 'spine_real' ? 'Gáy sách thật' : (r.photo_type || 'Bìa sách');
     const titleSub = r.expected_title ? `<div style="font-size:11.5px;color:var(--muted)">Kỳ vọng: ${esc(r.expected_title)}</div>` : '';
     return `<tr>
-      <td class="mono">${r.id}</td>
+      <td class="mono">${esc(r.id)}</td>
       <td class="mono" style="font-size:12px">${esc(r.file)}</td>
       <td>${esc(pt)}</td>
       <td class="mono">${esc(r.angle_used)}°</td>
       <td><strong>${esc(r.ocr_text || '(rỗng — nhường tầng AI cứu hộ)')}</strong>${titleSub}</td>
-      <td class="mono">${r.ocr_conf}%</td>
+      <td class="mono">${esc(r.ocr_conf)}%</td>
       <td><span class="badge ${cls}">${esc(codeVn[r.debug_code] || r.debug_code)}</span></td>
-      <td class="mono">${r.latency_ms}ms</td>
+      <td class="mono">${esc(r.latency_ms)}ms</td>
     </tr>`;
   }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:24px">Không có dòng nào khớp bộ lọc.</td></tr>';
 }
@@ -2558,10 +2582,10 @@ async function loadScans(page = 1) {
       const title = m.title || s.ocr_text || '(không đọc được chữ)';
       const pub = m.publisher || s.ai_note || '';
       const sumShort = m.summary ? m.summary.slice(0, 90) + (m.summary.length > 90 ? '...' : '') : 'Bấm để xem hồ sơ hoặc tra cứu AI';
-      return `<tr class="clickable" onclick="openScanDossier(${s.id})">
-        <td onclick="event.stopPropagation(); openScanDossier(${s.id})">
+      return `<tr class="clickable" onclick="openScanDossier(${Number(s.id)})">
+        <td onclick="event.stopPropagation(); openScanDossier(${Number(s.id)})">
           <button class="thumb-btn" aria-label="Xem hồ sơ ${esc(title)}">
-            ${s.image_url ? `<img src="${s.image_url}" alt="Bìa sách" loading="lazy" decoding="async"/>` : '<span style="font-size:11px;color:var(--muted)">No img</span>'}
+            ${s.image_url ? `<img src="${esc(s.image_url)}" alt="Bìa sách" loading="lazy" decoding="async"/>` : '<span style="font-size:11px;color:var(--muted)">No img</span>'}
           </button>
         </td>
         <td class="mono" style="white-space:nowrap;font-size:12px;color:var(--muted)">
@@ -2582,8 +2606,8 @@ async function loadScans(page = 1) {
         </td>
         <td class="mono" style="font-size:12px"><div>${s.ocr_conf_pct}%</div><div style="color:var(--muted)">${s.latency_ms}ms</div></td>
         <td style="white-space:nowrap" onclick="event.stopPropagation()">
-          <button class="btn btn-sm btn-tonal" onclick="openScanDossier(${s.id})">Hồ sơ</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteScan(${s.id})">Xóa</button>
+          <button class="btn btn-sm btn-tonal" onclick="openScanDossier(${Number(s.id)})">Hồ sơ</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteScan(${Number(s.id)})">Xóa</button>
         </td>
       </tr>`;
     }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:28px">Chưa có lượt quét nào.</td></tr>';
@@ -2602,7 +2626,7 @@ function renderDossierModal(item, mode = 'scan') {
   document.getElementById('dm-inline-editor').style.display = 'none';
 
   document.getElementById('dm-cover-wrap').innerHTML = coverUrl
-    ? `<img src="${coverUrl}" alt="Ảnh bìa cuốn sách" loading="lazy" decoding="async" />`
+    ? `<img src="${esc(coverUrl)}" alt="Ảnh bìa cuốn sách" loading="lazy" decoding="async" />`
     : '<span style="color:var(--muted);font-size:13px">Chưa có ảnh bìa</span>';
 
   const title = m.title || item.ocr_text || '(Chưa xác định tên sách)';
@@ -2618,7 +2642,7 @@ function renderDossierModal(item, mode = 'scan') {
   if (srcs.includes('google_books')) badges.push('<span class="badge b-1R">Google Books</span>');
   if (srcs.includes('gemini_vision') || srcs.includes('openrouter_vision')) badges.push('<span class="badge b-AI">Cloud AI</span>');
   if (m.edited_by_reviewer) badges.push('<span class="badge b-OK">Đã kiểm duyệt</span>');
-  if (isScan && item.linked_book) badges.push(`<span class="badge b-OK">Đã lưu Kho (#${item.linked_book.id})</span>`);
+  if (isScan && item.linked_book) badges.push(`<span class="badge b-OK">Đã lưu Kho (#${Number(item.linked_book.id)})</span>`);
   document.getElementById('dm-badges').innerHTML = badges.join('');
 
   const cats = Array.isArray(m.categories) ? m.categories.join(', ') : (m.category || item.ai_note || 'Chưa phân loại');
@@ -2652,7 +2676,7 @@ function renderDossierModal(item, mode = 'scan') {
   if (isScan) {
     document.getElementById('dm-verify-sel').value = item.expected_bin || '';
     document.getElementById('dm-scan-tech').innerHTML =
-      `<strong>Thông số quét:</strong> ${esc(item.scanned_at)} • OCR: <strong>${esc(item.ocr_text || '(trống)')}</strong> (${item.ocr_conf_pct}%) • ${item.latency_ms}ms • ${esc(item.via || '—')}`;
+      `<strong>Thông số quét:</strong> ${esc(item.scanned_at)} • OCR: <strong>${esc(item.ocr_text || '(trống)')}</strong> (${esc(item.ocr_conf_pct)}%) • ${esc(item.latency_ms)}ms • ${esc(item.via || '—')}`;
   } else {
     const lcnt = (item.loans || []).length;
     document.getElementById('dm-scan-tech').innerHTML =
@@ -3154,7 +3178,7 @@ async function renderRfidDesk(data) {
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" class="btn btn-sm" onclick="openLoanModalFromRfid()">Form mượn chi tiết</button>
-          <button type="button" class="btn btn-sm" onclick="openRfidCardsModal('${esc(uid)}')">Sửa thông tin thẻ</button>
+          <button type="button" class="btn btn-sm" onclick="openRfidCardsModal(this.dataset.uid)" data-uid="${esc(uid)}">Sửa thông tin thẻ</button>
         </div>
       </div>
 
@@ -3312,8 +3336,8 @@ function renderLoanBorrowersTable() {
       ? `<div><strong>${esc(b.nearest_due_at || '—')}</strong></div><div style="font-size:12px">${dueBadgeHtml(b.nearest_due_label, b.status === 'OVERDUE', b.status === 'DUE_SOON', 'BORROWED')}</div>`
       : `<span style="color:var(--muted);font-size:12px">${esc(b.nearest_due_label)}</span>`;
     const btnHtml = b.uid
-      ? `<button type="button" class="btn btn-sm btn-primary" onclick="openStudentOnDeskByUid('${esc(b.uid)}')">Mở quầy cho bạn này</button>`
-      : `<button type="button" class="btn btn-sm" onclick="filterLoansByBorrower('${esc(b.borrower_name)}')">Xem phiếu</button>`;
+      ? `<button type="button" class="btn btn-sm btn-primary" onclick="openStudentOnDeskByUid(this.dataset.uid)" data-uid="${esc(b.uid)}">Mở quầy cho bạn này</button>`
+      : `<button type="button" class="btn btn-sm" onclick="filterLoansByBorrower(this.dataset.name)" data-name="${esc(b.borrower_name)}">Xem phiếu</button>`;
     return `
       <tr>
         <td><strong>${esc(b.borrower_name || '—')}</strong><div style="font-size:12px;color:var(--muted)">${b.borrower_class ? 'Lớp ' + esc(b.borrower_class) : 'Chưa ghi lớp'}</div></td>
@@ -3542,7 +3566,7 @@ async function openReturnModal(id, title, borrower, borrowImageUrl = '') {
     returnBaselineScanId = scans.length ? scans[0].id : 0;
     document.getElementById('rm-scan-sel').innerHTML =
       '<option value="">-- Tự chọn ảnh quét mới nhất --</option>' +
-      scans.map(s => `<option value="${s.id}">Quét #${s.id} (${esc(s.scanned_at)}) — ${esc((s.ocr_text || '').slice(0, 40))}</option>`).join('');
+      scans.map(s => `<option value="${Number(s.id)}">Quét #${Number(s.id)} (${esc(s.scanned_at)}) — ${esc((s.ocr_text || '').slice(0, 40))}</option>`).join('');
   } catch (e) { returnBaselineScanId = 0; }
   document.getElementById('return-modal').classList.add('open');
   startConveyorReturnWatch();
@@ -3618,8 +3642,8 @@ async function loadRfidCardsList() {
       <td>${esc(it.borrower_class || '')} <span class="mono" style="color:var(--muted)">${esc(it.borrower_code || '')}</span></td>
       <td class="mono">${Number(it.active_loan_count || 0)}</td>
       <td style="white-space:nowrap">
-        <button type="button" class="btn btn-sm" onclick="fillRfidCardForm('${esc(it.uid)}','${esc(it.borrower_name || '')}','${esc(it.borrower_class || '')}','${esc(it.borrower_code || '')}','${esc(it.notes || '')}')">Sửa</button>
-        <button type="button" class="btn btn-sm" onclick="deleteRfidCard('${esc(it.uid)}')">Xóa</button>
+        <button type="button" class="btn btn-sm" onclick="fillRfidCardForm(this.dataset.uid,this.dataset.name,this.dataset.cls,this.dataset.code,this.dataset.notes)" data-uid="${esc(it.uid)}" data-name="${esc(it.borrower_name || '')}" data-cls="${esc(it.borrower_class || '')}" data-code="${esc(it.borrower_code || '')}" data-notes="${esc(it.notes || '')}">Sửa</button>
+        <button type="button" class="btn btn-sm" onclick="deleteRfidCard(this.dataset.uid)" data-uid="${esc(it.uid)}">Xóa</button>
       </td>
     </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">Chưa có thẻ học sinh nào.</td></tr>';
 }
@@ -3683,7 +3707,7 @@ async function loadSchema() {
 
   document.getElementById('schema-grid').innerHTML = d.tables.map(t => `
     <div class="schema-card">
-      <h4><span class="mono">${esc(t.name)}</span><span class="pill">${t.row_count} dòng • ${t.index_count} idx</span></h4>
+      <h4><span class="mono">${esc(t.name)}</span><span class="pill">${Number(t.row_count) || 0} dòng • ${Number(t.index_count) || 0} idx</span></h4>
       <div class="col-tags">${t.columns.map(c => `<span class="col-tag mono ${c.pk ? 'pk' : ''}">${esc(c.name)}:${esc(c.type || 'ANY')}</span>`).join('')}</div>
     </div>`).join('');
 }
@@ -3697,8 +3721,8 @@ async function loadLearned() {
       <td><strong>${esc(x.display_text)}</strong></td>
       <td><span class="badge b-EMPTY">${esc((x.mode_key || 'mode1').toUpperCase())}</span></td>
       <td><span class="badge b-${esc(x.target_bin)}">${esc(BIN_VN[x.target_bin] || x.target_bin)}</span></td>
-      <td class="mono">${x.hits}</td>
-      <td><button class="btn btn-sm btn-danger" onclick="deleteLearned(${x.id})">Xóa</button></td>
+      <td class="mono">${Number(x.hits) || 0}</td>
+      <td><button class="btn btn-sm btn-danger" onclick="deleteLearned(${Number(x.id)})">Xóa</button></td>
     </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px">Chưa có mẫu sách nào được dạy riêng cho AI.</td></tr>';
 }
 async function deleteLearned(id) {
@@ -3830,9 +3854,9 @@ document.addEventListener('click', (e) => {
 
 if (location.hash === '#loans') navTo('loans');
 refreshAll();
-setInterval(() => { pollRfidLatest(false); }, 900);
+setInterval(() => { if (!authBlocked && !document.hidden) pollRfidLatest(false); }, 900);
 setInterval(() => {
-  if (!autoRefresh) return;
+  if (!autoRefresh || authBlocked || document.hidden) return;
   loadDashboard();
   if (document.querySelector('.modal-backdrop.open')) return;
   if (activeView === 'scans' && scansPage === 1) {

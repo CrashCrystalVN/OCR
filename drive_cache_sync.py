@@ -352,6 +352,7 @@ class DriveCacheUploader:
                     row["id"],
                     {"drive_file_id": "", "drive_skipped": "missing_local_file"},
                     merge=True,
+                    mark_reviewed=False,
                 )
                 continue
 
@@ -374,15 +375,8 @@ class DriveCacheUploader:
             if res.get("ok"):
                 base_name = os.path.basename(img_abs)
                 is_protected = base_name in protected
-                deleted = False
-                if delete_local and not is_protected:
-                    try:
-                        os.remove(img_abs)
-                        deleted = True
-                    except OSError:
-                        deleted = False
-
-                db.update_scan_metadata(
+                # 1) Cập nhật DB trước khi xóa ảnh local: nếu DB lỗi thì giữ lại ảnh để retry, tránh mất dữ liệu.
+                updated_meta = db.update_scan_metadata(
                     row["id"],
                     {
                         "drive_file_id": res["file_id"],
@@ -390,11 +384,35 @@ class DriveCacheUploader:
                         "drive_meta_file_id": res.get("meta_file_id", ""),
                         "drive_subfolder": subfolder,
                         "drive_uploaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "local_deleted": deleted,
+                        "local_deleted": False,
                         "protected_by_catalog": is_protected,
                     },
                     merge=True,
+                    mark_reviewed=False,
                 )
+                if not updated_meta:
+                    summary["failed"] += 1
+                    continue
+                protected_now = db.get_protected_image_basenames()
+                is_protected = base_name in protected_now
+                still_exists = db.get_scan_detail(row["id"]) is not None
+                deleted = False
+                if delete_local and not is_protected and still_exists:
+                    # 2) Chỉ xóa local sau khi metadata Drive đã ghi thành công; nếu xóa lỗi thì cập nhật lại cờ.
+                    try:
+                        os.remove(img_abs)
+                        deleted = True
+                    except OSError:
+                        deleted = False
+                    if deleted:
+                        try:
+                            db.update_scan_metadata(row["id"], {"local_deleted": True}, merge=True, mark_reviewed=False)
+                        except Exception:
+                            deleted = False
+                            try:
+                                db.update_scan_metadata(row["id"], {"local_deleted": False}, merge=True, mark_reviewed=False)
+                            except Exception:
+                                _LOG.debug("Không cập nhật lại được cờ local_deleted", exc_info=True)
 
                 with self._lock:
                     self._fail_streak = 0

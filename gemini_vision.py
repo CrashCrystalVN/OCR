@@ -63,11 +63,12 @@ MODEL_FALLBACK_POOL = (
     "gemini-3.8-flash",
 )
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/v1/decisions"
 OPENROUTER_MODELS_LIST_URL = "https://openrouter.ai/api/v1/models"
 DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash-lite"
 DEFAULT_MODE3_OPENROUTER_MODEL = "google/gemma-4-26b-a4b-it"
 DEFAULT_SLIMS_OPENROUTER_MODEL = "google/gemini-3.1-flash-lite"
+DECISION_MIN_CONFIDENCE = 0.55
 SECRETS_FILENAME = "secrets.local.json"
 SECRET_CONFIG_KEYS = (
     "gemini_api_key",
@@ -89,7 +90,63 @@ def secrets_file_for_config(config_path: str = None) -> str:
     """Đường dẫn tệp secrets.local.json nằm cùng thư mục với config.json."""
     path = os.path.abspath(config_path or core.CONFIG_FILE)
     return os.path.join(os.path.dirname(path), SECRETS_FILENAME)
+DECISION_MODELS = (
+    "typesafe/jev-1.14",
+    "google/gemini-decision-1",
+    "~typesafe/jev-latest",
+)
+# Model điều phối chính (mặc định) cho Decisions API — Jev 1.14 rẻ hơn Decision-1 ~58%,
+# Decision-1 vẫn được giữ làm baseline/fallback theo báo cáo đã nộp.
+DEFAULT_DECISION_OPENROUTER_MODEL = "typesafe/jev-1.14"
+DECISION_FALLBACK_MODELS = ("google/gemini-decision-1",)
+
+
+def _is_decision_model(model_name: str) -> bool:
+    m = str(model_name or "").strip().lower()
+    if not m:
+        return False
+    return m in DECISION_MODELS or "gemini-decision-1" in m or "jev-1." in m or "jev-latest" in m
+
+
+def _preferred_decision_model() -> str:
+    return str(os.environ.get("BOOKSORT_DECISION_MODEL") or DEFAULT_DECISION_OPENROUTER_MODEL).strip() or DEFAULT_DECISION_OPENROUTER_MODEL
+
+
+def _resolve_decision_primary(primary: str) -> str:
+    """Chọn model Decisions chính: ưu tiên biến môi trường, đè tem Jev 1.14 cho cấu hình cũ.
+
+    Đặt BOOKSORT_DECISION_MODEL để đổi model chính; đặt BOOKSORT_STRICT_DECISION_MODEL=1
+    để giữ nguyên model người dùng chọn (không override) phục vụ tái lập báo cáo cũ.
+    """
+    p = str(primary or "").strip()
+    if str(os.environ.get("BOOKSORT_STRICT_DECISION_MODEL") or "").strip() == "1":
+        return p or DEFAULT_DECISION_OPENROUTER_MODEL
+    env_model = str(os.environ.get("BOOKSORT_DECISION_MODEL") or "").strip()
+    if env_model:
+        return env_model
+    if not p:
+        return DEFAULT_DECISION_OPENROUTER_MODEL
+    if p.lower() == "google/gemini-decision-1" or p.lower().startswith("google/gemini-decision-1-"):
+        return DEFAULT_DECISION_OPENROUTER_MODEL
+    return p
+
+
+def _decision_model_candidates(primary: str) -> list:
+    """Thứ tự thử model cho Decisions API: model ưu tiên (Jev 1.14) -> model cấu hình -> Decision-1 fallback."""
+    ordered = []
+    for m in (
+        _resolve_decision_primary(primary),
+        str(primary or "").strip(),
+        _preferred_decision_model(),
+        *DECISION_FALLBACK_MODELS,
+    ):
+        if m and _is_decision_model(m) and m not in ordered:
+            ordered.append(m)
+    return ordered or [DEFAULT_DECISION_OPENROUTER_MODEL]
+
+
 OPENROUTER_MODELS = [
+    "typesafe/jev-1.14",
     "google/gemini-decision-1",
     "google/gemini-2.5-flash-lite",
     "google/gemma-4-26b-a4b-it",
@@ -161,6 +218,7 @@ def load_app_config(config_path: str = None) -> dict:
         "cloud_provider": "gemini",
         "openrouter_api_key": "",
         "openrouter_model": DEFAULT_OPENROUTER_MODEL,
+        "decision_model": DEFAULT_DECISION_OPENROUTER_MODEL,
         "slims_openrouter_model": DEFAULT_SLIMS_OPENROUTER_MODEL,
         "google_books_api_key": "",
         "serper_api_key": "",
@@ -218,10 +276,19 @@ def load_app_config(config_path: str = None) -> dict:
     cfg["cloud_provider"] = cp if cp in ("openrouter", "gemini") else "gemini"
     or_mod = str(cfg.get("openrouter_model") or "").strip()
     cfg["openrouter_model"] = or_mod or DEFAULT_OPENROUTER_MODEL
+    dec_mod = str(cfg.get("decision_model") or "").strip()
+    cfg["decision_model"] = dec_mod or DEFAULT_DECISION_OPENROUTER_MODEL
     return cfg
 
 
 def save_app_config(config_path: str, updates: dict, allow_clear_secrets: bool = False) -> dict:
+    """Khóa liên tiến trình trong suốt chu trình đọc-merge-ghi config + secrets."""
+    from booksort.core.io_utils import file_lock
+    with file_lock(config_path or core.CONFIG_FILE):
+        return _save_app_config_unlocked(config_path, updates, allow_clear_secrets=allow_clear_secrets)
+
+
+def _save_app_config_unlocked(config_path: str, updates: dict, allow_clear_secrets: bool = False) -> dict:
     """Gộp cấu hình, tách API key/PIN sang secrets.local.json để config.json không lưu bí mật dạng chữ thường."""
     path = config_path or core.CONFIG_FILE
     merged = load_app_config(path)
@@ -292,6 +359,8 @@ def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> No
         _GEMINI_SESSION.head(OPENROUTER_MODELS_LIST_URL, timeout=4.0)
     except Exception:
         _LOG.debug("Bỏ qua lỗi (%s:289)", __name__, exc_info=True)
+    if str(os.environ.get("BOOKSORT_DISABLE_PREWARM") or "").strip() == "1":
+        return
     try:
         key = (api_key or "").strip()
         mod = (model_name or "").strip()
@@ -310,9 +379,9 @@ def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> No
             "X-Title": "BookSort AI",
         }
         low_m = mod.lower()
-        if "gemini-decision-1" in low_m:
+        if _is_decision_model(low_m):
             dec_payload = {
-                "model": mod,
+                "model": _resolve_decision_primary(mod),
                 "state": "Book cover warmup check: Toan 10",
                 "questions": {
                     "is_book": {"type": "noul", "instructions": "Is this a book?"},
@@ -1396,7 +1465,7 @@ def classify_image_with_openrouter_decision(
     api_key: str,
     mode_key: str = "mode1",
     custom_rules: dict = None,
-    model_name: str = "google/gemini-decision-1",
+    model_name: str = DEFAULT_DECISION_OPENROUTER_MODEL,
     timeout: float = DEFAULT_GEMINI_TIMEOUT,
     roi_mode: str = "auto",
     custom_roi=None,
@@ -1420,7 +1489,7 @@ def classify_image_with_openrouter_decision(
             "crop": None, "box": None, "t_api_ms": 0, "raw_response": "",
         }
     key = keys[0]
-    model = (model_name or "google/gemini-decision-1").strip() or "google/gemini-decision-1"
+    model = (model_name or DEFAULT_DECISION_OPENROUTER_MODEL).strip() or DEFAULT_DECISION_OPENROUTER_MODEL
 
     jpeg_bytes, crop, box = extract_and_encode_roi(
         frame,
@@ -1606,8 +1675,15 @@ def classify_image_with_openrouter_decision(
 
         p_empty = float((ans.get("is_empty") or {}).get("noul") or 0.0)
         p_book = float((ans.get("is_book") or {}).get("noul") or 0.0)
-        # Khóa đầu ra Decision-1: bắt buộc phải có đầy đủ trường cơ bản tối thiểu (grade, subject) khi là sách
-        required_dec_keys = ("grade", "subject")
+        # Khóa đầu ra theo từng mode: chỉ bắt buộc trường mà mode thực sự dùng.
+        # Mode 1/4 chỉ cần grade; mode 2/5 cần subject; mode 6 cần cả hai; mode 3 cần route.
+        required_dec_keys = []
+        if mode_key in ("mode1", "mode4", "mode6"):
+            required_dec_keys.append("grade")
+        if mode_key in ("mode2", "mode5", "mode6"):
+            required_dec_keys.append("subject")
+        if mode_key == "mode3":
+            required_dec_keys.append("route")
         if p_empty < 0.65 and p_book >= 0.40:
             missing_dec = [rk for rk in required_dec_keys if not isinstance(ans.get(rk), dict) or not str((ans.get(rk) or {}).get("choice") or "").strip()]
             if missing_dec:
@@ -1642,6 +1718,25 @@ def classify_image_with_openrouter_decision(
         conf_pub = float(pub_ans.get("confidence") or 0.0)
         lang_val = str(lang_ans.get("choice") or "vi").strip().lower()
         conf_lang = float(lang_ans.get("confidence") or 0.0)
+        conf_rt = float((ans.get("route") or {}).get("confidence") or 0.0)
+
+        # Ngưỡng tự tin: không định tuyến/bác bỏ theo Decision khi bằng chứng quá yếu.
+        if p_empty < 0.65 and p_book >= 0.40:
+            min_conf = DECISION_MIN_CONFIDENCE
+            low_fields = []
+            if mode_key in ("mode1", "mode4", "mode6") and conf_gr < min_conf:
+                low_fields.append(f"grade={grade_val}({conf_gr:.2f})")
+            if mode_key in ("mode2", "mode5", "mode6") and conf_sb < min_conf:
+                low_fields.append(f"subject={subj_val}({conf_sb:.2f})")
+            if mode_key == "mode3" and conf_rt < min_conf:
+                low_fields.append(f"route({conf_rt:.2f})")
+            if low_fields:
+                return {
+                    "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                    "confidence": 0.0, "via": "Decision chưa đủ tự tin",
+                    "error": f"Decision confidence dưới ngưỡng {min_conf:.2f}: {', '.join(low_fields)}",
+                    "crop": crop, "box": box, "t_api_ms": ms, "raw_response": json.dumps(ans, ensure_ascii=False)[:300],
+                }
 
         track_label = ""
         publisher_label = ""
@@ -1736,7 +1831,7 @@ def classify_image_with_openrouter_decision(
                     class_rules=class_rules,
                 )
                 out_bin = res_m6[0] if res_m6 else REJECT_BIN
-                conf = min(conf_gr or 0.85, conf_sb or 0.85)
+                conf = min(conf_gr, conf_sb)
             elif mode_key == "mode2":
                 nat_subjs = {"Toán", "Vật Lí", "Hóa Học", "Sinh Học", "Tin Học", "Công Nghệ"}
                 soc_subjs = {"Ngữ Văn", "Lịch Sử", "Địa Lí", "GDKT & PL", "Tiếng Anh", "GDQP & AN", "HĐTN & HN", "GD Thể Chất"}
@@ -1824,30 +1919,34 @@ def classify_image_with_openrouter(
     t0 = time.time()
     key = (api_key or "").strip()
     model = (model_name or DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
-    if mode_key == "mode3" and "gemini-decision-1" in model.lower() and post_fn is None:
-        # Mode 3 (Tùy chỉnh AI) cần hiểu ngữ nghĩa/màu bìa/NXB chi tiết -> dùng Gemma 4 26B A4B thay cho Decision 1
+    if mode_key == "mode3" and _is_decision_model(model):
+        # Mode 3 (Tùy chỉnh AI) cần hiểu ngữ nghĩa/màu bìa/NXB chi tiết -> luôn dùng Gemma 4 26B A4B thay cho Decision
         model = DEFAULT_MODE3_OPENROUTER_MODEL
-    if "gemini-decision-1" in model.lower():
-        dec_res = classify_image_with_openrouter_decision(
-            frame=frame,
-            api_key=key,
-            mode_key=mode_key,
-            custom_rules=custom_rules,
-            model_name=model,
-            timeout=timeout,
-            roi_mode=roi_mode,
-            custom_roi=custom_roi,
-            default_bin=default_bin,
-            post_fn=post_fn,
-            scan_zone=scan_zone,
-            zone_frac=zone_frac,
-            subject_rules=subject_rules,
-            class_rules=class_rules,
-        )
-        if dec_res.get("ok"):
-            return dec_res
-        # Fallback an toàn sang Qwen 4 nếu Decision gặp 429/5xx
+    if _is_decision_model(model):
+        last_dec = None
+        for dec_model in _decision_model_candidates(model):
+            dec_res = classify_image_with_openrouter_decision(
+                frame=frame,
+                api_key=key,
+                mode_key=mode_key,
+                custom_rules=custom_rules,
+                model_name=dec_model,
+                timeout=timeout,
+                roi_mode=roi_mode,
+                custom_roi=custom_roi,
+                default_bin=default_bin,
+                post_fn=post_fn,
+                scan_zone=scan_zone,
+                zone_frac=zone_frac,
+                subject_rules=subject_rules,
+                class_rules=class_rules,
+            )
+            if dec_res.get("ok"):
+                return dec_res
+            last_dec = dec_res
+        # Fallback an toàn sang Qwen 4 nếu toàn bộ Decision models (Jev/Decision-1) gặp lỗi
         model = "qwen/qwen4-35b-a3b"
+        _ = last_dec
     try:
         timeout_s = float(timeout)
         if not math.isfinite(timeout_s):
@@ -2321,6 +2420,7 @@ def extract_slims_metadata_with_openrouter(
     timeout: float = 25.0,
     post_fn=None,
     grounded_web: bool = False,
+    pre_encoded_jpeg: bytes | None = None,
 ) -> dict:
     """Trích xuất trực tiếp toàn bộ trường biên mục SLiMS từ ảnh bìa sách / trang lưu chiểu qua OpenRouter Vision."""
     t0 = time.time()
@@ -2330,14 +2430,17 @@ def extract_slims_metadata_with_openrouter(
     key = keys[0]
     model = (model_name or DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
 
-    jpeg_bytes, _, _ = extract_and_encode_roi(
-        frame,
-        roi_mode="full",
-        max_dim=768,
-        min_dim=448,
-        jpeg_quality=80,
-        sharpen=True,
-    )
+    if pre_encoded_jpeg:
+        jpeg_bytes = pre_encoded_jpeg
+    else:
+        jpeg_bytes, _, _ = extract_and_encode_roi(
+            frame,
+            roi_mode="full",
+            max_dim=768,
+            min_dim=448,
+            jpeg_quality=80,
+            sharpen=True,
+        )
     if not jpeg_bytes:
         return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Không có ảnh", "error": "Không mã hóa được ảnh"}
 
@@ -2418,6 +2521,7 @@ def extract_slims_metadata_with_gemini(
     timeout: float = 25.0,
     post_fn=None,
     grounded_web: bool = False,
+    pre_encoded_jpeg: bytes | None = None,
 ) -> dict:
     """Trích xuất trực tiếp toàn bộ trường biên mục SLiMS từ ảnh bìa sách / trang lưu chiểu qua Google Gemini Vision."""
     t0 = time.time()
@@ -2427,14 +2531,17 @@ def extract_slims_metadata_with_gemini(
     key = keys[0]
     model = (model_name or DEFAULT_GEMINI_MODEL).strip().replace("models/", "") or DEFAULT_GEMINI_MODEL
 
-    jpeg_bytes, _, _ = extract_and_encode_roi(
-        frame,
-        roi_mode="full",
-        max_dim=768,
-        min_dim=448,
-        jpeg_quality=80,
-        sharpen=True,
-    )
+    if pre_encoded_jpeg:
+        jpeg_bytes = pre_encoded_jpeg
+    else:
+        jpeg_bytes, _, _ = extract_and_encode_roi(
+            frame,
+            roi_mode="full",
+            max_dim=768,
+            min_dim=448,
+            jpeg_quality=80,
+            sharpen=True,
+        )
     if not jpeg_bytes:
         return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Không có ảnh", "error": "Không mã hóa được ảnh"}
 
@@ -2486,6 +2593,20 @@ def extract_slims_metadata_with_gemini(
         return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Lỗi", "error": str(e)}
 
 
+def _decision_verify_for_slims(frame, api_key: str, configured_model: str, timeout: float) -> dict:
+    """Verify lớp bằng Decisions API: ưu tiên Jev 1.14, fallback Decision-1."""
+    for dm in _decision_model_candidates(configured_model):
+        try:
+            res = classify_image_with_openrouter_decision(
+                frame, api_key, "mode1", None, dm, timeout, "full"
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                return res
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi verify Decision model %s", dm, exc_info=True)
+    return {}
+
+
 def extract_slims_metadata(
     frame,
     cfg: dict | None = None,
@@ -2531,29 +2652,44 @@ def extract_slims_metadata(
     dec_pool = None
     if bool(conf.get("slims_use_decision_verify")) and or_key and frame is not None:
         dec_pool = ThreadPoolExecutor(max_workers=1)
+        dec_model = str(conf.get("decision_model") or DEFAULT_DECISION_OPENROUTER_MODEL).strip() or DEFAULT_DECISION_OPENROUTER_MODEL
         fut_dec = dec_pool.submit(
-            classify_image_with_openrouter_decision,
+            _decision_verify_for_slims,
             frame,
             or_key,
-            "mode1",
-            None,
-            "google/gemini-decision-1",
+            dec_model,
             min(float(timeout or 25.0), 8.0),
-            "full",
         )
 
     last_res = {"ok": False, "fields": {}, "t_api_ms": 0, "via": "Chưa có API Key", "error": "Thiếu API Key Cloud"}
-    per_try_timeout = min(float(timeout or 15.0), 12.0) if len(attempts) > 1 else float(timeout or 15.0)
+    total_timeout = max(1.0, float(timeout or 15.0))
+    deadline = time.monotonic() + total_timeout
+    per_provider_cap = total_timeout if len(attempts) <= 1 else min(12.0, max(2.0, total_timeout / len(attempts)))
+    # Encode ảnh 1 lần cho toàn bộ chuỗi provider + retry (tránh resize/JPEG encode lặp lại)
+    pre_jpeg = None
+    if frame is not None and attempts:
+        try:
+            pre_jpeg, _, _ = extract_and_encode_roi(frame, roi_mode="full", max_dim=768, min_dim=448, jpeg_quality=80, sharpen=True)
+        except Exception:
+            pre_jpeg = None
     try:
         for kind, key, mod in attempts:
+            rem = deadline - time.monotonic()
+            if rem <= 0.35:
+                break
+            per_try_timeout = max(0.5, min(per_provider_cap, rem))
             if kind == "gemini":
-                res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web)
+                res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web, pre_encoded_jpeg=pre_jpeg)
                 if grounded_web and not res.get("ok"):
-                    res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=False)
+                    rem2 = deadline - time.monotonic()
+                    if rem2 > 0.8:
+                        res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=min(max(0.8, rem2 * 0.55), rem2, per_provider_cap), grounded_web=False, pre_encoded_jpeg=pre_jpeg)
             else:
-                res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web)
+                res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web, pre_encoded_jpeg=pre_jpeg)
                 if grounded_web and not res.get("ok"):
-                    res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=False)
+                    rem2 = deadline - time.monotonic()
+                    if rem2 > 0.8:
+                        res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=min(max(0.8, rem2 * 0.55), rem2, per_provider_cap), grounded_web=False, pre_encoded_jpeg=pre_jpeg)
             if res.get("ok") and isinstance(res.get("fields"), dict):
                 if fut_dec is not None:
                     try:
@@ -2647,7 +2783,10 @@ def enrich_slims_with_web_search(
         try:
             import book_lookup as _bl
             cache_obj = _bl.get_default_cache()
-            cache_key = f"slims_web::{_bl._norm(str(init.get('title') or ''))}::{_bl._norm(str(init.get('publisher') or ''))}::{_bl._norm(str(init.get('chuong_trinh') or ''))}"
+            cache_key = "slims_web::v2::" + "::".join(
+                _bl._norm(str(init.get(k) or ""))
+                for k in ("title", "publisher", "chuong_trinh", "author", "isbn", "bo_sach", "publish_year")
+            )
             cached_w = cache_obj.get(cache_key)
             if isinstance(cached_w, dict) and cached_w.get("ok") and isinstance(cached_w.get("fields"), dict):
                 return dict(cached_w, via=f"{cached_w.get('via', 'Web')} (Cache)")

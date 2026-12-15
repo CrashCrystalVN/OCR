@@ -13,6 +13,8 @@
   "web_lookup": true,
   "gemini_api_key": "",
   "gemini_model": "gemini-flash-lite-latest",
+  "openrouter_model": "google/gemini-2.5-flash-lite",
+  "decision_model": "typesafe/jev-1.14",
   "gemini_timeout": 10.0,
   "google_books_api_key": "",
   "admin_pin": "",

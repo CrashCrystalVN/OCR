@@ -1,6 +1,6 @@
 # Tóm tắt mã nguồn ESP32-S3 (BookSort AI)
 
-Tài liệu này tổng hợp vị trí các file mã nguồn liên quan đến **ESP32-S3** và tóm tắt chức năng dựa trực tiếp trên mã nguồn hiện có trong workspace `c:\Users\huy83\Downloads\OCR`.
+Tài liệu này tổng hợp vị trí các file mã nguồn liên quan đến **ESP32-S3** và tóm tắt chức năng dựa trực tiếp trên mã nguồn hiện có trong workspace `%USERPROFILE%\Downloads\OCR`.
 
 ---
 
@@ -8,13 +8,13 @@ Tài liệu này tổng hợp vị trí các file mã nguồn liên quan đến 
 
 | Thành phần | Đường dẫn | Vai trò |
 |---|---|---|
-| Firmware chính (ESP32-S3) | `c:\Users\huy83\Downloads\OCR\esp32_firmware\esp32_firmware.ino` | Firmware điều khiển băng tải, 3 cảm biến IR, 2 Servo, còi báo, NVS Flash và giao tiếp Serial (1425 dòng) |
-| Khai báo chân & PWM | `c:\Users\huy83\Downloads\OCR\esp32_firmware\hw_pins.h` | Định nghĩa GPIO pins và thông số LEDC PWM (28 dòng) |
-| Giao thức Serial phía PC | `c:\Users\huy83\Downloads\OCR\booksort\hardware\esp32_protocol.py` | Phân tích dòng trạng thái, sự kiện và phân loại lệnh quan trọng giữa PC và ESP32-S3 (71 dòng) |
-| Công cụ hiệu chỉnh Servo | `c:\Users\huy83\Downloads\OCR\servo_calibrator.py` | Giao diện Tkinter hiệu chỉnh góc nghỉ/góc gạt Servo 1 & 2, đồng bộ `config.json` và gửi `SET_LIMITS` (755 dòng) |
-| Log Serial | `c:\Users\huy83\Downloads\OCR\esp_serial.log` | File ghi log giao tiếp Serial |
-| Bản sao lưu cũ | `c:\Users\huy83\Downloads\OCR\backups\snapshot_pre_opt_20261124\esp32_firmware\esp32_firmware.ino` | Snapshot firmware ngày 2026-11-24 |
-| Bản sao lưu tool Servo | `c:\Users\huy83\Downloads\OCR\backups\snapshot_pre_opt_20261124\servo_calibrator.py` | Snapshot tool hiệu chỉnh Servo ngày 2026-11-24 |
+| Firmware chính (ESP32-S3, V2.8.0) | `%USERPROFILE%\Downloads\OCR\esp32_firmware\esp32_firmware.ino` | Firmware điều khiển băng tải, 3 cảm biến IR, 2 Servo, còi báo, NVS Flash và giao tiếp Serial (1425 dòng) |
+| Khai báo chân & PWM | `%USERPROFILE%\Downloads\OCR\esp32_firmware\hw_pins.h` | Định nghĩa GPIO pins và thông số LEDC PWM (28 dòng) |
+| Giao thức Serial phía PC | `%USERPROFILE%\Downloads\OCR\booksort\hardware\esp32_protocol.py` | Phân tích dòng trạng thái, sự kiện và phân loại lệnh quan trọng giữa PC và ESP32-S3 (71 dòng) |
+| Công cụ hiệu chỉnh Servo | `%USERPROFILE%\Downloads\OCR\servo_calibrator.py` | Giao diện Tkinter hiệu chỉnh góc nghỉ/góc gạt Servo 1 & 2, đồng bộ `config.json` và gửi `SET_LIMITS` (755 dòng) |
+| Log Serial | `%USERPROFILE%\Downloads\OCR\esp_serial.log` | File ghi log giao tiếp Serial |
+| Bản sao lưu cũ | `%USERPROFILE%\Downloads\OCR\backups\snapshot_pre_opt_20261124\esp32_firmware\esp32_firmware.ino` | Snapshot firmware ngày 2026-11-24 |
+| Bản sao lưu tool Servo | `%USERPROFILE%\Downloads\OCR\backups\snapshot_pre_opt_20261124\servo_calibrator.py` | Snapshot tool hiệu chỉnh Servo ngày 2026-11-24 |
 
 ---
 
@@ -40,7 +40,7 @@ Tài liệu này tổng hợp vị trí các file mã nguồn liên quan đến 
 
 - **Phiên bản in ra khi khởi động (`setup()`):** `ESP32-S3 BOOK SORTING V2.7.0 READY (OCR-II + FRONT-DOOR-GPIO10 + OMRON-E3Z + AI-PENDING-FIFO + NVS)`, tốc độ Serial `115200` baud.
 - **Lọc nhiễu cảm biến & RFID:** Debounce có thể cấu hình (`5..200 ms`, mặc định `25 ms`; preset Omron E3Z-LS61 `15 ms` + Active LOW), bắt sườn lên (Rising Edge), khóa mù sau gạt/qua trạm, và đọc thẻ RFID MFRC522 không chặn (`60 ms/lần`, chống lặp UID theo `rfidCooldownMs`).
-- **Hàng đợi FIFO qua từng trạm (`station1Queue` -> `station2Queue`):** Bảo toàn thứ tự vật lý của từng cuốn sách (`1R`, `2R`, `PASS`) khi đi từ Trạm 1 (`GPIO 18`) qua Cảm biến 1 (`GPIO 17`) đến Cảm biến 2 (`GPIO 16`).
+- **Hàng đợi FIFO qua từng trạm (`station1Queue` -> `station2Queue`):** Bảo toàn thứ tự vật lý của từng cuốn sách (`1R`, `2R`, `PASS`) khi đi từ Trạm 1 (`GPIO 18`) qua Cảm biến 1 (`GPIO 17`) đến Cảm biến 2 (`GPIO 15`).
 - **Lưu cấu hình bền vững (Preferences NVS Flash):** Lưu góc đóng/mở mặc định của Servo 1 (`25°` / `125°`) và Servo 2 (`20°` / `85°`), cực tính cảm biến, tốc độ băng tải mặc định (`68`), thời gian giữ tay gạt, độ trễ trạm để không mất cấu hình khi mất điện.
 - **Điều khiển non-blocking trong `loop()`:** Cập nhật đồng thời còi (`updateBuzzer()`), servo (`updateServos()`), deadtime động cơ (`updateConveyorDeadtime()`), đảo chiều trả sách lỗi (`startRejectReverse()`) và xử lý lệnh Serial từ PC (`handleCommand()`).
 
@@ -59,3 +59,11 @@ Tài liệu này tổng hợp vị trí các file mã nguồn liên quan đến 
   - Gạt & qua trạm: `SWEEP_1R` / `SWEEP:1R`, `SWEEP_2R` / `SWEEP:2R`, `PASS_S1:2R`, `PASS_S1:PASS`, `DONE_1R`, `DONE_2R`, `DONE_PASS`
   - Trả sách (`REJECT`): `REJECT_START`, `DONE_REJECT`, `REJECT_STOP_HOLD:...`
   - Trạng thái & cảnh báo: `SENSORS:...` (trạng thái 3 cảm biến, cực tính, trạng thái băng tải, tốc độ...), `STATE:...`, `WARN:...`, `UNKNOWN_CMD:...`
+
+
+## Ghi chú an toàn V2.8.0
+
+- Serial bắt buộc checksum `CMD*XX` (XOR 8-bit), sai in `ERR:BAD_CHECKSUM`.
+- Nút E-stop cứng GPIO13 (INPUT_PULLUP, active LOW), khóa an toàn tới khi nhấn `RESET`.
+- Tự dừng băng tải khi kẹt cảm biến (TR1/1R/2R), mất heartbeat host > 5 giây hoặc nhấn E-stop.
+- Host gửi `PING` mỗi giây để duy trì watchdog.

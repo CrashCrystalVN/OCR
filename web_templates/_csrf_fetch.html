@@ -1,0 +1,26 @@
+<script>
+/* BookSort security: gắn header chống CSRF cho mọi request same-origin tới API. */
+(function () {
+  if (!window.fetch || window.__booksortFetchWrapped) return;
+  window.__booksortFetchWrapped = true;
+  const _origFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    init = init || {};
+    let sameOrigin = false;
+    try {
+      const rawUrl = (typeof input === 'string')
+        ? input
+        : (typeof URL !== 'undefined' && input instanceof URL)
+          ? input.href
+          : (input && input.url) || '';
+      if (rawUrl) sameOrigin = new URL(rawUrl, location.href).origin === location.origin;
+    } catch (_) { sameOrigin = false; }
+    if (sameOrigin) {
+      const headers = new Headers(init.headers || (input && input.headers) || undefined);
+      if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'BookSortAI');
+      init = Object.assign({}, init, { headers: headers });
+    }
+    return _origFetch(input, init);
+  };
+})();
+</script>

@@ -305,6 +305,18 @@ class LibraryDB:
             self._conns.append(conn)
         return conn
 
+    def release_thread_connection(self):
+        """Đóng và gỡ riêng kết nối của thread hiện tại (dùng sau mỗi request Flask)."""
+        conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi đóng kết nối thread", exc_info=True)
+            with self._lock:
+                self._conns = [c for c in self._conns if c is not conn]
+
     def close(self):
         """Đóng toàn bộ kết nối SQLite đang giữ theo thread (dùng khi tắt app hoặc dọn dẹp test)."""
         with self._lock:
@@ -330,6 +342,15 @@ class LibraryDB:
     def _init_schema(self):
         with self.transaction() as conn:
             conn.executescript(SCHEMA_SQL)
+            conn.execute("CREATE TABLE IF NOT EXISTS scan_tombstones (scan_uid TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS book_save_ops ("
+                "op_key TEXT PRIMARY KEY, book_id INTEGER NOT NULL, created_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS dkcb_registry ("
+                "dkcb TEXT PRIMARY KEY, book_id INTEGER, created_at TEXT NOT NULL)"
+            )
             # Nâng cấp tự động không mất dữ liệu (Schema v1 -> v2 -> v3)
             book_cols = {r["name"] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
             for col_name, col_def in (
@@ -495,9 +516,47 @@ class LibraryDB:
                     )
                     """
                 )
+                # Trigger đồng bộ FTS chỉ dùng hàm SQL thuần (không UDF) để mọi connection SQLite
+                # (kể cả công cụ ngoài) đều INSERT/UPDATE/DELETE bảng books được.
+                for trg in ("trg_books_fts_ai", "trg_books_fts_au", "trg_books_fts_ad"):
+                    conn.execute(f"DROP TRIGGER IF EXISTS {trg}")
+                conn.execute(
+                    """
+                    CREATE TRIGGER trg_books_fts_ai AFTER INSERT ON books BEGIN
+                        DELETE FROM books_fts WHERE book_id = NEW.id;
+                        INSERT INTO books_fts(book_id, title, normalized_title, author, publisher, subject, category, description)
+                        VALUES (
+                            NEW.id, COALESCE(NEW.title, ''), lower(COALESCE(NEW.title, '')),
+                            COALESCE(NEW.author, ''), COALESCE(NEW.publisher, ''),
+                            COALESCE(NEW.subject, ''), COALESCE(NEW.category, ''), COALESCE(NEW.description, '')
+                        );
+                    END
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER trg_books_fts_au
+                    AFTER UPDATE OF title, normalized_title, author, publisher, subject, category, description ON books BEGIN
+                        DELETE FROM books_fts WHERE book_id = NEW.id;
+                        INSERT INTO books_fts(book_id, title, normalized_title, author, publisher, subject, category, description)
+                        VALUES (
+                            NEW.id, COALESCE(NEW.title, ''), lower(COALESCE(NEW.title, '')),
+                            COALESCE(NEW.author, ''), COALESCE(NEW.publisher, ''),
+                            COALESCE(NEW.subject, ''), COALESCE(NEW.category, ''), COALESCE(NEW.description, '')
+                        );
+                    END
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER trg_books_fts_ad AFTER DELETE ON books BEGIN
+                        DELETE FROM books_fts WHERE book_id = OLD.id;
+                    END
+                    """
+                )
                 fts_cnt = conn.execute("SELECT COUNT(*) FROM books_fts").fetchone()[0]
                 bk_cnt = conn.execute("SELECT COUNT(*) FROM books").fetchone()[0]
-                if fts_cnt == 0 and bk_cnt > 0:
+                if bk_cnt > 0 and fts_cnt != bk_cnt:
                     self._rebuild_books_fts_conn(conn)
             except sqlite3.OperationalError:
                 _LOG.debug("Bỏ qua lỗi (%s:474)", __name__, exc_info=True)
@@ -807,16 +866,23 @@ class LibraryDB:
             return int(cur.rowcount or 0) > 0
 
     def list_events(self, category: str = "", limit: int = 120) -> list:
+        try:
+            lim_i = int(limit or 120)
+            if lim_i <= 0:
+                lim_i = 120
+            lim = max(1, min(1000, lim_i))
+        except (TypeError, ValueError):
+            lim = 120
         with self.transaction() as conn:
             if category:
                 rows = conn.execute(
                     "SELECT * FROM system_events WHERE category = ? ORDER BY id DESC LIMIT ?",
-                    (category.upper(), int(limit)),
+                    (category.upper(), lim),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT * FROM system_events ORDER BY id DESC LIMIT ?",
-                    (int(limit),),
+                    (lim,),
                 ).fetchall()
             return [dict(r) for r in rows]
 
@@ -1033,7 +1099,9 @@ class LibraryDB:
         if not title:
             raise ValueError("Tên sách (title) không được để trống")
         isbn_val = data.get("isbn", existing["isbn"])
-        isbn = str(isbn_val or "").strip() or None
+        isbn = re.sub(r"[^0-9Xx]", "", str(isbn_val or "").strip()).upper() or None
+        if isbn is None and existing.get("isbn"):
+            isbn = str(existing["isbn"]).strip() or None
         total_copies = max(0, _safe_int(data.get("total_copies", existing["total_copies"]), existing["total_copies"]))
         avail_copies = max(0, min(total_copies, _safe_int(data.get("available_copies", existing["available_copies"]), existing["available_copies"])))
         price_vnd = _safe_int(data.get("price_vnd", existing["price_vnd"]), None)
@@ -1051,7 +1119,7 @@ class LibraryDB:
                     subject=?, grade=?, category=?, price_vnd=?, currency=?, default_bin=?,
                     ppdvn_verified=?, total_copies=?, available_copies=?, condition_summary=?,
                     description=?, page_count=?, language=?, target_audience=?, key_topics=?,
-                    notes=?, updated_at=?
+                    notes=?, shelf_location=?, slims_json=?, updated_at=?
                 WHERE id=?
                 """,
                 (
@@ -1077,6 +1145,10 @@ class LibraryDB:
                     str(data.get("target_audience", existing.get("target_audience", "")) or "").strip(),
                     str(kt or "").strip(),
                     str(data.get("notes", existing["notes"]) or "").strip(),
+                    str(data.get("shelf_location", existing.get("shelf_location", "")) or "").strip(),
+                    (json.dumps(data.get("slims_json"), ensure_ascii=False)
+                     if isinstance(data.get("slims_json"), (dict, list))
+                     else str(data.get("slims_json", existing.get("slims_json", "{}")) or "{}")),
                     now_str(),
                     int(book_id),
                 ),
@@ -1092,6 +1164,17 @@ class LibraryDB:
         if not existing:
             return False
         with self.transaction() as conn:
+            open_n = conn.execute(
+                "SELECT COUNT(*) FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE')",
+                (int(book_id),),
+            ).fetchone()[0]
+            if open_n:
+                raise ValueError(f"Không thể xóa đầu sách đang có {open_n} phiếu mượn mở")
+            hist_n = conn.execute(
+                "SELECT COUNT(*) FROM loans WHERE book_id = ?", (int(book_id),)
+            ).fetchone()[0]
+            if hist_n:
+                raise ValueError("Không thể xóa đầu sách đã có lịch sử mượn; hãy giữ lại để bảo toàn dữ liệu")
             try:
                 conn.execute("DELETE FROM books_fts WHERE book_id = ?", (int(book_id),))
             except sqlite3.OperationalError:
@@ -1240,11 +1323,15 @@ class LibraryDB:
             row = conn.execute("SELECT * FROM scans WHERE id = ?", (int(scan_id),)).fetchone()
             if not row:
                 return None
+            old_exp = str(row["expected_bin"] or "").strip().upper()
+            was_verified = bool(row["verified"])
             conn.execute(
                 "UPDATE scans SET expected_bin = ?, verified = 1 WHERE id = ?",
                 (exp, int(scan_id)),
             )
-            if teach and (row["ocr_text"] or "").strip():
+            # Xác nhận lặp lại cùng nhãn không được cộng dồn thống kê/mẫu học nhiều lần
+            repeat_same = bool(teach and was_verified and old_exp == exp)
+            if teach and not repeat_same and (row["ocr_text"] or "").strip():
                 mk = str(row["mode_key"] or "mode1").strip() or "mode1"
                 ck = _compact_pattern_key(row["ocr_text"])
                 if len(ck) >= 3:
@@ -1268,7 +1355,16 @@ class LibraryDB:
 
     def delete_scan(self, scan_id: int) -> bool:
         with self.transaction() as conn:
+            row = conn.execute("SELECT scan_uid FROM scans WHERE id = ?", (int(scan_id),)).fetchone()
+            if not row:
+                return False
+            uid = str(row["scan_uid"] or "").strip()
             cur = conn.execute("DELETE FROM scans WHERE id = ?", (int(scan_id),))
+            if cur.rowcount > 0 and uid:
+                conn.execute(
+                    "INSERT OR REPLACE INTO scan_tombstones(scan_uid, deleted_at) VALUES (?, ?)",
+                    (uid, now_str()),
+                )
             return cur.rowcount > 0
 
     def get_scan_detail(self, scan_id: int) -> dict | None:
@@ -1295,7 +1391,28 @@ class LibraryDB:
             item["linked_book"] = linked_book
             return item
 
-    def update_scan_metadata(self, scan_id: int, metadata: dict, merge: bool = False) -> dict | None:
+    def get_book_by_save_op(self, op_key: str) -> dict | None:
+        key = str(op_key or "").strip()
+        if not key:
+            return None
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT b.* FROM book_save_ops o JOIN books b ON b.id = o.book_id WHERE o.op_key = ?",
+                (key,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def link_book_save_op(self, op_key: str, book_id: int) -> None:
+        key = str(op_key or "").strip()
+        if not key:
+            return
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO book_save_ops(op_key, book_id, created_at) VALUES (?, ?, ?)",
+                (key, int(book_id), now_str()),
+            )
+
+    def update_scan_metadata(self, scan_id: int, metadata: dict, merge: bool = False, mark_reviewed: bool = True) -> dict | None:
         with self.transaction() as conn:
             row = conn.execute("SELECT metadata_json, book_id FROM scans WHERE id = ?", (int(scan_id),)).fetchone()
             if not row:
@@ -1315,10 +1432,27 @@ class LibraryDB:
                         final_meta[k] = _safe_int(v, None)
                     else:
                         final_meta[k] = v
-                final_meta["edited_by_reviewer"] = True
+                if mark_reviewed:
+                    final_meta["edited_by_reviewer"] = True
+                    final_meta["reviewed_at"] = now_str()
+                    final_meta["reviewed_source"] = str((metadata or {}).get("reviewed_source") or "web")
                 final_meta["updated_at"] = now_str()
             else:
+                try:
+                    old_meta = json.loads(row["metadata_json"] or "{}")
+                    if not isinstance(old_meta, dict):
+                        old_meta = {}
+                except Exception:
+                    old_meta = {}
                 final_meta = dict(metadata or {})
+                # Làm giàu hồ sơ không được xóa liên kết lưu trữ ảnh/cờ kiểm duyệt đã có
+                for preserve_k in (
+                    "drive_file_id", "drive_url", "drive_meta_file_id", "drive_subfolder",
+                    "drive_uploaded_at", "drive_skipped", "local_deleted", "protected_by_catalog",
+                    "edited_by_reviewer", "reviewed_at", "reviewed_source",
+                ):
+                    if not final_meta.get(preserve_k) and old_meta.get(preserve_k) not in (None, ""):
+                        final_meta[preserve_k] = old_meta[preserve_k]
 
             conn.execute(
                 "UPDATE scans SET metadata_json = ? WHERE id = ?",
@@ -1713,7 +1847,8 @@ class LibraryDB:
         publisher_str = str(ov.get("publisher") or meta.get("publisher") or "").strip()
         cats = meta.get("categories") or []
         cat_str = ", ".join(cats) if isinstance(cats, list) else str(cats)
-        isbn = str(ov.get("isbn") or meta.get("isbn") or "").strip() or None
+        isbn_raw = str(ov.get("isbn") or meta.get("isbn") or "").strip()
+        isbn = re.sub(r"[^0-9Xx]", "", isbn_raw).upper() or None
         img_abs = self._resolve_scan_image_abs(detail.get("image_path") or "")
         cover_phash = detail.get("cover_phash") or (bcc.compute_cover_phash(img_abs) if img_abs else "")
 
@@ -1783,6 +1918,10 @@ class LibraryDB:
                             continue
                         # Nếu cả 2 đều có NXB và KHÁC nhau -> 2 ấn bản khác NXB -> KHÔNG gộp!
                         if npub and cp and npub != cp and (npub not in cp and cp not in npub):
+                            continue
+                        # Không gộp hai ấn bản có ISBN hợp lệ khác nhau
+                        c_isbn = re.sub(r"[^0-9Xx]", "", str(c.get("isbn") or "").strip()).upper()
+                        if isbn and c_isbn and c_isbn != isbn:
                             continue
                         # Nếu cả 2 đều có pHash ảnh bìa và khoảng cách Hamming > 18 -> KHÁC bìa -> KHÔNG gộp!
                         c_phash = c.get("cover_phash") or ""
@@ -2466,8 +2605,14 @@ class LibraryDB:
                     with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as f:
                         rows = list(csv.DictReader(f))
                     with self.transaction() as conn:
+                        tombstones = {
+                            str(tr["scan_uid"] or "").strip()
+                            for tr in conn.execute("SELECT scan_uid FROM scan_tombstones").fetchall()
+                        }
                         for idx, r in enumerate(rows, 1):
                             uid = (r.get("scan_uid") or r.get("scan_id") or f"csv_{idx}_{r.get('time', '')}").strip()
+                            if uid in tombstones:
+                                continue
                             conf = _safe_float(r.get("ocr_conf"), 0.0)
                             if conf > 1.0:
                                 conf /= 100.0
