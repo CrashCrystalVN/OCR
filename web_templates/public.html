@@ -1117,14 +1117,24 @@ async function loadCatalog() {
     grade: document.getElementById('pub-grade').value,
     available: document.getElementById('pub-avail').value,
   });
+  function isLowInfoBook(it) {
+    if (!it || it.source_type !== 'newly_scanned') return false;
+    const noCover = !String(it.pdf_cover_url || '').trim();
+    const noAuthor = !it.author || it.author === 'Chưa cập nhật tác giả';
+    const noPub = !it.publisher || it.publisher === 'Chưa cập nhật NXB';
+    return noCover && noAuthor && noPub;
+  }
+
   try {
     const r = await fetch('/api/public/catalog?' + params.toString(), {cache: 'no-store'});
     const d = await r.json();
-    catalogItems = d.items || [];
+    catalogItems = (d.items || []).filter(it => !isLowInfoBook(it));
 
-    document.getElementById('st-titles').textContent = d.stats.total_titles;
-    document.getElementById('st-avail').textContent = d.stats.available_copies;
-    document.getElementById('st-copies-pill').textContent = `${d.stats.total_copies} bản sách`;
+    const totCopies = catalogItems.reduce((s, it) => s + Number(it.total_copies || 0), 0);
+    const availCopies = catalogItems.reduce((s, it) => s + Number(it.available_copies || 0), 0);
+    document.getElementById('st-titles').textContent = catalogItems.length;
+    document.getElementById('st-avail').textContent = availCopies;
+    document.getElementById('st-copies-pill').textContent = `${totCopies} bản sách`;
     document.getElementById('result-count-pill').textContent = `${catalogItems.length} đầu sách phù hợp`;
 
     const dym = document.getElementById('dym-bar');
@@ -1186,7 +1196,7 @@ function renderBookGrid() {
       badge = 'SÁCH BÀI TẬP';
       bg = 'linear-gradient(155deg, #B45309, #1E293B 75%)';
       top = '#FBBF24';
-    } else if (sLow.includes('truyện') || tLow.includes('truyện') || tLow.includes('tập truyện') || b.grade === 'Khác') {
+    } else if (sLow.includes('truyện') || tLow.includes('truyện') || tLow.includes('tập truyện') || !sLow || sLow === 'khác & truyện') {
       badge = 'TRUYỆN & VĂN HỌC';
       bg = 'linear-gradient(155deg, #4C1D95, #312E81 60%, #1E1B4B)';
       top = '#C084FC';
@@ -1194,7 +1204,7 @@ function renderBookGrid() {
     const gradeTxt = b.grade && b.grade !== 'Khác' ? ' • Lớp ' + esc(b.grade) : '';
     return `<div class="cover-fallback" style="background:${bg};border-top-color:${top}">
       <div style="font-size:10px;font-weight:700;opacity:.92;letter-spacing:.6px">${badge}</div>
-      <div style="font-weight:800;font-size:13.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(b.title)}</div>
+      <div style="font-weight:800;font-size:13.5px;line-height:1.35;text-transform:capitalize;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(b.title)}</div>
       <div style="font-size:10px;opacity:.78">${esc(b.subject)}${gradeTxt}</div>
     </div>`;
   }
@@ -1207,7 +1217,7 @@ function renderBookGrid() {
       if (!t || t.length < 3 || t.toLowerCase() === 'khác & truyện') return;
       queue.push({ b, idx });
     });
-    const batch = queue.slice(0, 12);
+    const batch = queue.slice(0, 24);
     if (!batch.length) return;
 
     async function fetchOne(entry) {

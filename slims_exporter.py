@@ -508,7 +508,7 @@ def match_scanned_book_to_invoice(ocr_text: str, items: list[dict] | None = None
     """
     if not ocr_text or not str(ocr_text).strip():
         return None
-    cand_items = items if items is not None else INVOICE_00013695_ITEMS
+    cand_items = items if items is not None else []
     q = _match_signature(ocr_text)
     if not q["subj"] or q["is_sbt"]:
         return None
@@ -565,8 +565,8 @@ def build_slims_from_invoice(
       - biblio_rows: mỗi đầu sách 1 dòng (kèm Mã ĐKCB đầu tiên và Mã Đoạn GK00001-GK00009)
       - dkcb_rows:   mỗi bản sách cá biệt 1 dòng (GK00001 .. GK01153)
     """
-    hdr = header or INVOICE_00013695_HEADER
-    inv_items = items if items is not None else INVOICE_00013695_ITEMS
+    hdr = header or {}
+    inv_items = items if items is not None else []
     prefix = str(hdr.get("dkcb_prefix") or "GK")
     cur_num = int(start_dkcb)
 
@@ -679,8 +679,8 @@ def build_slims_from_db(
     Xuất dữ liệu chuẩn SLiMS từ các cuốn sách đã quét/lưu trong LibraryDB (books + scans hợp lệ),
     tự động đối chiếu và bổ sung Giá Bìa, Số Chứng từ, Ngày Chứng từ, Nhà C. cấp từ hóa đơn nếu khớp.
     """
-    hdr = invoice_header or INVOICE_00013695_HEADER
-    inv_items = invoice_items if invoice_items is not None else INVOICE_00013695_ITEMS
+    hdr = invoice_header or {}
+    inv_items = invoice_items if invoice_items is not None else []
     prefix = str(hdr.get("dkcb_prefix") or "GK")
     cur_num = int(start_dkcb)
 

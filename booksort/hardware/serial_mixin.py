@@ -58,20 +58,33 @@ class SerialHardwareMixin:
 
         def _open_worker():
             try:
-                ser = serial.Serial(port, baud, timeout=0.2, write_timeout=0.5)
+                ser = serial.Serial()
+                ser.port = port
+                ser.baudrate = baud
+                ser.timeout = 0.2
+                ser.write_timeout = 0.5
+                ser.dtr = True
+                ser.rts = False
+                ser.open()
                 if getattr(self, "_closing", False) or seq != getattr(self, "_serial_connect_seq", seq):
                     try:
                         ser.close()
                     except Exception:
                         _LOG.debug("Bỏ qua lỗi (%s:63)", __name__, exc_info=True)
                     return
+                reader_done = threading.Event()
+                events_map = getattr(self, "_serial_reader_events", None)
+                if not isinstance(events_map, dict):
+                    events_map = {}
+                    self._serial_reader_events = events_map
+                events_map[id(ser)] = reader_done
                 with self.ser_lock:
                     self.ser = ser
                 self._serial_connecting = False
                 self._serial_tx_fail_streak = 0
                 self.ui_q.put(("esp_pill", (f"ESP32: {port}", C_EMERALD, True)))
                 self.log_esp(f"Đã kết nối {port} @ {baud}")
-                threading.Thread(target=self._serial_reader, args=(ser,), daemon=True).start()
+                threading.Thread(target=self._serial_reader, args=(ser, reader_done), daemon=True).start()
                 time.sleep(0.3)
                 if not getattr(self, "_closing", False) and seq == getattr(self, "_serial_connect_seq", seq):
                     with self.ser_lock:
@@ -107,30 +120,47 @@ class SerialHardwareMixin:
             if drained_none:
                 tx_q.put(None)
         if ser:
-            def _close_bg(s):
+            events_map = getattr(self, "_serial_reader_events", None)
+            reader_done = events_map.pop(id(ser), None) if isinstance(events_map, dict) else None
+
+            def _close_bg(s, ev):
+                try:
+                    if hasattr(s, "cancel_read"):
+                        s.cancel_read()
+                except Exception:
+                    _LOG.debug("Bỏ qua lỗi (%s:cancel_read)", __name__, exc_info=True)
                 try:
                     if hasattr(s, "cancel_write"):
                         s.cancel_write()
                 except Exception:
                     _LOG.debug("Bỏ qua lỗi (%s:112)", __name__, exc_info=True)
+                if ev is not None:
+                    try:
+                        ev.wait(0.35)
+                    except Exception:
+                        pass
                 try:
                     s.close()
                 except Exception:
                     _LOG.debug("Bỏ qua lỗi (%s:116)", __name__, exc_info=True)
 
-            threading.Thread(target=_close_bg, args=(ser,), daemon=True).start()
+            threading.Thread(target=_close_bg, args=(ser, reader_done), daemon=True).start()
         self.ui_q.put(("esp_pill", ("ESP32: Chưa kết nối", C_ROSE, False)))
 
-    def _serial_reader(self, ser):
-        while True:
-            try:
-                if not ser.is_open:
+    def _serial_reader(self, ser, reader_done=None):
+        try:
+            while True:
+                try:
+                    if not ser.is_open:
+                        break
+                    line = ser.readline().decode("utf-8", errors="ignore").strip()
+                    if line:
+                        self._on_esp_line(line)
+                except Exception:
                     break
-                line = ser.readline().decode("utf-8", errors="ignore").strip()
-                if line:
-                    self._on_esp_line(line)
-            except Exception:
-                break
+        finally:
+            if reader_done is not None:
+                reader_done.set()
         self.ui_q.put(("serial_closed", ser))
 
     def _play_pc_alarm(self, kind: str = "siren") -> bool:
@@ -255,6 +285,11 @@ class SerialHardwareMixin:
                 ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_SENSOR_JAM", dbg, {"sensor": sname})
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:254)", __name__, exc_info=True)
+        elif clean in ("DOOR:OPEN", "DOOR:CLOSED"):
+            is_open = (clean == "DOOR:OPEN")
+            self._door_is_open = is_open
+            self.log_esp(f"[Cửa trước] Trạng thái cửa: {'MỞ' if is_open else 'ĐÓNG'}")
+            self.ui_q.put(("door_state", {"open": is_open}))
         elif clean.startswith("RFID:"):
             uid = clean.split(":", 1)[1].strip().upper()
             if uid:
@@ -265,7 +300,7 @@ class SerialHardwareMixin:
                 self.ui_q.put(("rfid_scan", {"uid": uid, "ts": ts_now}))
                 try:
                     ldb.get_db().log_event(
-                        "INFO", "HARDWARE", "RFID_SCAN",
+                        "INFO", "RFID", "RFID_TAP",
                         f"Quét thẻ RFID UID={uid}", {"uid": uid},
                     )
                 except Exception:
@@ -341,6 +376,17 @@ class SerialHardwareMixin:
                             }
                     except Exception:
                         _LOG.debug("Bỏ qua lỗi (%s:rfid)", __name__, exc_info=True)
+                elif part.startswith("DOOR:"):
+                    try:
+                        dvals = [x.strip() for x in part[5:].split(",")]
+                        if len(dvals) >= 3:
+                            hw_info["door"] = {
+                                "open": dvals[0].upper() == "OPEN",
+                                "close": int(dvals[1]),
+                                "open_angle": int(dvals[2]),
+                            }
+                    except Exception:
+                        _LOG.debug("Bỏ qua lỗi (%s:door)", __name__, exc_info=True)
                 elif part.startswith("Q:"):
                     qv = part[2:].split(",")
                     if len(qv) >= 2:
@@ -417,7 +463,10 @@ class SerialHardwareMixin:
                     streak = int(getattr(self, "_serial_tx_fail_streak", 0)) + 1
                     self._serial_tx_fail_streak = streak
                     if streak == 2:
-                        self.log_esp("[CẢNH BÁO] Cổng Serial bị nghẽn ghi (kiểm tra cờ USB CDC / cáp ESP32)")
+                        self.log_esp(
+                            "[CẢNH BÁO] Cổng Serial bị nghẽn ghi "
+                            "(ESP32-S3: hãy bật Tools -> USB CDC On Boot: Enabled trong Arduino IDE rồi nạp lại esp32_firmware.ino)"
+                        )
                     if is_crit:
                         rep = core.dbglog.report_hardware_error("ERR_HW_SERIAL_WRITE_FAIL", detail=f"Mất lệnh {cmd_s} sau {max_attempts} lần thử")
                         self.log_esp(rep["formatted"])

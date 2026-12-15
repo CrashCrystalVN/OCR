@@ -1952,7 +1952,7 @@ class ModernBookSortApp(
         srow.pack(fill="x", padx=14, pady=10)
         srow.grid_columnconfigure((0, 1, 2), weight=1)
         self.s_pills = {}
-        for idx, (k, lbl) in enumerate([("s0", "Trạm 1\nGPIO 18"), ("s1", "Ngăn 1 (1R)\nGPIO 17"), ("s2", "Ngăn 2 (2R)\nGPIO 16")]):
+        for idx, (k, lbl) in enumerate([("s0", "Trạm 1\nGPIO 18"), ("s1", "Ngăn 1 (1R)\nGPIO 17"), ("s2", "Ngăn 2 (2R)\nGPIO 15")]):
             p = ctk.CTkLabel(srow, text=lbl, height=58, corner_radius=12,
                              fg_color=C_SURFACE, text_color=C_MUTED,
                              font=ctk.CTkFont("Segoe UI", 11, "bold"))
@@ -2079,26 +2079,191 @@ class ModernBookSortApp(
                       command=self._save_sensor_delays).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         ctk.CTkFrame(c4, height=1, fg_color=C_BORDER).pack(fill="x", padx=14, pady=(2, 8))
-        self.rfid_status_lbl = ctk.CTkLabel(
-            c4, text="RFID MFRC522: Chờ ESP32 | UID: —",
+        self.door_status_lbl = ctk.CTkLabel(
+            c4, text="Cửa trước (GPIO 10): Đang đóng",
             font=ctk.CTkFont("Consolas", 11, "bold"), text_color=C_MUTED, anchor="w",
         )
-        self.rfid_status_lbl.pack(fill="x", padx=14, pady=(0, 6))
-        rfid_btns = ctk.CTkFrame(c4, fg_color="transparent")
-        rfid_btns.pack(fill="x", padx=14, pady=(0, 12))
-        rfid_btns.grid_columnconfigure((0, 1, 2), weight=1)
+        self.door_status_lbl.pack(fill="x", padx=14, pady=(0, 6))
+        door_btns = ctk.CTkFrame(c4, fg_color="transparent")
+        door_btns.pack(fill="x", padx=14, pady=(0, 12))
+        door_btns.grid_columnconfigure((0, 1, 2), weight=1)
         ctk.CTkButton(
-            rfid_btns, text="Bật RFID", width=0, corner_radius=9, fg_color=C_SURFACE,
-            hover_color=C_HOVER, command=lambda: (self.send_cmd("RFID:ON"), self.send_cmd("STATUS")),
+            door_btns, text="Mở cửa", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: self.send_cmd("DOOR_OPEN"),
         ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
         ctk.CTkButton(
-            rfid_btns, text="Tắt RFID", width=0, corner_radius=9, fg_color=C_SURFACE,
-            hover_color=C_HOVER, command=lambda: (self.send_cmd("RFID:OFF"), self.send_cmd("STATUS")),
+            door_btns, text="Đóng cửa", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: self.send_cmd("DOOR_CLOSE"),
         ).grid(row=0, column=1, sticky="ew", padx=3)
         ctk.CTkButton(
-            rfid_btns, text="Khởi tạo lại", width=0, corner_radius=9, fg_color=C_SURFACE,
-            hover_color=C_HOVER, command=lambda: (self.send_cmd("RFID_REINIT"), self.send_cmd("STATUS")),
+            door_btns, text="Mở 3s tự đóng", width=0, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, command=lambda: self.send_cmd("DOOR_OPEN:3000"),
         ).grid(row=0, column=2, sticky="ew", padx=(4, 0))
+        ctk.CTkButton(
+            c4, text="Quản lý Thẻ Học Sinh RFID...", height=34, corner_radius=9, fg_color=C_INDIGO,
+            hover_color=C_INDIGO_H, font=ctk.CTkFont("Segoe UI", 12, "bold"),
+            command=self._open_rfid_manager_popup,
+        ).pack(fill="x", padx=14, pady=(0, 6))
+        ctk.CTkButton(
+            c4, text="Mở Quầy Mượn – Trả (Web)", height=32, corner_radius=9, fg_color=C_SURFACE,
+            hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 12, "bold"),
+            command=self._open_loans_web_desk,
+        ).pack(fill="x", padx=14, pady=(0, 12))
+
+    def _open_loans_web_desk(self):
+        import webbrowser
+        try:
+            import dashboard_server
+            url = dashboard_server.ensure_dashboard_running(open_browser=False)
+            webbrowser.open(f"{url}/#loans")
+        except Exception:
+            webbrowser.open("http://127.0.0.1:8080/#loans")
+
+    def _open_rfid_manager_popup(self):
+        existing = getattr(self, "_rfid_mgr_win", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            existing.focus_force()
+            return
+
+        win = ctk.CTkToplevel(self.root)
+        win.title("Quản lý Thẻ Học Sinh RFID (MFRC522)")
+        win.geometry("920x560")
+        win.configure(fg_color=C_BG)
+        win.lift()
+        win.focus_force()
+        self._rfid_mgr_win = win
+
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=14, pady=12)
+        body.grid_columnconfigure(0, weight=5)
+        body.grid_columnconfigure(1, weight=6)
+        body.grid_rowconfigure(0, weight=1)
+
+        form_card = ctk.CTkFrame(body, fg_color=C_CARD, corner_radius=12, border_width=1, border_color=C_BORDER)
+        form_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        ctk.CTkLabel(
+            form_card, text="Đăng ký / Sửa Thẻ Học Sinh (Quẹt thẻ tự điền UID)",
+            font=ctk.CTkFont("Segoe UI", 13, "bold"), text_color=C_TEXT,
+        ).pack(anchor="w", padx=14, pady=(12, 8))
+
+        uid_var = ctk.StringVar(value=getattr(self, "last_rfid_uid", "") or "")
+        name_var = ctk.StringVar()
+        class_var = ctk.StringVar()
+        code_var = ctk.StringVar()
+        notes_var = ctk.StringVar()
+
+        def _add_row(lbl_txt, var_obj, placeholder=""):
+            r = ctk.CTkFrame(form_card, fg_color="transparent")
+            r.pack(fill="x", padx=14, pady=5)
+            ctk.CTkLabel(r, text=lbl_txt, width=135, anchor="w", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=C_MUTED).pack(side="left")
+            ent = ctk.CTkEntry(r, textvariable=var_obj, placeholder_text=placeholder, height=32, corner_radius=8)
+            ent.pack(side="left", fill="x", expand=True)
+            return ent
+
+        _add_row("UID thẻ RFID:", uid_var, "Quẹt thẻ hoặc nhập UID (vd A1B2C3D4)")
+        _add_row("Họ tên học sinh *:", name_var, "Vd: Nguyễn Văn A")
+        _add_row("Lớp:", class_var, "Vd: 10/3")
+        _add_row("Mã học sinh / thẻ:", code_var, "Vd: HS10301 (để trống lấy UID)")
+        _add_row("Ghi chú:", notes_var, "")
+
+        status_lbl = ctk.CTkLabel(form_card, text="Sẵn sàng — chạm thẻ học sinh lên đầu đọc MFRC522.", font=ctk.CTkFont("Segoe UI", 11), text_color=C_SKY, anchor="w", wraplength=340)
+        status_lbl.pack(fill="x", padx=14, pady=(10, 6))
+
+        list_card = ctk.CTkFrame(body, fg_color=C_CARD, corner_radius=12, border_width=1, border_color=C_BORDER)
+        list_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        list_card.grid_rowconfigure(1, weight=1)
+        list_card.grid_columnconfigure(0, weight=1)
+
+        top_bar = ctk.CTkFrame(list_card, fg_color="transparent")
+        top_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        search_var = ctk.StringVar()
+        ctk.CTkEntry(top_bar, textvariable=search_var, placeholder_text="Tìm theo UID, tên học sinh, lớp, mã HS...", height=30, corner_radius=8).pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        tags_box = ctk.CTkTextbox(list_card, font=ctk.CTkFont("Consolas", 11), fg_color=C_BG, text_color=C_TEXT, corner_radius=8)
+        tags_box.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        tags_box.configure(state="disabled")
+
+        def _refresh_list():
+            items = ldb.get_db().list_rfid_tags(q=search_var.get(), tag_type="borrower", limit=200)
+            tags_box.configure(state="normal")
+            tags_box.delete("1.0", "end")
+            if not items:
+                tags_box.insert("1.0", "Chưa có thẻ học sinh nào được đăng ký.\nHãy quẹt thẻ hoặc nhập UID ở cột bên trái rồi bấm 'Lưu thẻ học sinh'.")
+            else:
+                lines = [f"Tổng: {len(items)} thẻ học sinh RFID", "=" * 54]
+                for it in items:
+                    cnt = int(it.get("active_loan_count") or 0)
+                    b_code = it.get("borrower_code") or it["uid"]
+                    lines.append(
+                        f"[{it['uid']}] {it.get('borrower_name') or '—'} | Lớp: {it.get('borrower_class') or '—'} | Mã: {b_code} | Đang mượn: {cnt} cuốn"
+                    )
+                tags_box.insert("1.0", "\n".join(lines))
+            tags_box.configure(state="disabled")
+
+        def _save_tag():
+            u = uid_var.get().strip().upper()
+            bname = name_var.get().strip()
+            if not u:
+                status_lbl.configure(text="Vui lòng nhập hoặc quẹt UID thẻ RFID!", text_color=C_ROSE)
+                return
+            if not bname:
+                status_lbl.configure(text="Vui lòng nhập họ tên học sinh!", text_color=C_ROSE)
+                return
+            try:
+                ldb.get_db().upsert_rfid_tag(
+                    uid=u,
+                    tag_type="borrower",
+                    borrower_name=bname,
+                    borrower_class=class_var.get().strip(),
+                    borrower_code=code_var.get().strip(),
+                    notes=notes_var.get().strip(),
+                )
+                status_lbl.configure(text=f"Đã lưu thẻ học sinh [{u}] — {bname}!", text_color=C_EMERALD)
+                _refresh_list()
+            except Exception as exc:
+                status_lbl.configure(text=f"Lỗi lưu thẻ: {exc}", text_color=C_ROSE)
+
+        def _delete_tag():
+            u = uid_var.get().strip().upper()
+            if not u:
+                return
+            if ldb.get_db().delete_rfid_tag(u):
+                status_lbl.configure(text=f"Đã xóa thẻ [{u}].", text_color=C_AMBER)
+                _refresh_list()
+            else:
+                status_lbl.configure(text=f"Không tìm thấy thẻ [{u}] để xóa.", text_color=C_MUTED)
+
+        def _on_tap_fill(t_uid: str, tag_info):
+            if not win.winfo_exists():
+                return
+            uid_var.set(t_uid)
+            if isinstance(tag_info, dict) and tag_info.get("tag_type") == "borrower":
+                name_var.set(tag_info.get("borrower_name") or "")
+                class_var.set(tag_info.get("borrower_class") or "")
+                code_var.set(tag_info.get("borrower_code") or "")
+                notes_var.set(tag_info.get("notes") or "")
+                cnt = int(tag_info.get("active_loan_count") or 0)
+                status_lbl.configure(text=f"Đã nhận diện thẻ [{t_uid}] — Đang mượn {cnt} cuốn!", text_color=C_EMERALD)
+            else:
+                status_lbl.configure(text=f"Thẻ học sinh mới [{t_uid}] — nhập họ tên rồi bấm 'Lưu thẻ học sinh'.", text_color=C_SKY)
+
+        self._rfid_mgr_on_tap = _on_tap_fill
+
+        btn_row = ctk.CTkFrame(form_card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=14, pady=(4, 12))
+        btn_row.grid_columnconfigure((0, 1), weight=1)
+        ctk.CTkButton(btn_row, text="Lưu thẻ học sinh", height=34, corner_radius=9, fg_color=C_EMERALD, hover_color=C_EMERALD_H, font=ctk.CTkFont("Segoe UI", 12, "bold"), command=_save_tag).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        ctk.CTkButton(btn_row, text="Xóa thẻ", height=34, corner_radius=9, fg_color=C_ROSE, hover_color=C_ROSE_H, font=ctk.CTkFont("Segoe UI", 12, "bold"), command=_delete_tag).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        ctk.CTkButton(top_bar, text="Tìm / Tải lại", width=96, height=30, corner_radius=8, command=_refresh_list).pack(side="right")
+
+        def _on_close_mgr():
+            self._rfid_mgr_on_tap = None
+            self._rfid_mgr_win = None
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _on_close_mgr)
+        _refresh_list()
 
     def _make_card(self, parent, title, row, col):
         card = ctk.CTkFrame(parent, fg_color=C_CARD, corner_radius=16,
@@ -2827,38 +2992,40 @@ class ModernBookSortApp(
         )
         self.slims_queue_lbl.pack(side="right")
 
-        # Cột trái: Phiếu biên mục SLiMS 37 trường + AACR2/ISBD + MARC21
+        # Cột trái: Camera + Sửa nhanh (hàng trên) & Phiếu biên mục SLiMS 37 trường (hàng dưới)
         left = ctk.CTkFrame(page, fg_color=C_CARD, corner_radius=12, border_width=1, border_color=C_BORDER)
         left.grid(row=1, column=0, sticky="nsew", padx=(12, 6), pady=(0, 12))
-        left.grid_rowconfigure(4, weight=1)
+        left.grid_rowconfigure(3, weight=1)
         left.grid_columnconfigure(0, weight=1)
 
-        slims_cam_card = ctk.CTkFrame(left, fg_color=C_BG, corner_radius=10, border_width=1, border_color=C_BORDER)
-        slims_cam_card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        top_split = ctk.CTkFrame(left, fg_color="transparent")
+        top_split.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        top_split.grid_columnconfigure(0, weight=0)
+        top_split.grid_columnconfigure(1, weight=1)
+
+        slims_cam_card = ctk.CTkFrame(top_split, fg_color=C_BG, corner_radius=10, border_width=1, border_color=C_BORDER)
+        slims_cam_card.grid(row=0, column=0, sticky="ns", padx=(0, 8))
         sc_hdr = ctk.CTkFrame(slims_cam_card, fg_color="transparent")
-        sc_hdr.pack(fill="x", padx=10, pady=(6, 2))
-        ctk.CTkLabel(sc_hdr, text="Camera trực tiếp (Số hóa SLiMS)", font=ctk.CTkFont("Segoe UI", 11, "bold"),
+        sc_hdr.pack(fill="x", padx=8, pady=(5, 2))
+        ctk.CTkLabel(sc_hdr, text="Camera trực tiếp", font=ctk.CTkFont("Segoe UI", 11, "bold"),
                      text_color=C_TEXT).pack(side="left")
+        self._slims_cam_visible = True
+        self._slims_cam_toggle_btn = ctk.CTkButton(
+            sc_hdr, text="Thu gọn", width=64, height=20, corner_radius=6,
+            font=ctk.CTkFont("Segoe UI", 10), fg_color=C_SURFACE, hover_color=C_HOVER,
+            command=self._toggle_slims_camera_preview,
+        )
+        self._slims_cam_toggle_btn.pack(side="right", padx=(6, 0))
         self.slims_cam_meta_lbl = ctk.CTkLabel(sc_hdr, text="0 FPS", font=ctk.CTkFont("Consolas", 10),
                                                text_color=C_MUTED)
         self.slims_cam_meta_lbl.pack(side="right")
-        self._slims_blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), "#0B0E14"), size=(440, 248))
+        self._slims_blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), "#0B0E14"), size=(280, 165))
         self.slims_cam_label = ctk.CTkLabel(slims_cam_card, text="", image=self._slims_blank_img, corner_radius=8)
-        self.slims_cam_label.pack(padx=8, pady=(0, 8))
+        self.slims_cam_label.pack(padx=6, pady=(0, 6))
 
-        ctk.CTkLabel(left, text="Phiếu biên mục SLiMS (37 trường) & Chuẩn Anh-Mỹ ISBD",
-                     font=ctk.CTkFont("Segoe UI", 13, "bold"), text_color=C_TEXT).grid(
-            row=1, column=0, sticky="w", padx=14, pady=(4, 4)
-        )
-        self.slims_badge_lbl = ctk.CTkLabel(
-            left, text="Chưa quét — bấm 'Quét Camera -> SLiMS' hoặc 'Chọn ảnh sách...'",
-            font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=C_SKY, anchor="w", justify="left", wraplength=460
-        )
-        self.slims_badge_lbl.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
-
-        # Khung sửa nhanh các trường trọng yếu trước khi Lưu vào Kho
-        edit_card = ctk.CTkFrame(left, fg_color=C_SURFACE, corner_radius=8, border_width=1, border_color=C_BORDER)
-        edit_card.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 6))
+        # Khung sửa nhanh đặt ngang cạnh Camera để chừa toàn bộ nửa dưới cho Phiếu SLiMS & Log
+        edit_card = ctk.CTkFrame(top_split, fg_color=C_SURFACE, corner_radius=8, border_width=1, border_color=C_BORDER)
+        edit_card.grid(row=0, column=1, sticky="nsew")
         edit_card.grid_columnconfigure((1, 3), weight=1)
         self.slims_edit_vars = {}
         _quick_fields = [
@@ -2872,16 +3039,31 @@ class ModernBookSortApp(
         ]
         for r_i, c_i, fk, flbl in _quick_fields:
             ctk.CTkLabel(edit_card, text=flbl, font=ctk.CTkFont("Segoe UI", 10), text_color=C_MUTED).grid(
-                row=r_i, column=c_i, sticky="w", padx=(8, 4), pady=3
+                row=r_i, column=c_i, sticky="w", padx=(8, 4), pady=4
             )
             ent_q = ctk.CTkEntry(edit_card, height=26, corner_radius=6, fg_color=C_SURFACE, border_color=C_BORDER,
                                  font=ctk.CTkFont("Segoe UI", 11))
-            ent_q.grid(row=r_i, column=c_i + 1, sticky="ew", padx=(0, 8), pady=3)
+            ent_q.grid(row=r_i, column=c_i + 1, sticky="ew", padx=(0, 8), pady=4)
             self.slims_edit_vars[fk] = ent_q
 
-        self.slims_detail_box = ctk.CTkTextbox(left, font=ctk.CTkFont("Consolas", 11),
+        slims_hdr_row = ctk.CTkFrame(left, fg_color="transparent")
+        slims_hdr_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(4, 2))
+        ctk.CTkLabel(slims_hdr_row, text="Phiếu biên mục SLiMS (37 trường) & Chuẩn Anh-Mỹ ISBD",
+                     font=ctk.CTkFont("Segoe UI", 13, "bold"), text_color=C_TEXT).pack(side="left")
+        ctk.CTkButton(
+            slims_hdr_row, text="Phóng to phiếu (Chụp báo cáo)", width=185, height=26, corner_radius=7,
+            font=ctk.CTkFont("Segoe UI", 11, "bold"), fg_color=C_INDIGO, hover_color=C_INDIGO_H,
+            command=self._open_slims_full_popup,
+        ).pack(side="right")
+        self.slims_badge_lbl = ctk.CTkLabel(
+            left, text="Chưa quét — bấm 'Quét Camera -> SLiMS' hoặc 'Chọn ảnh sách...'",
+            font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=C_SKY, anchor="w", justify="left", wraplength=540
+        )
+        self.slims_badge_lbl.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 4))
+
+        self.slims_detail_box = ctk.CTkTextbox(left, height=260, font=ctk.CTkFont("Consolas", 11),
                                                fg_color=C_BG, text_color=C_TEXT, corner_radius=8)
-        self.slims_detail_box.grid(row=4, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        self.slims_detail_box.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 12))
         self.slims_detail_box.configure(state="disabled")
 
         # Cột phải: Thống kê 19 Dãy theo Năm / Sổ ĐKTQ
@@ -3077,7 +3259,7 @@ class ModernBookSortApp(
                 def _on_partial_cb(p_info):
                     if merge_with_last:
                         return
-                    self.root.after(0, lambda p=p_info: self._render_slims_result(p, f"{source_label} · Pha 1 (đang bổ sung...)"))
+                    self.ui_q.put(("call", lambda p=p_info: self._render_slims_result(p, f"{source_label} · Pha 1 (đang bổ sung...)")))
 
                 info = ld.digitize_book_image(
                     img_bgr=img_bgr,
@@ -3116,14 +3298,14 @@ class ModernBookSortApp(
                         self._refresh_slims_19_rows()
                     self._update_slims_queue_label()
 
-                self.root.after(0, _finish_ui)
+                self.ui_q.put(("call", _finish_ui))
             except Exception as exc:
                 msg = str(exc)
-                self.root.after(0, lambda: self.slims_badge_lbl.configure(text=f"Lỗi phân tích: {msg}", text_color=C_ROSE))
+                self.ui_q.put(("call", lambda m=msg: self.slims_badge_lbl.configure(text=f"Lỗi phân tích: {m}", text_color=C_ROSE)))
             finally:
                 with self._slims_batch_lock:
                     self._slims_inflight = max(0, self._slims_inflight - 1)
-                self.root.after(0, self._update_slims_queue_label)
+                self.ui_q.put(("call", self._update_slims_queue_label))
 
         try:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
@@ -3206,6 +3388,76 @@ class ModernBookSortApp(
             val_q = str(info.get(fk) or "").strip()
             if val_q:
                 ent_q.insert(0, val_q)
+
+    def _toggle_slims_camera_preview(self):
+        vis = not getattr(self, "_slims_cam_visible", True)
+        self._slims_cam_visible = vis
+        if vis:
+            self.slims_cam_label.pack(padx=8, pady=(0, 6))
+            self._slims_cam_toggle_btn.configure(text="Thu gọn Camera")
+        else:
+            self.slims_cam_label.pack_forget()
+            self._slims_cam_toggle_btn.configure(text="Hiện Camera")
+
+    def _open_slims_full_popup(self):
+        info = getattr(self, "_last_slims_info", None)
+        if not isinstance(info, dict):
+            messagebox.showinfo("Phiếu SLiMS", "Chưa có dữ liệu sách nào được quét. Hãy quét sách trước khi phóng to.")
+            return
+        win = ctk.CTkToplevel(self)
+        win.title(f"Phiếu biên mục SLiMS 37 trường — {info.get('title') or 'Sách vừa quét'}")
+        win.geometry("1040x760")
+        win.configure(fg_color=C_BG)
+        win.lift()
+        win.focus_force()
+
+        hdr = ctk.CTkFrame(win, fg_color=C_CARD, corner_radius=10, border_width=1, border_color=C_BORDER)
+        hdr.pack(fill="x", padx=14, pady=(12, 8))
+        ctk.CTkLabel(
+            hdr,
+            text=f"{info.get('title') or '(Chưa rõ tên)'}  •  DDC: {info.get('ddc') or '—'}  •  BBK: {info.get('bbk_code') or '—'}  •  LCC: {info.get('lcc_code') or '—'}  •  Giá: {info.get('price_vnd') or '—'} đ",
+            font=ctk.CTkFont("Segoe UI", 14, "bold"),
+            text_color=C_EMERALD,
+            anchor="w",
+        ).pack(fill="x", padx=14, pady=(10, 4))
+        b13 = info.get("bin_13") or {}
+        r19 = info.get("row_19") or {}
+        ctk.CTkLabel(
+            hdr,
+            text=f"{b13.get('code', '')} {b13.get('name', '')}  |  {r19.get('code', '')} {r19.get('name', '')}  |  Tác giả: {info.get('author') or '—'}  |  NXB: {info.get('publisher') or '—'}",
+            font=ctk.CTkFont("Segoe UI", 12),
+            text_color=C_TEXT,
+            anchor="w",
+        ).pack(fill="x", padx=14, pady=(0, 10))
+
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        body.grid_columnconfigure((0, 1), weight=1)
+        body.grid_rowconfigure(0, weight=1)
+
+        rec = info.get("slims_record") if isinstance(info.get("slims_record"), dict) else {}
+        non_empty = [(k, v) for k, v in rec.items() if str(v).strip()]
+        half = (len(non_empty) + 1) // 2
+
+        left_box = ctk.CTkTextbox(body, font=ctk.CTkFont("Consolas", 11.5), fg_color=C_CARD, text_color=C_TEXT, corner_radius=10, border_width=1, border_color=C_BORDER)
+        left_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        l_lines = [f"=== BIÊN MỤC SLiMS ({len(non_empty)}/37 TRƯỜNG ĐÃ ĐIỀN) ===", ""]
+        for k, v in non_empty[:half]:
+            l_lines.append(f"  {k:24}: {v}")
+        left_box.insert("1.0", "\n".join(l_lines))
+        left_box.configure(state="disabled")
+
+        right_box = ctk.CTkTextbox(body, font=ctk.CTkFont("Consolas", 11.5), fg_color=C_CARD, text_color=C_TEXT, corner_radius=10, border_width=1, border_color=C_BORDER)
+        right_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        r_lines = ["=== TIẾP THEO & CHUẨN ISBD / MARC21 ===", ""]
+        for k, v in non_empty[half:]:
+            r_lines.append(f"  {k:24}: {v}")
+        if info.get("isbd_card"):
+            r_lines.extend(["", "=== PHIẾU ISBD / AACR2 ===", info["isbd_card"]])
+        if info.get("marc21_mrk"):
+            r_lines.extend(["", "=== MARC21 (.mrk) ===", info["marc21_mrk"]])
+        right_box.insert("1.0", "\n".join(r_lines))
+        right_box.configure(state="disabled")
 
     def _slims_save_last(self):
         info = getattr(self, "_last_slims_info", None)
@@ -4956,6 +5208,8 @@ class ModernBookSortApp(
         need_log_render = False
         try:
             while True:
+                if getattr(self, "_closing", False):
+                    break
                 kind, payload = self.ui_q.get_nowait()
                 if kind == "log":
                     tab, line = payload
@@ -5098,16 +5352,66 @@ class ModernBookSortApp(
                             else:
                                 r_txt, r_col = f"RFID MFRC522: Chưa kết nối | UID: {last_uid}", C_ROSE
                             self.rfid_status_lbl.configure(text=r_txt, text_color=r_col)
+                    if "door" in info and isinstance(info["door"], dict) and hasattr(self, "door_status_lbl"):
+                        d_open = bool(info["door"].get("open"))
+                        self.door_status_lbl.configure(
+                            text=f"Cửa trước (GPIO 10): {'Đang mở' if d_open else 'Đang đóng'}",
+                            text_color=C_EMERALD if d_open else C_MUTED,
+                        )
+                elif kind == "door_state":
+                    d_open = bool((payload or {}).get("open"))
+                    if hasattr(self, "door_status_lbl"):
+                        self.door_status_lbl.configure(
+                            text=f"Cửa trước (GPIO 10): {'Đang mở' if d_open else 'Đang đóng'}",
+                            text_color=C_EMERALD if d_open else C_MUTED,
+                        )
                 elif kind == "rfid_scan":
-                    uid = str((payload or {}).get("uid") or "").strip()
+                    uid = str((payload or {}).get("uid") or "").strip().upper()
                     if uid:
                         self.last_rfid_uid = uid
-                        if hasattr(self, "rfid_status_lbl"):
-                            self.rfid_status_lbl.configure(
-                                text=f"RFID MFRC522: Sẵn sàng | UID: {uid}",
-                                text_color=C_EMERALD,
-                            )
-                        self.bin_badge.configure(text=f"RFID: {uid}", fg_color=C_SKY, text_color="#FFFFFF")
+                        tag = None
+                        try:
+                            tag = ldb.get_db().get_rfid_tag(uid)
+                        except Exception:
+                            tag = None
+                        if isinstance(tag, dict) and tag.get("tag_type") == "borrower":
+                            cnt = int(tag.get("active_loan_count") or 0)
+                            loan_note = f"Đang mượn {cnt} cuốn" if cnt > 0 else "Chưa mượn cuốn nào"
+                            b_txt = f"Học sinh: {tag.get('borrower_name') or uid} ({tag.get('borrower_class') or '—'}) — {loan_note}"
+                            if hasattr(self, "rfid_status_lbl"):
+                                self.rfid_status_lbl.configure(text=f"RFID: {b_txt}", text_color=C_EMERALD)
+                            if hasattr(self, "bin_badge"):
+                                self.bin_badge.configure(text=b_txt, fg_color=C_EMERALD, text_color="#FFFFFF")
+                        elif isinstance(tag, dict):
+                            bk_t = tag.get("book_title") or uid
+                            sh_loc = tag.get("shelf_location") or "Chưa ghi vị trí kệ"
+                            r_msg = f"RFID: {bk_t} → {sh_loc}"
+                            if hasattr(self, "rfid_status_lbl"):
+                                self.rfid_status_lbl.configure(text=r_msg, text_color=C_EMERALD)
+                            if hasattr(self, "bin_badge"):
+                                self.bin_badge.configure(text=f"Vị trí: {sh_loc}", fg_color=C_EMERALD, text_color="#FFFFFF")
+                        else:
+                            if hasattr(self, "rfid_status_lbl"):
+                                self.rfid_status_lbl.configure(
+                                    text=f"Thẻ học sinh mới: {uid} (Chưa đăng ký)",
+                                    text_color=C_SKY,
+                                )
+                            if hasattr(self, "bin_badge"):
+                                self.bin_badge.configure(text=f"Thẻ mới: {uid}", fg_color=C_SKY, text_color="#FFFFFF")
+                        tap_cb = getattr(self, "_rfid_mgr_on_tap", None)
+                        mgr_win = getattr(self, "_rfid_mgr_win", None)
+                        if callable(tap_cb) and mgr_win is not None:
+                            try:
+                                if mgr_win.winfo_exists():
+                                    tap_cb(uid, tag)
+                            except Exception:
+                                pass
+                elif kind == "call":
+                    if callable(payload):
+                        try:
+                            payload()
+                        except Exception:
+                            _LOG.debug("Bỏ qua lỗi UI callback", exc_info=True)
                 elif kind == "badge":
                     self.bin_badge.configure(text=payload[0], fg_color=payload[1], text_color="#FFFFFF")
                 elif kind == "result":

@@ -67,7 +67,7 @@ class TestBookLookup(unittest.TestCase):
                 return _mk_resp(200, text=SAMPLE_PPDVN_HTML)
 
             meta = bl.lookup_book_metadata(
-                "Ngữ văn 10", google_books_api_key="AIzaTestGB", cache=cache,
+                "Chuyên đề học tập Ngữ văn 10", google_books_api_key="AIzaTestGB", cache=cache,
                 gb_get_fn=fake_gb, ppdvn_get_fn=fake_pp,
             )
             self.assertTrue(meta["found"])
@@ -80,7 +80,7 @@ class TestBookLookup(unittest.TestCase):
 
             # Second call hits local cache immediately without calling network
             meta2 = bl.lookup_book_metadata(
-                "Ngữ văn 10", cache=cache,
+                "Chuyên đề học tập Ngữ văn 10", cache=cache,
                 gb_get_fn=lambda *a, **k: (_ for _ in ()).throw(AssertionError("Should use cache")),
                 ppdvn_get_fn=lambda *a, **k: (_ for _ in ()).throw(AssertionError("Should use cache")),
             )

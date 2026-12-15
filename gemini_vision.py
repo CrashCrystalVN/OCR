@@ -418,6 +418,74 @@ def extract_and_encode_roi(
     return buf.tobytes(), crop, box
 
 
+LOCKED_BASIC_FIELDS = (
+    "la_sach",
+    "sach",
+    "loai_sach",
+    "mon_hoc",
+    "lop",
+    "bo_sach",
+    "dinh_huong",
+    "tap",
+    "nha_xb",
+    "tac_gia",
+    "ngon_ngu",
+    "the_loai",
+    "ngan",
+    "confidence",
+)
+
+OPENROUTER_LOCKED_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "booksort_locked_output",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": list(LOCKED_BASIC_FIELDS),
+            "properties": {
+                "la_sach": {"type": "boolean"},
+                "sach": {"type": "string"},
+                "loai_sach": {"type": "string", "enum": ["sgk", "chuyen_de", "sbt", "sgv", "other"]},
+                "mon_hoc": {"type": "string"},
+                "lop": {"type": "string"},
+                "bo_sach": {"type": "string", "enum": ["kntt", "ctst", "cd", "none"]},
+                "dinh_huong": {"type": "string"},
+                "tap": {"type": "string", "enum": ["tap1", "tap2", "none"]},
+                "nha_xb": {"type": "string"},
+                "tac_gia": {"type": "string"},
+                "ngon_ngu": {"type": "string", "enum": ["vi", "en", "other"]},
+                "the_loai": {"type": "string"},
+                "ngan": {"type": "string", "enum": ["1R", "2R", "PASS", "STOP", "REJECT", "EMPTY"]},
+                "confidence": {"type": "number"},
+            },
+        },
+    },
+}
+
+GEMINI_LOCKED_RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "required": list(LOCKED_BASIC_FIELDS),
+    "properties": {
+        "la_sach": {"type": "BOOLEAN"},
+        "sach": {"type": "STRING"},
+        "loai_sach": {"type": "STRING", "enum": ["sgk", "chuyen_de", "sbt", "sgv", "other"]},
+        "mon_hoc": {"type": "STRING"},
+        "lop": {"type": "STRING"},
+        "bo_sach": {"type": "STRING", "enum": ["kntt", "ctst", "cd", "none"]},
+        "dinh_huong": {"type": "STRING"},
+        "tap": {"type": "STRING", "enum": ["tap1", "tap2", "none"]},
+        "nha_xb": {"type": "STRING"},
+        "tac_gia": {"type": "STRING"},
+        "ngon_ngu": {"type": "STRING", "enum": ["vi", "en", "other"]},
+        "the_loai": {"type": "STRING"},
+        "ngan": {"type": "STRING", "enum": ["1R", "2R", "PASS", "STOP", "REJECT", "EMPTY"]},
+        "confidence": {"type": "NUMBER"},
+    },
+}
+
+
 def build_gemini_vision_prompt(
     mode_key: str = "mode1",
     custom_rules: dict = None,
@@ -537,14 +605,15 @@ def build_gemini_vision_prompt(
             "- Nếu quy tắc hoặc yêu cầu thêm bảo DỪNG BĂNG TẢI / CHO DỪNG / STOP -> bắt buộc trả ngan=\"STOP\" (KHÔNG trả PASS hay REJECT).\n"
             "- Nếu quy tắc hoặc yêu cầu thêm bảo ĐI LÙI / CHẠY LÙI / LÙI VỀ / CHẠY NGƯỢC / ĐẢO NGƯỢC / ĐẨY RA / LOẠI BỎ cho một loại sách/lớp/sách ngoài 3 ngăn -> bắt buộc trả ngan=\"REJECT\" (kể cả khi la_sach=true).\n"
             "BƯỚC 4: Nếu sách không thuộc ngăn 1, 2, 3 mà quy tắc yêu cầu loại bỏ/đi lùi hoặc dừng thì KHÔNG tự đẩy sang PASS. Nếu thấy 2 cuốn sách, chỉ xét cuốn ở phía dưới/gần cảm biến nhất.\n"
-            "Đọc kỹ chữ tiêu đề (kể cả font cách điệu) VÀ dòng nhỏ/logo Nhà xuất bản, tác giả, cấp lớp, giá bìa: ghi tên đầy đủ cuốn sách vào \"sach\", ghi lý do/tiêu chí khớp vào \"the_loai\", môn vào \"mon_hoc\", lớp học vào \"lop\". KHÔNG ghi chung chung kiểu \"sách\", \"sách giáo khoa\" hay \"truyện\" nếu đọc được chữ trên bìa.\n"
-            'Chỉ trả 1 JSON: {"la_sach":true,"sach":"","the_loai":"","mon_hoc":"","lop":"","ngan":"1R|2R|PASS|STOP|REJECT|EMPTY","confidence":0.95}'
+            "Đọc kỹ chữ tiêu đề (kể cả font cách điệu) VÀ dòng nhỏ/logo Nhà xuất bản, tác giả, cấp lớp, giá bìa: ghi tên đầy đủ cuốn sách vào \"sach\" (giữ nguyên Chuyên đề học tập / Bài tập / Định hướng / Tập 1-2 nếu có), ghi lý do/tiêu chí khớp vào \"the_loai\", môn vào \"mon_hoc\", lớp học vào \"lop\". KHÔNG ghi chung chung kiểu \"sách\", \"sách giáo khoa\" hay \"truyện\" nếu đọc được chữ trên bìa.\n"
+            "BẮT BUỘC xuất ĐỦ toàn bộ các trường cơ bản trong 1 JSON (không bỏ sót trường nào): "
+            '{"la_sach":true,"sach":"","loai_sach":"sgk|chuyen_de|sbt|sgv|other","mon_hoc":"","lop":"","bo_sach":"kntt|ctst|cd|none","dinh_huong":"","tap":"tap1|tap2|none","nha_xb":"","tac_gia":"","ngon_ngu":"vi|en|other","the_loai":"","ngan":"1R|2R|PASS|STOP|REJECT|EMPTY","confidence":0.95}'
         )
     title_guide = (
         "Nếu thấy 2 cuốn sách trong khung hình, chỉ xét cuốn ở phía dưới/gần cảm biến nhất. "
-        "Đọc kỹ toàn bộ chữ lớn và số lớp trên bìa (kể cả khi ảnh hơi nghiêng/mờ hoặc font chữ cách điệu, uốn lượn): "
-        "ghi tên đầy đủ kèm số lớp vào \"sach\" (vd: \"Toán 11\", \"Ngữ Văn 10\", \"Vật Lí 10\", \"Lịch Sử 11\", \"Giáo dục quốc phòng và an ninh 11\"), "
-        "ghi tên môn vào \"mon_hoc\" và số lớp vào \"lop\". "
+        "Đọc kỹ toàn bộ chữ lớn, dòng phụ và số lớp trên bìa (kể cả khi ảnh hơi nghiêng/mờ hoặc font chữ cách điệu, uốn lượn): "
+        "ghi tên đầy đủ kèm số lớp vào \"sach\" (giữ nguyên Chuyên đề học tập / Bài tập / Định hướng / Tập 1-2 nếu in trên bìa, vd: \"Chuyên đề học tập Tin học 10 - Định hướng Tin học ứng dụng\", \"Toán 11\", \"Ngữ Văn 10\", \"Giáo dục quốc phòng và an ninh 10\"), "
+        "ghi tên môn vào \"mon_hoc\", số lớp vào \"lop\", loại sách vào \"loai_sach\" (sgk/chuyen_de/sbt/sgv/other), bộ sách vào \"bo_sach\" (kntt/ctst/cd/none), phân ban/series vào \"dinh_huong\", tập vào \"tap\", NXB vào \"nha_xb\", tác giả vào \"tac_gia\", ngôn ngữ vào \"ngon_ngu\". "
         "Tên môn SGK chuẩn: Toán, Ngữ Văn, Tiếng Anh, Vật Lí, Hóa Học, Sinh Học, Lịch Sử, Địa Lí, Tin Học, Công Nghệ, "
         "Giáo dục kinh tế và pháp luật, Giáo dục quốc phòng và an ninh, Hoạt động trải nghiệm, hướng nghiệp "
         "(phân biệt kỹ Địa Lí vs Vật Lí và số lớp 10/11/12 trong vòng tròn màu). "
@@ -556,7 +625,8 @@ def build_gemini_vision_prompt(
         f"Nếu có vật nhưng KHÔNG PHẢI sách/vở/truyện (vd: bàn tay, chai nước, bút, điện thoại, cốc, hộp, đồ dùng) thì trả la_sach=false, ngan=\"REJECT\" và ghi tên vật vào sach. "
         f"Nếu LÀ sách/vở/truyện, phân loại theo quy tắc: {rule_text}\n"
         f"{title_guide}\n"
-        'Chỉ trả 1 JSON: {"la_sach":true,"sach":"","the_loai":"","mon_hoc":"","lop":"","ngan":"1R|2R|PASS|REJECT|EMPTY","confidence":0.95}'
+        "BẮT BUỘC xuất ĐỦ toàn bộ các trường cơ bản trong 1 JSON (không bỏ sót trường nào): "
+        '{"la_sach":true,"sach":"","loai_sach":"sgk|chuyen_de|sbt|sgv|other","mon_hoc":"","lop":"","bo_sach":"kntt|ctst|cd|none","dinh_huong":"","tap":"tap1|tap2|none","nha_xb":"","tac_gia":"","ngon_ngu":"vi|en|other","the_loai":"","ngan":"1R|2R|PASS|REJECT|EMPTY","confidence":0.95}'
     )
 
 
@@ -670,13 +740,102 @@ def parse_gemini_response(raw_text: str, bins_dict: dict = None) -> dict:
     if code is None:
         conf = 0.0
 
+    subject_val = str(data.get("mon_hoc") or "").strip()
+    grade_val = str(data.get("lop") or "").strip()
+    if not grade_val and title_val:
+        m_gr = re.search(r"\b(1[0-2]|[1-9])\b", title_val)
+        if m_gr:
+            grade_val = m_gr.group(1)
+
+    low_title = core.normalize(title_val) if title_val else ""
+    book_type = str(data.get("loai_sach") or data.get("book_type") or "").strip().lower()
+    if book_type not in ("sgk", "chuyen_de", "sbt", "sgv", "other"):
+        if "chuyen de" in low_title:
+            book_type = "chuyen_de"
+        elif "bai tap" in low_title or re.search(r"\bsbt\b", low_title):
+            book_type = "sbt"
+        elif "giao vien" in low_title or re.search(r"\bsgv\b", low_title):
+            book_type = "sgv"
+        elif grade_val in {str(i) for i in range(1, 13)} and subject_val and subject_val != "Khác & Truyện":
+            book_type = "sgk"
+        else:
+            book_type = "other"
+
+    series_val = str(data.get("bo_sach") or data.get("series") or "none").strip().lower()
+    if series_val not in ("kntt", "ctst", "cd", "none"):
+        if "ket noi" in series_val or "kntt" in series_val:
+            series_val = "kntt"
+        elif "chan troi" in series_val or "ctst" in series_val:
+            series_val = "ctst"
+        elif "canh dieu" in series_val or series_val == "cd":
+            series_val = "cd"
+        else:
+            series_val = "none"
+
+    track_val = str(data.get("dinh_huong") or data.get("track") or "").strip()
+    if track_val.lower() in ("none", "khong", "không", "n/a"):
+        track_val = ""
+    vol_val = str(data.get("tap") or data.get("volume") or "none").strip().lower()
+    if vol_val not in ("tap1", "tap2", "none"):
+        if "1" in vol_val or "mot" in vol_val or "một" in vol_val:
+            vol_val = "tap1"
+        elif "2" in vol_val or "hai" in vol_val:
+            vol_val = "tap2"
+        else:
+            vol_val = "none"
+    pub_val = str(data.get("nha_xb") or data.get("publisher") or "").strip()
+    author_val = str(data.get("tac_gia") or data.get("author") or "").strip()
+    lang_val = str(data.get("ngon_ngu") or data.get("language") or "vi").strip().lower()
+    if lang_val not in ("vi", "en", "other"):
+        lang_val = "en" if ("english" in lang_val or lang_val.startswith("en")) else ("vi" if ("viet" in lang_val or lang_val.startswith("vi")) else "other")
+
+    # Khóa tên sách: không để mất 'Chuyên đề học tập' hoặc 'Định hướng' nếu model đã nhận ra ở trường cấu trúc
+    if is_book and code not in (EMPTY_BIN, REJECT_BIN, STOP_BIN):
+        if not title_val and (subject_val or grade_val):
+            title_val = f"{subject_val} {grade_val}".strip() if (subject_val and grade_val and grade_val != "Khác") else (subject_val or grade_val)
+        if title_val:
+            nt_chk = core.normalize(title_val)
+            if book_type == "chuyen_de" and "chuyen de" not in nt_chk:
+                title_val = f"Chuyên đề học tập {title_val}"
+            elif book_type == "sbt" and "bai tap" not in nt_chk and "sbt" not in nt_chk:
+                title_val = f"Bài tập {title_val}"
+            elif book_type == "sgv" and "giao vien" not in nt_chk and "sgv" not in nt_chk:
+                title_val = f"Sách giáo viên {title_val}"
+            if track_val and core.normalize(track_val) not in core.normalize(title_val):
+                title_val = f"{title_val} - {track_val}"
+        if not subject_val:
+            subject_val = "Khác & Truyện"
+        if not grade_val:
+            grade_val = "Khác"
+
+    lookup_q = re.sub(r"\s+", " ", f"{title_val} {author_val} {pub_val}".strip()).strip()
     return {
         "bin": code,
         "is_book": is_book,
         "title": title_val,
         "category": cat_val,
-        "subject": str(data.get("mon_hoc") or "").strip(),
-        "grade": str(data.get("lop") or "").strip(),
+        "subject": subject_val,
+        "grade": grade_val,
+        "book_type": book_type,
+        "series": series_val,
+        "track": track_val,
+        "volume": vol_val,
+        "publisher": pub_val,
+        "author": author_val,
+        "language": lang_val,
+        "lookup_query": lookup_q,
+        "search_meta": {
+            "subject": subject_val,
+            "grade": grade_val,
+            "book_type": book_type,
+            "series": series_val,
+            "track": track_val,
+            "volume": vol_val,
+            "publisher": pub_val,
+            "author": author_val,
+            "language": lang_val,
+        },
+        "output_locked": True,
         "confidence": conf,
     }
 
@@ -861,8 +1020,9 @@ def classify_image_with_gemini(
     ]
     base_gen_cfg = {
         "temperature": 0.0,
-        "maxOutputTokens": 256,
+        "maxOutputTokens": 384,
         "responseMimeType": "application/json",
+        "responseSchema": GEMINI_LOCKED_RESPONSE_SCHEMA,
     }
 
     url_tpl = GEMINI_API_URL_TEMPLATE
@@ -926,14 +1086,16 @@ def classify_image_with_gemini(
         except (TypeError, ValueError):
             status_code = 500
 
-        # Nếu model cụ thể trả 400 do không hỗ trợ thinkingConfig -> tự thử lại ngay không cần thinkingConfig
-        if status_code == 400 and "thinkingConfig" in gen_cfg:
+        if status_code == 400 and ("thinkingConfig" in gen_cfg or "responseSchema" in gen_cfg):
             try:
                 err_txt = str((resp.json() or {}).get("error", {}).get("message", "") or getattr(resp, "text", ""))
             except Exception:
                 err_txt = str(getattr(resp, "text", "") or "")
-            if "thinking" in err_txt.lower():
+            err_l = err_txt.lower()
+            if "thinking" in err_l or "schema" in err_l or "responseschema" in err_l:
                 no_tc_cfg = dict(base_gen_cfg)
+                if "schema" in err_l or "responseschema" in err_l:
+                    no_tc_cfg.pop("responseSchema", None)
                 try:
                     rem_t = cur_timeout - (time.time() - t_call)
                     if rem_t >= 0.8:
@@ -943,7 +1105,7 @@ def classify_image_with_gemini(
                         if status_code == 400:
                             rem_t2 = cur_timeout - (time.time() - t_call)
                             if rem_t2 >= 0.8:
-                                low_tc_cfg = dict(base_gen_cfg)
+                                low_tc_cfg = dict(no_tc_cfg)
                                 low_tc_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
                                 resp = _post_payload(low_tc_cfg, req_timeout=max(0.8, rem_t2))
                                 raw_status = getattr(resp, "status_code", 500)
@@ -1010,6 +1172,16 @@ def classify_image_with_gemini(
             "category": parsed["category"],
             "subject": parsed["subject"],
             "grade": parsed["grade"],
+            "book_type": parsed.get("book_type", "other"),
+            "series": parsed.get("series", "none"),
+            "track": parsed.get("track", ""),
+            "volume": parsed.get("volume", "none"),
+            "publisher": parsed.get("publisher", ""),
+            "author": parsed.get("author", ""),
+            "language": parsed.get("language", "vi"),
+            "lookup_query": parsed.get("lookup_query", parsed["title"]),
+            "search_meta": parsed.get("search_meta", {}),
+            "output_locked": True,
             "confidence": parsed["confidence"],
             "via": f"Gemini ({cur_model})",
             "error": "",
@@ -1434,6 +1606,17 @@ def classify_image_with_openrouter_decision(
 
         p_empty = float((ans.get("is_empty") or {}).get("noul") or 0.0)
         p_book = float((ans.get("is_book") or {}).get("noul") or 0.0)
+        # Khóa đầu ra Decision-1: bắt buộc phải có đầy đủ trường cơ bản tối thiểu (grade, subject) khi là sách
+        required_dec_keys = ("grade", "subject")
+        if p_empty < 0.65 and p_book >= 0.40:
+            missing_dec = [rk for rk in required_dec_keys if not isinstance(ans.get(rk), dict) or not str((ans.get(rk) or {}).get("choice") or "").strip()]
+            if missing_dec:
+                return {
+                    "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                    "confidence": 0.0, "via": "Decision thiếu trường cơ bản",
+                    "error": f"Thiếu trường khóa đầu ra: {', '.join(missing_dec)}",
+                    "crop": crop, "box": box, "t_api_ms": ms, "raw_response": json.dumps(ans, ensure_ascii=False)[:300],
+                }
         gr_ans = ans.get("grade") or {}
         sb_ans = ans.get("subject") or {}
         bt_ans = ans.get("book_type") or {}
@@ -1601,6 +1784,7 @@ def classify_image_with_openrouter_decision(
                 "language": lang_val if conf_lang >= 0.45 else "vi",
                 "needs_title_ocr": needs_title_ocr,
             },
+            "output_locked": True,
             "confidence": round(float(conf or 0.0), 4),
             "via": f"OpenRouter Decision ({model})",
             "error": "",
@@ -1759,7 +1943,7 @@ def classify_image_with_openrouter(
             "temperature": 0.0,
             "max_tokens": cur_max_tokens,
             "reasoning": {"effort": "none"},
-            "response_format": {"type": "json_object"},
+            "response_format": OPENROUTER_LOCKED_RESPONSE_FORMAT,
             "messages": messages,
         }
         if provider_cfg:
@@ -1803,18 +1987,27 @@ def classify_image_with_openrouter(
             except Exception:
                 err_txt = str(getattr(resp, "text", "") or "")
             err_low = err_txt.lower()
-            need_param_retry = ("reasoning" in err_low or "response_format" in err_low) and status_code == 400
+            schema_unsupported = (
+                status_code == 400
+                and "reasoning" not in err_low
+                and any(k in err_low for k in ("json_schema", "schema", "structured"))
+            )
+            need_param_retry = (
+                ("reasoning" in err_low or "response_format" in err_low)
+                and status_code == 400
+                and not schema_unsupported
+            )
             need_prov_retry = ("provider" in payload) and (
                 "provider" in err_low or "quantization" in err_low or "no endpoints" in err_low or "no allowed providers" in err_low
             )
-            if need_param_retry or need_prov_retry:
+            if need_param_retry or need_prov_retry or schema_unsupported:
                 fallback_payload = {
                     "model": cur_model,
                     "temperature": 0.0,
                     "max_tokens": cur_max_tokens,
                     "messages": messages,
                 }
-                if not need_param_retry:
+                if schema_unsupported or not need_param_retry:
                     fallback_payload["reasoning"] = {"effort": "none"}
                     fallback_payload["response_format"] = {"type": "json_object"}
                 try:
@@ -1885,6 +2078,16 @@ def classify_image_with_openrouter(
             "category": parsed["category"],
             "subject": parsed["subject"],
             "grade": parsed["grade"],
+            "book_type": parsed.get("book_type", "other"),
+            "series": parsed.get("series", "none"),
+            "track": parsed.get("track", ""),
+            "volume": parsed.get("volume", "none"),
+            "publisher": parsed.get("publisher", ""),
+            "author": parsed.get("author", ""),
+            "language": parsed.get("language", "vi"),
+            "lookup_query": parsed.get("lookup_query", parsed["title"]),
+            "search_meta": parsed.get("search_meta", {}),
+            "output_locked": True,
             "confidence": parsed["confidence"],
             "via": f"OpenRouter ({cur_model})",
             "error": "",
@@ -2502,7 +2705,7 @@ def enrich_slims_with_web_search(
                         from concurrent.futures import ThreadPoolExecutor as _TPEW
                         isbn_prefix = "978-604-0" if "giao duc" in _bl._norm(str(init.get("publisher") or "")) else "978"
                         isbn_q = f'{init.get("title", "")} {init.get("bo_sach") or init.get("publisher") or ""} ISBN {isbn_prefix}'.strip()
-                        with _TPEW(max_workers=2) as _pw:
+                        with _TPEW(max_workers=3) as _pw:
                             _fv = _pw.submit(
                                 _bl.vietnam_book_search,
                                 title=str(init.get("title") or ""),
@@ -2512,15 +2715,46 @@ def enrich_slims_with_web_search(
                                 timeout=1.25,
                                 use_cache=(not bypass_cache),
                             )
+                            _fp = _pw.submit(
+                                _bl.lookup_ppdvn,
+                                str(init.get("title") or ""),
+                                4.5,
+                                None,
+                                str(init.get("publisher") or ""),
+                                str(init.get("author") or ""),
+                                (not bypass_cache),
+                            )
                             _fs = _pw.submit(_bl.search_web_snippets_serper, isbn_q, serper_key, 4, 2.8)
                             try:
                                 snippets = _fv.result() or []
                             except Exception:
                                 snippets = []
                             try:
+                                pp_res = _fp.result() or {}
+                            except Exception:
+                                pp_res = {}
+                            try:
                                 s_isbn = _fs.result() or []
                             except Exception:
                                 s_isbn = []
+                        if isinstance(pp_res, dict) and pp_res.get("found") and pp_res.get("isbn"):
+                            pp_dig = re.sub(r"[^0-9]", "", str(pp_res.get("isbn") or ""))
+                            if _valid_isbn13_chk(pp_dig):
+                                fallback_isbn = pp_dig
+                            pp_sn = {
+                                "source": "PPDVN-Verified",
+                                "title": str(pp_res.get("title") or ""),
+                                "snippet": " | ".join(
+                                    x for x in (
+                                        f"ISBN: {pp_res.get('isbn')}" if pp_res.get("isbn") else "",
+                                        f"Tác giả: {', '.join(pp_res.get('authors') or [])}" if pp_res.get("authors") else "",
+                                        f"NXB: {pp_res.get('publisher')}" if pp_res.get("publisher") else "",
+                                        f"Năm XB: {pp_res.get('publish_year')}" if pp_res.get("publish_year") else "",
+                                    ) if x
+                                ),
+                                "link": "",
+                            }
+                            snippets = [pp_sn] + list(snippets)
                         if s_isbn:
                             if snippets:
                                 snippets = [snippets[0]] + list(s_isbn[:2]) + list(snippets[1:])

@@ -399,6 +399,89 @@ def _norm_vn_text(s: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
+_COVER_NOISE_PATTERNS = (
+    (r"\bgdqp\s*&?\s*an\b", "giao duc quoc phong va an ninh"),
+    (r"\bgdqp\b", "giao duc quoc phong va an ninh"),
+    (r"\bkhtn\b", "khoa hoc tu nhien"),
+    (r"\bgdkt\s*&?\s*pl\b", "giao duc kinh te va phap luat"),
+    (r"\bls\s*&?\s*dl\b", "lich su va dia li"),
+    (r"\bghuyen\s*be\s*hoctap\b", "chuyen de hoc tap"),
+    (r"\bhoctap\b", "hoc tap"),
+    (r"\bhuongtin\b", "huong tin"),
+    (r"\bhocung\b", "hoc ung"),
+    (r"\bsachhocsinh\b", ""),
+    (r"\bsach\s*hoc\s*sinh\b", ""),
+    (r"\bsuces+\b", "global success"),
+    (r"\bsuccess\b", "global success"),
+    (r"\b(ihang|mud|sac|hviing|huung|snc|hudng|ihhng|muii|anb|cen)\b", ""),
+)
+
+_COVER_SUBJECT_PHRASES = (
+    "tin hoc", "tieng anh", "ngu van", "toan", "vat li", "vat ly", "hoa hoc",
+    "sinh hoc", "lich su", "dia li", "dia ly", "dao duc", "cong nghe",
+    "giao duc quoc phong", "giao duc kinh te", "giao duc cong dan", "khoa hoc tu nhien",
+)
+
+_POISONED_COVER_MARKERS = ("7014101-", "8231875-", "304887-", "7238311-")
+
+
+def _is_generic_subject_only(norm_t: str) -> bool:
+    if re.search(r"\b(1[0-2]|[1-9])\b", norm_t):
+        return False
+    return norm_t in {
+        "toan", "ngu van", "van", "tieng anh", "vat li", "vat ly", "hoa hoc", "hoa",
+        "sinh hoc", "lich su", "su", "dia li", "dia ly", "tin hoc", "cong nghe",
+        "giao duc quoc phong", "giao duc quoc phong va an ninh", "gdqp", "gdcd",
+    }
+
+
+def _clean_cover_query(s: str) -> str:
+    n = _norm_vn_text(s)
+    for pat, rep in _COVER_NOISE_PATTERNS:
+        n = re.sub(pat, rep, n)
+    n = re.sub(r"\bglobal\s+global\s+success\b", "global success", n)
+    return re.sub(r"\s+", " ", n).strip()
+
+
+def _is_cover_title_match(q_clean: str, cand_title: str) -> bool:
+    cn = _norm_vn_text(cand_title)
+    if not q_clean or not cn:
+        return False
+    bad_markers = (
+        "hoc tot", "giai bai tap", "de hoc tot", "bo tro", "kiem tra", "on thi",
+        "trac nghiem", "thuc hanh", "bai tap", "bai giang", "loi giai", "cung co",
+        "on luyen", "so tay", "tuyen chon", "trong tam", "sach tham khao", "chinh phuc",
+        "but chi", "kem nilon", "boc sach", "nhan ten", "fahasa", "tang kem", "combo",
+        "dung cu", "giao trinh", "dien tu",
+    )
+    for bm in bad_markers:
+        if bm in cn and bm not in q_clean:
+            return False
+    if ("chuyen de" in q_clean) != ("chuyen de" in cn):
+        return False
+    if ("giao vien" in q_clean) != ("giao vien" in cn):
+        return False
+    for sp in _COVER_SUBJECT_PHRASES:
+        if sp in q_clean and sp not in cn:
+            return False
+    qg = re.findall(r"\b(1[0-2]|[1-9])\b", q_clean)
+    cg = re.findall(r"\b(1[0-2]|[1-9])\b", cn)
+    if qg and cg and qg[0] != cg[0]:
+        return False
+    if qg and not cg:
+        return False
+    stop = {
+        "sach", "giao", "khoa", "tap", "ket", "noi", "tri", "thuc",
+        "chan", "troi", "sang", "tao", "canh", "dieu", "chuan", "kem",
+        "but", "chi", "va", "hoc", "lop",
+    }
+    qt = [t for t in q_clean.split() if len(t) >= 2 and t not in stop]
+    if not qt:
+        return False
+    ct = set(cn.split())
+    return (sum(1 for t in qt if t in ct) / len(qt)) >= 0.70
+
+
 def _extract_grade_token(norm_str: str) -> str:
     m = re.search(r"\b(1[0-2]|[1-9])\b", norm_str or "")
     return m.group(1) if m else ""
@@ -450,7 +533,7 @@ def _match_official_pdf_cover(base_dir: str, title: str, subject: str = "", grad
     entries = _load_seed_cover_index(base_dir)
     if not entries:
         return ""
-    norm_title = _norm_vn_text(title)
+    norm_title = _clean_cover_query(title)
     if not norm_title:
         return ""
     for ent in entries:
@@ -461,7 +544,7 @@ def _match_official_pdf_cover(base_dir: str, title: str, subject: str = "", grad
     q_sbt = ("bai tap" in norm_title) or bool(re.search(r"\bsbt\b", norm_title))
     q_sgv = ("giao vien" in norm_title) or bool(re.search(r"\bsgv\b", norm_title))
 
-    q_norm = _norm_vn_text(f"{title} {subject}")
+    q_norm = _clean_cover_query(f"{title} {subject}")
     q_tokens = {t for t in q_norm.split() if len(t) >= 2}
     if not q_tokens:
         return ""
@@ -503,13 +586,19 @@ def _match_official_pdf_cover(base_dir: str, title: str, subject: str = "", grad
         c_tokens = ent["tokens"]
         if not c_tokens:
             continue
-        overlap = len(q_tokens & c_tokens)
+        q_has_vol = bool(re.search(r"\btap\b", norm_title))
+        c_eval_tokens = c_tokens if q_has_vol else (c_tokens - {"tap", "mot", "hai"})
+        if "tieng anh" in norm_title and not any(k in norm_title for k in ("global", "friends", "smart", "bright")):
+            c_eval_tokens = c_eval_tokens - {"global", "success"}
+        if not c_eval_tokens:
+            c_eval_tokens = c_tokens
+        overlap = len(q_tokens & c_eval_tokens)
         if overlap == 0:
             continue
-        cov = overlap / len(c_tokens)
+        cov = overlap / len(c_eval_tokens)
         if cov < 0.75:
             continue
-        score = cov + (0.15 if (cand_grade and cand_grade == target_grade) else 0.0) - (0.01 * len(c_tokens))
+        score = cov + (0.15 if (cand_grade and cand_grade == target_grade) else 0.0) - (0.01 * len(c_eval_tokens))
         if score > best_score:
             best_score = score
             best_fname = ent["filename"]
@@ -520,9 +609,11 @@ _ONLINE_COVER_CACHE: dict[str, tuple[float, str]] = {}
 
 
 def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", isbn: str = "") -> tuple[str, bool]:
-    """Tra cứu ảnh bìa chính thống (Google Books / OpenLibrary) cho truyện/sách tham khảo, có cache 24h."""
-    norm_t = _norm_vn_text(title)
+    """Tra cứu ảnh bìa chính thống (Tiki / Google Books / OpenLibrary) có kiểm chứng tên sách, cache 24h."""
+    norm_t = _clean_cover_query(title)
     if not norm_t or len(norm_t) < 3 or norm_t in ("khac truyen", "chua doc duoc chu", "sach ngoai quy tac"):
+        return "", True
+    if _is_generic_subject_only(norm_t):
         return "", True
     cache_key = f"{norm_t}|{_norm_vn_text(author)}|{str(isbn or '').strip()}"
     now = time.time()
@@ -533,48 +624,75 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
     # 1. Kiểm tra cache cục bộ book_metadata_cache.json
     meta_cache = _read_json(os.path.join(base_dir, "book_metadata_cache.json"), {})
     if isinstance(meta_cache, dict):
-        entry = meta_cache.get(norm_t)
+        entry = meta_cache.get(norm_t) or meta_cache.get(_norm_vn_text(title))
         if isinstance(entry, dict):
             th = str(entry.get("thumbnail") or "").strip()
-            if th.startswith(("http://", "https://")):
+            if th.startswith(("http://", "https://")) and not any(pm in th for pm in _POISONED_COVER_MARKERS):
                 th = "https://" + th[7:] if th.startswith("http://") else th
                 _ONLINE_COVER_CACHE[cache_key] = (now, th)
                 return th, True
 
-    # 2. Google Books API
+    # 2. Tiki Books API (ưu tiên cho SGK / Chuyên đề / Sách tiếng Việt)
     url_found = ""
+    is_vn_textbook = bool(re.search(r"\b(1[0-2]|[1-9])\b", norm_t)) and any(sp in norm_t for sp in _COVER_SUBJECT_PHRASES)
     try:
         import requests as _req
-        q_str = f"isbn:{isbn.strip()}" if str(isbn or "").strip() else f"{title.strip()} {author.strip()}".strip()
+        tiki_q = f"sách giáo khoa {norm_t}" if is_vn_textbook else f"{norm_t} {author.strip()}".strip()
         r = _req.get(
-            "https://www.googleapis.com/books/v1/volumes",
-            params={"q": q_str, "maxResults": 3},
-            timeout=4.0,
+            "https://tiki.vn/api/v2/products",
+            params={"q": tiki_q, "limit": 15},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=4.5,
         )
         if r.status_code == 200:
-            for item in (r.json().get("items") or []):
-                links = ((item.get("volumeInfo") or {}).get("imageLinks") or {})
-                th = str(links.get("thumbnail") or links.get("smallThumbnail") or "").strip()
-                if th.startswith(("http://", "https://")):
+            for item in (r.json().get("data") or []):
+                cand_name = str(item.get("name") or "")
+                th = str(item.get("thumbnail_url") or "").strip()
+                if th.startswith(("http://", "https://")) and _is_cover_title_match(norm_t, cand_name):
                     url_found = ("https://" + th[7:]) if th.startswith("http://") else th
                     break
     except Exception:
-        _LOG.debug("Bỏ qua lỗi (%s:560)", __name__, exc_info=True)
+        _LOG.debug("Bỏ qua lỗi (%s:tiki)", __name__, exc_info=True)
 
-    # 3. OpenLibrary fallback
+    # 3. Google Books API (chỉ nhận nếu tên sách trả về khớp)
     if not url_found:
         try:
             import requests as _req
-            q_str = f"{title.strip()} {author.strip()}".strip()
+            q_str = f"isbn:{isbn.strip()}" if str(isbn or "").strip() else f"{norm_t} {author.strip()}".strip()
+            r = _req.get(
+                "https://www.googleapis.com/books/v1/volumes",
+                params={"q": q_str, "maxResults": 5},
+                timeout=4.0,
+            )
+            if r.status_code == 200:
+                for item in (r.json().get("items") or []):
+                    vi = item.get("volumeInfo") or {}
+                    cand_title = f"{vi.get('title') or ''} {vi.get('subtitle') or ''}".strip()
+                    if not str(isbn or "").strip() and not _is_cover_title_match(norm_t, cand_title):
+                        continue
+                    links = (vi.get("imageLinks") or {})
+                    th = str(links.get("thumbnail") or links.get("smallThumbnail") or "").strip()
+                    if th.startswith(("http://", "https://")):
+                        url_found = ("https://" + th[7:]) if th.startswith("http://") else th
+                        break
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi (%s:560)", __name__, exc_info=True)
+
+    # 4. OpenLibrary fallback (chỉ nhận nếu tên sách trả về khớp)
+    if not url_found:
+        try:
+            import requests as _req
+            q_str = f"{norm_t} {author.strip()}".strip()
             r = _req.get(
                 "https://openlibrary.org/search.json",
-                params={"q": q_str, "limit": 3},
+                params={"q": q_str, "limit": 5},
                 timeout=4.0,
             )
             if r.status_code == 200:
                 for doc in (r.json().get("docs") or []):
+                    cand_title = str(doc.get("title") or "")
                     cid = doc.get("cover_i")
-                    if cid:
+                    if cid and _is_cover_title_match(norm_t, cand_title):
                         url_found = f"https://covers.openlibrary.org/b/id/{cid}-M.jpg"
                         break
         except Exception:
@@ -708,7 +826,7 @@ def build_judge_live_payload(db: ldb.LibraryDB = None) -> dict:
     cloud_calls = int((stats_row["cloud_calls"] if stats_row else 0) or 0)
     avg_conf_pct = round(float((stats_row["avg_conf"] if stats_row else 0.0) or 0.0) * 100.0, 1)
     avg_lat = int(round(float((stats_row["avg_lat"] if stats_row else 0.0) or 0.0)))
-    cloud_saved_pct = round((1.0 - (cloud_calls / total_scans)) * 100.0, 1) if total_scans > 0 else 100.0
+    cloud_saved_pct = round((1.0 - (cloud_calls / total_scans)) * 100.0, 1) if total_scans > 0 else 0.0
 
     mi = cfg_safe.get("mode_info") or {}
     bins_meta = mi.get("bins") or {}
@@ -850,8 +968,8 @@ def build_dashboard_payload(db: ldb.LibraryDB = None) -> dict:
     cloud_calls = int(stats_row["cloud_calls"] or 0)
     avg_conf_pct = round(float(stats_row["avg_conf"] or 0.0) * 100.0, 1)
     avg_lat = int(round(float(stats_row["avg_lat"] or 0.0)))
-    est_bpm = round(60000.0 / max(1000, avg_lat + 1200), 1) if avg_lat > 0 else 0.0
-    cloud_saved_pct = round((1.0 - (cloud_calls / total_scans)) * 100.0, 1) if total_scans > 0 else 100.0
+    est_bpm = round(60000.0 / max(1, avg_lat), 1) if avg_lat > 0 else 0.0
+    cloud_saved_pct = round((1.0 - (cloud_calls / total_scans)) * 100.0, 1) if total_scans > 0 else 0.0
 
     recent_scans = []
     for s in scans:
@@ -1163,6 +1281,71 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         resp.headers["Cache-Control"] = "public, max-age=86400"
         return resp
 
+    def _enrich_rfid_tag(tag_obj):
+        if isinstance(tag_obj, dict) and isinstance(tag_obj.get("active_loans"), list):
+            for al in tag_obj["active_loans"]:
+                al["borrow_image_url"] = _scan_url(al.get("borrow_image") or al.get("book_cover_image") or "")
+        return tag_obj
+
+    @app.get("/api/rfid/latest")
+    def api_rfid_latest():
+        try:
+            with target_db.transaction() as conn:
+                row = conn.execute(
+                    "SELECT id, created_at, details_json FROM system_events WHERE code IN ('RFID_TAP', 'RFID_SCAN') ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+            if row:
+                d = json.loads(row["details_json"] or "{}") if row["details_json"] else {}
+                uid = str(d.get("uid") or "").strip().upper()
+                tag = _enrich_rfid_tag(target_db.get_rfid_tag(uid)) if uid else None
+                return jsonify({"ok": True, "event_id": int(row["id"]), "uid": uid, "ts": row["created_at"], "tag": tag})
+        except Exception:
+            pass
+        return jsonify({"ok": True, "event_id": 0, "uid": "", "ts": "", "tag": None})
+
+    @app.get("/api/rfid/tags")
+    def api_list_rfid_tags():
+        items = target_db.list_rfid_tags(
+            q=request.args.get("q", ""),
+            tag_type=request.args.get("type", ""),
+            limit=int(request.args.get("limit", 200) or 200),
+        )
+        return jsonify({"ok": True, "items": items})
+
+    @app.get("/api/rfid/tags/<uid>")
+    def api_get_rfid_tag(uid):
+        tag = _enrich_rfid_tag(target_db.get_rfid_tag(uid))
+        return jsonify({"ok": True, "found": bool(tag), "tag": tag})
+
+    @app.post("/api/rfid/tags")
+    def api_upsert_rfid_tag():
+        body = request.get_json(silent=True) or {}
+        uid = str(body.get("uid") or "").strip()
+        if not uid:
+            return jsonify({"ok": False, "error": "Thiếu UID thẻ RFID"}), 400
+        try:
+            tag = target_db.upsert_rfid_tag(
+                uid=uid,
+                tag_type=body.get("tag_type", "borrower"),
+                book_id=body.get("book_id"),
+                book_title=body.get("book_title", ""),
+                author=body.get("author", ""),
+                dkcb_code=body.get("dkcb_code", ""),
+                shelf_location=body.get("shelf_location", ""),
+                borrower_name=body.get("borrower_name", ""),
+                borrower_class=body.get("borrower_class", ""),
+                borrower_code=body.get("borrower_code", ""),
+                notes=body.get("notes", ""),
+            )
+            return jsonify({"ok": True, "tag": _enrich_rfid_tag(tag)})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+
+    @app.delete("/api/rfid/tags/<uid>")
+    def api_delete_rfid_tag(uid):
+        deleted = target_db.delete_rfid_tag(uid)
+        return jsonify({"ok": True, "deleted": deleted})
+
     @app.get("/api/public/catalog")
     def api_public_catalog():
         data = target_db.get_public_catalog(
@@ -1186,7 +1369,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             )
             if not pdf_cover_url:
                 thumb = str(it.get("thumbnail") or "").strip()
-                if thumb.startswith(("http://", "https://")):
+                if thumb.startswith(("http://", "https://")) and not any(pm in thumb for pm in _POISONED_COVER_MARKERS) and not _is_generic_subject_only(_clean_cover_query(it.get("title", ""))):
                     pdf_cover_url = thumb
             it["real_image_url"] = real_img_url
             it["pdf_cover_url"] = pdf_cover_url
@@ -1692,12 +1875,17 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
 
     @app.get("/api/loans")
     def api_list_loans():
+        req_status = str(request.args.get("status", "") or "").strip().upper()
+        db_status = "" if req_status == "DUE_SOON" else req_status
         items = target_db.list_loans(
-            status=request.args.get("status", ""),
+            status=db_status,
             q=request.args.get("q", ""),
+            borrower_rfid_uid=request.args.get("borrower_rfid_uid", ""),
         )
+        if req_status == "DUE_SOON":
+            items = [l for l in items if l.get("is_due_soon")]
         for l in items:
-            l["borrow_image_url"] = _scan_url(l.get("borrow_image", ""))
+            l["borrow_image_url"] = _scan_url(l.get("borrow_image") or l.get("book_cover_image") or "")
             l["return_image_url"] = _scan_url(l.get("return_image", ""))
             l["compare_image_url"] = _scan_url(l.get("compare_image", ""))
             try:
@@ -1705,6 +1893,14 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             except Exception:
                 l["damage_regions"] = []
         return jsonify({"items": items})
+
+    @app.get("/api/loans/dashboard")
+    def api_loans_dashboard():
+        dash_data = target_db.get_loans_dashboard()
+        for b in dash_data.get("borrowers", []):
+            for al in b.get("active_loans", []):
+                al["borrow_image_url"] = _scan_url(al.get("borrow_image") or al.get("book_cover_image") or "")
+        return jsonify({"ok": True, **dash_data})
 
     @app.post("/api/loans")
     def api_create_loan():
@@ -1716,6 +1912,77 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             return jsonify({"ok": False, "error": str(e)}), 404
         except ValueError as e:
             return jsonify({"ok": False, "error": str(e)}), 400
+
+    @app.post("/api/loans/borrow-photo")
+    def api_loan_borrow_photo():
+        """
+        Chụp hoặc tải ảnh bìa sách lúc cho mượn để làm mốc đối chứng hư hại (CV) khi trả sách.
+        Hỗ trợ: multipart upload ('image'), JSON {'source': 'latest_scan'}, hoặc JSON {'source': 'camera'}.
+        """
+        os.makedirs(scans_root, exist_ok=True)
+        ts_id = int(time.time() * 1000)
+        if "image" in request.files and request.files["image"].filename:
+            f = request.files["image"]
+            ext = os.path.splitext(f.filename or "")[1].lower()
+            if ext not in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+                return jsonify({"ok": False, "error": "Định dạng ảnh không hợp lệ (chỉ hỗ trợ JPG, PNG, WEBP, BMP)"}), 400
+            import cv2
+            import numpy as np
+            raw = f.read()
+            decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
+            if decoded is None or getattr(decoded, "size", 0) == 0:
+                return jsonify({"ok": False, "error": "Tệp tải lên không phải ảnh hợp lệ"}), 400
+            fname = f"borrow_upload_{ts_id}{ext}"
+            out_abs = os.path.join(scans_root, fname)
+            with open(out_abs, "wb") as out_fh:
+                out_fh.write(raw)
+            rel = f"scans/{fname}"
+            return jsonify({"ok": True, "image_path": rel, "image_url": _scan_url(rel)})
+
+        body = request.get_json(silent=True) or {}
+        source = str(body.get("source") or "camera").strip().lower()
+        if source == "latest_scan":
+            latest = target_db.list_scans(page=1, per_page=5)["items"]
+            for s in latest:
+                rel = s.get("image_path") or ""
+                if rel and target_db._resolve_scan_image_abs(rel):
+                    return jsonify({"ok": True, "image_path": rel, "image_url": _scan_url(rel), "scan_id": s.get("id")})
+            return jsonify({"ok": False, "error": "Chưa có ảnh quét gần nhất trên băng tải"}), 404
+
+        raw_cfg = _read_json(os.path.join(target_db.base_dir, "config.json"), {})
+        cam_src = cam_utils.parse_camera_source(raw_cfg.get("cam_idx"), default=0)
+        try:
+            import cv2
+            if isinstance(cam_src, int) and os.name == "nt":
+                cap = cv2.VideoCapture(cam_src, cv2.CAP_DSHOW)
+            else:
+                cap = cv2.VideoCapture(cam_src)
+            if not cap.isOpened():
+                cap.release()
+                return jsonify({
+                    "ok": False,
+                    "camera_busy": True,
+                    "error": f"Camera băng tải ({cam_src}) đang được ứng dụng Băng tải sử dụng. Hãy quét sách trên băng tải rồi bấm 'Lấy ảnh quét mới nhất' hoặc tải ảnh bìa lên!",
+                }), 409
+            frame = None
+            for _ in range(5):
+                ok_f, fr = cap.read()
+                if ok_f and fr is not None and fr.size > 0:
+                    frame = fr
+            cap.release()
+            if frame is None:
+                return jsonify({
+                    "ok": False,
+                    "camera_busy": True,
+                    "error": "Không lấy được khung hình từ camera băng tải (camera đang bận).",
+                }), 409
+            fname = f"borrow_cam_{ts_id}.jpg"
+            out_abs = os.path.join(scans_root, fname)
+            bcc._imwrite_unicode(out_abs, frame)
+            rel = f"scans/{fname}"
+            return jsonify({"ok": True, "image_path": rel, "image_url": _scan_url(rel)})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Lỗi chụp ảnh lúc mượn: {e}"}), 500
 
     @app.post("/api/loans/<int:loan_id>/compare-return")
     def api_compare_return_loan(loan_id: int):
@@ -2459,7 +2726,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         if action == "return":
             with target_db.transaction() as conn:
                 loan_row = conn.execute(
-                    "SELECT id FROM loans WHERE book_id = ? AND status = 'BORROWED' ORDER BY id ASC LIMIT 1",
+                    "SELECT id FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE') ORDER BY id ASC LIMIT 1",
                     (book_id,),
                 ).fetchone()
             if not loan_row:
@@ -2499,8 +2766,8 @@ _BG_SERVER = None
 _BG_LOCK = threading.Lock()
 
 
-def ensure_dashboard_running(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = True) -> str:
-    """Khởi chạy Web Database Server nền (không chặn UI) và mở trình duyệt tới http://127.0.0.1:8080."""
+def ensure_dashboard_running(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = False) -> str:
+    """Khởi chạy Web Database Server nền (không chặn UI); chỉ mở trình duyệt khi open_browser=True."""
     global _BG_SERVER
     url = f"http://{host}:{port}"
     with _BG_LOCK:
@@ -2546,6 +2813,7 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--open-browser", action="store_true")
     args = ap.parse_args()
 
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
@@ -2563,7 +2831,7 @@ def main():
     print(f"  DB:   {db.db_path}")
     print("  Nhan Ctrl+C de dung server.")
     print("================================================================")
-    if not args.no_browser:
+    if args.open_browser and not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(display_url)).start()
     srv = make_server(args.host, args.port, app, threaded=True)
     try:

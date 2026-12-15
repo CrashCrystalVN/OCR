@@ -68,7 +68,10 @@ class TestLibraryStandards(unittest.TestCase):
             self.assertIn(tag, mrk)
 
     def test_yearly_19_row_report_and_endpoints(self):
-        biblio, _ = sx.build_slims_from_invoice()
+        biblio, _ = sx.build_slims_from_invoice(
+            items=sx.INVOICE_00013695_ITEMS,
+            header=sx.INVOICE_00013695_HEADER,
+        )
         rep = lstd.build_yearly_19_row_report(biblio)
         self.assertEqual(rep["totals"]["titles_count"], 52)
         self.assertEqual(rep["totals"]["copies_count"], 1153)
@@ -79,6 +82,12 @@ class TestLibraryStandards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = ldb.LibraryDB(os.path.join(tmp, "test.db"), base_dir=tmp)
             try:
+                import library_digitization as ld
+                mgr = ld.InvoiceBatchManager(tmp)
+                with mgr._lock:
+                    mgr._state["items"] = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
+                    mgr._state["header"] = dict(sx.INVOICE_00013695_HEADER)
+                    mgr._save_state_unlocked()
                 app = dashboard_server.create_app(db=db)
                 client = app.test_client()
 
@@ -125,6 +134,8 @@ class TestLibraryStandards(unittest.TestCase):
         # 1) Sách bản 2022 giá 17000 không được bị ghi đè thành 2026 / 11400 từ hóa đơn 2026
         res_2022 = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
             vision_fn=lambda _im: {
                 "ok": True,
                 "via": "openrouter:qwen4",
@@ -147,6 +158,8 @@ class TestLibraryStandards(unittest.TestCase):
         # 2) Bìa trước không in năm XB/giá -> không được tự điền 2026 từ hóa đơn
         res_front = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
             vision_fn=lambda _im: {
                 "ok": True,
                 "via": "openrouter:qwen4",
@@ -353,6 +366,8 @@ class TestLibraryStandards(unittest.TestCase):
         # 1) Sách bản 2022 giá 17000 không được bị ghi đè thành 2026 / 11400 từ hóa đơn 2026
         res_2022 = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
             vision_fn=lambda _im: {
                 "ok": True,
                 "via": "openrouter:qwen4",
@@ -375,6 +390,8 @@ class TestLibraryStandards(unittest.TestCase):
         # 2) Bìa trước không in năm XB/giá -> không được tự điền 2026 từ hóa đơn
         res_front = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
             vision_fn=lambda _im: {
                 "ok": True,
                 "via": "openrouter:qwen4",
@@ -571,6 +588,8 @@ class TestLibraryStandards(unittest.TestCase):
         # 1) Sách bản 2022 giá 17000 không được bị ghi đè thành 2026 / 11400 từ hóa đơn 2026
         res_2022 = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
             vision_fn=lambda _im: {
                 "ok": True,
                 "via": "openrouter:qwen4",
@@ -593,6 +612,8 @@ class TestLibraryStandards(unittest.TestCase):
         # 2) Bìa trước không in năm XB/giá -> không được tự điền 2026 từ hóa đơn
         res_front = ld.digitize_book_image(
             img_bgr=dummy_img,
+            invoice_items=sx.INVOICE_00013695_ITEMS,
+            invoice_header=sx.INVOICE_00013695_HEADER,
             vision_fn=lambda _im: {
                 "ok": True,
                 "via": "openrouter:qwen4",

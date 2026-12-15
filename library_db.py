@@ -14,6 +14,7 @@ Tính năng chính:
 """
 
 import csv
+import datetime
 import difflib
 import io
 import json
@@ -425,15 +426,40 @@ class LibraryDB:
                 ("damage_score", "REAL DEFAULT 0.0"),
                 ("damage_regions_json", "TEXT DEFAULT '[]'"),
                 ("fog_warning", "INTEGER DEFAULT 0"),
+                ("borrower_rfid_uid", "TEXT DEFAULT ''"),
             ):
                 if col_name not in loan_cols:
                     safe_col = _validate_sql_ident(col_name)
                     conn.execute(f"ALTER TABLE loans ADD COLUMN {safe_col} {col_def}")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_loans_borrower_rfid ON loans(borrower_rfid_uid)")
 
             learned_cols = {r["name"] for r in conn.execute("PRAGMA table_info(learned_patterns)").fetchall()}
             if "mode_key" not in learned_cols:
                 conn.execute("ALTER TABLE learned_patterns ADD COLUMN mode_key TEXT DEFAULT 'mode1'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_learned_mode ON learned_patterns(mode_key)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rfid_tags (
+                    uid            TEXT PRIMARY KEY,
+                    tag_type       TEXT DEFAULT 'borrower',
+                    book_id        INTEGER,
+                    book_title     TEXT DEFAULT '',
+                    author         TEXT DEFAULT '',
+                    dkcb_code      TEXT DEFAULT '',
+                    shelf_location TEXT DEFAULT '',
+                    borrower_name  TEXT DEFAULT '',
+                    borrower_class TEXT DEFAULT '',
+                    borrower_code  TEXT DEFAULT '',
+                    notes          TEXT DEFAULT '',
+                    created_at     TEXT NOT NULL,
+                    updated_at     TEXT NOT NULL
+                )
+                """
+            )
+            rfid_cols = {r["name"] for r in conn.execute("PRAGMA table_info(rfid_tags)").fetchall()}
+            if "borrower_code" not in rfid_cols:
+                conn.execute("ALTER TABLE rfid_tags ADD COLUMN borrower_code TEXT DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rfid_book ON rfid_tags(book_id)")
 
             for ver, desc in (
                 (1, "Initial Smart Library relational schema (7 tables + WAL)"),
@@ -615,6 +641,171 @@ class LibraryDB:
         if writes % 50 == 0:
             self.prune_old_events(keep_last=1000)
 
+    def upsert_rfid_tag(
+        self,
+        uid: str,
+        tag_type: str = "borrower",
+        book_id: int = None,
+        book_title: str = "",
+        author: str = "",
+        dkcb_code: str = "",
+        shelf_location: str = "",
+        borrower_name: str = "",
+        borrower_class: str = "",
+        borrower_code: str = "",
+        notes: str = "",
+    ) -> dict:
+        norm_uid = re.sub(r"[^0-9A-Za-z]", "", str(uid or "")).upper()
+        if not norm_uid:
+            raise ValueError("UID thẻ RFID không hợp lệ")
+        eff_type = "borrower" if str(tag_type or "borrower").strip().lower() in ("borrower", "student", "reader", "hoc_sinh") else "book"
+        eff_title = str(book_title or "").strip()
+        eff_author = str(author or "").strip()
+        eff_shelf = str(shelf_location or "").strip()
+        eff_dkcb = str(dkcb_code or "").strip()
+        eff_bname = str(borrower_name or "").strip()
+        eff_bclass = str(borrower_class or "").strip()
+        eff_bcode = str(borrower_code or "").strip()
+        eff_notes = str(notes or "").strip()
+        eff_book_id = int(book_id) if book_id is not None and str(book_id).strip().isdigit() else None
+
+        with self.transaction() as conn:
+            if eff_book_id is not None:
+                brow = conn.execute("SELECT title, author, shelf_location FROM books WHERE id = ?", (eff_book_id,)).fetchone()
+                if brow:
+                    eff_title = eff_title or str(brow["title"] or "")
+                    eff_author = eff_author or str(brow["author"] or "")
+                    eff_shelf = eff_shelf or str(brow["shelf_location"] or "")
+            now = now_str()
+            conn.execute(
+                """
+                INSERT INTO rfid_tags(
+                    uid, tag_type, book_id, book_title, author, dkcb_code, shelf_location,
+                    borrower_name, borrower_class, borrower_code, notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(uid) DO UPDATE SET
+                    tag_type=excluded.tag_type,
+                    book_id=excluded.book_id,
+                    book_title=excluded.book_title,
+                    author=excluded.author,
+                    dkcb_code=excluded.dkcb_code,
+                    shelf_location=excluded.shelf_location,
+                    borrower_name=excluded.borrower_name,
+                    borrower_class=excluded.borrower_class,
+                    borrower_code=excluded.borrower_code,
+                    notes=excluded.notes,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    norm_uid, eff_type, eff_book_id, eff_title, eff_author, eff_dkcb,
+                    eff_shelf, eff_bname, eff_bclass, eff_bcode, eff_notes, now, now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM rfid_tags WHERE uid = ?", (norm_uid,)).fetchone()
+        return dict(row) if row else {}
+
+    def get_rfid_tag(self, uid: str):
+        norm_uid = re.sub(r"[^0-9A-Za-z]", "", str(uid or "")).upper()
+        if not norm_uid:
+            return None
+        today = time.strftime("%Y-%m-%d")
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE loans SET status='OVERDUE' WHERE status='BORROWED' AND substr(due_at, 1, 10) < ?",
+                (today,),
+            )
+            row = conn.execute("SELECT * FROM rfid_tags WHERE uid = ?", (norm_uid,)).fetchone()
+            if not row:
+                return None
+            out = dict(row)
+            if out.get("tag_type") == "borrower":
+                bcode_up = str(out.get("borrower_code") or "").strip().upper()
+                if bcode_up:
+                    active_rows = conn.execute(
+                        """
+                        SELECT l.*, b.title AS book_title, b.isbn AS book_isbn, b.cover_image AS book_cover_image
+                        FROM loans l
+                        JOIN books b ON b.id = l.book_id
+                        WHERE l.status IN ('BORROWED', 'OVERDUE')
+                          AND (UPPER(l.borrower_rfid_uid) = ? OR UPPER(l.borrower_code) = ? OR UPPER(l.borrower_code) = ?)
+                        ORDER BY CASE l.status WHEN 'OVERDUE' THEN 0 ELSE 1 END, l.id DESC
+                        """,
+                        (norm_uid, norm_uid, bcode_up),
+                    ).fetchall()
+                else:
+                    active_rows = conn.execute(
+                        """
+                        SELECT l.*, b.title AS book_title, b.isbn AS book_isbn, b.cover_image AS book_cover_image
+                        FROM loans l
+                        JOIN books b ON b.id = l.book_id
+                        WHERE l.status IN ('BORROWED', 'OVERDUE')
+                          AND (UPPER(l.borrower_rfid_uid) = ? OR UPPER(l.borrower_code) = ?)
+                        ORDER BY CASE l.status WHEN 'OVERDUE' THEN 0 ELSE 1 END, l.id DESC
+                        """,
+                        (norm_uid, norm_uid),
+                    ).fetchall()
+                out["active_loans"] = [self._annotate_loan_due(dict(r)) for r in active_rows]
+                out["active_loan_count"] = len(out["active_loans"])
+            elif out.get("book_id"):
+                brow = conn.execute(
+                    "SELECT title, author, publisher, shelf_location, available_copies, total_copies FROM books WHERE id = ?",
+                    (int(out["book_id"]),),
+                ).fetchone()
+                if brow:
+                    out["book_title"] = out.get("book_title") or str(brow["title"] or "")
+                    out["author"] = out.get("author") or str(brow["author"] or "")
+                    out["shelf_location"] = out.get("shelf_location") or str(brow["shelf_location"] or "")
+                    out["available_copies"] = brow["available_copies"]
+                    out["total_copies"] = brow["total_copies"]
+                lrow = conn.execute(
+                    "SELECT id, borrower_name, borrower_class, borrowed_at, due_at, status FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE') ORDER BY id DESC LIMIT 1",
+                    (int(out["book_id"]),),
+                ).fetchone()
+                if lrow:
+                    out["active_loan"] = dict(lrow)
+            return out
+
+    def list_rfid_tags(self, q: str = "", tag_type: str = "", limit: int = 200) -> list:
+        q_s = str(q or "").strip()
+        t_s = str(tag_type or "").strip().lower()
+        sql = "SELECT * FROM rfid_tags WHERE 1=1"
+        params = []
+        if t_s in ("book", "borrower"):
+            sql += " AND tag_type = ?"
+            params.append(t_s)
+        if q_s:
+            like = f"%{q_s}%"
+            sql += " AND (uid LIKE ? OR book_title LIKE ? OR dkcb_code LIKE ? OR shelf_location LIKE ? OR borrower_name LIKE ? OR borrower_class LIKE ? OR borrower_code LIKE ?)"
+            params.extend([like, like, like, like, like, like, like])
+        sql += " ORDER BY updated_at DESC LIMIT ?"
+        params.append(max(1, min(1000, int(limit or 200))))
+        with self.transaction() as conn:
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            for it in rows:
+                if it.get("tag_type") == "borrower":
+                    u = str(it.get("uid") or "").upper()
+                    bc = str(it.get("borrower_code") or "").strip().upper()
+                    if bc:
+                        cnt = conn.execute(
+                            "SELECT COUNT(*) FROM loans WHERE status IN ('BORROWED', 'OVERDUE') AND (UPPER(borrower_rfid_uid) = ? OR UPPER(borrower_code) = ? OR UPPER(borrower_code) = ?)",
+                            (u, u, bc),
+                        ).fetchone()[0]
+                    else:
+                        cnt = conn.execute(
+                            "SELECT COUNT(*) FROM loans WHERE status IN ('BORROWED', 'OVERDUE') AND (UPPER(borrower_rfid_uid) = ? OR UPPER(borrower_code) = ?)",
+                            (u, u),
+                        ).fetchone()[0]
+                    it["active_loan_count"] = int(cnt or 0)
+            return rows
+
+    def delete_rfid_tag(self, uid: str) -> bool:
+        norm_uid = re.sub(r"[^0-9A-Za-z]", "", str(uid or "")).upper()
+        if not norm_uid:
+            return False
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM rfid_tags WHERE uid = ?", (norm_uid,))
+            return int(cur.rowcount or 0) > 0
+
     def list_events(self, category: str = "", limit: int = 120) -> list:
         with self.transaction() as conn:
             if category:
@@ -708,7 +899,7 @@ class LibraryDB:
     def get_book(self, book_id: int) -> dict | None:
         with self.transaction() as conn:
             row = conn.execute("SELECT * FROM books WHERE id = ?", (int(book_id),)).fetchone()
-            return dict(row) if row else None
+            return self._annotate_loan_due(dict(row)) if row else None
 
     def get_book_detail(self, book_id: int) -> dict | None:
         book = self.get_book(book_id)
@@ -944,19 +1135,51 @@ class LibraryDB:
         if not shelf_loc and bin_code in ("1R", "2R", "PASS"):
             shelf_loc = resolve_shelf_location(title=ocr_text, category=ai_note)["label"]
 
+        raw_meta = scan.get("metadata_json")
+        if isinstance(raw_meta, str):
+            try:
+                meta_obj = json.loads(raw_meta) if raw_meta.strip() else {}
+            except Exception:
+                meta_obj = {}
+        elif isinstance(raw_meta, dict):
+            meta_obj = dict(raw_meta)
+        else:
+            meta_obj = {}
+        for extra_src in (scan.get("metadata"), scan.get("search_meta")):
+            if isinstance(extra_src, dict):
+                for mk, mv in extra_src.items():
+                    if mv not in (None, "", []):
+                        meta_obj.setdefault(mk, mv)
+        for mk in ("subject", "grade", "book_type", "series", "track", "volume", "publisher", "author", "authors", "language", "lookup_query"):
+            mv = scan.get(mk)
+            if mv not in (None, "", []):
+                meta_obj.setdefault(mk, mv)
+        if ocr_text and (not meta_obj.get("subject") or meta_obj.get("subject") == "Khác & Truyện" or not meta_obj.get("grade") or meta_obj.get("grade") == "Khác"):
+            try:
+                import app_gui_ocr as _bc
+                det_s, det_g = _bc.detect_subject_and_grade(ocr_text)
+                if (not meta_obj.get("subject") or meta_obj.get("subject") == "Khác & Truyện") and det_s and det_s != "Khác & Truyện":
+                    meta_obj["subject"] = det_s
+                if (not meta_obj.get("grade") or meta_obj.get("grade") == "Khác") and det_g and det_g != "Khác":
+                    meta_obj["grade"] = det_g
+            except Exception:
+                pass
+        meta_json_str = json.dumps(meta_obj, ensure_ascii=False) if meta_obj else "{}"
+
         with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO scans(
                     scan_uid, scanned_at, book_id, ocr_text, bin, via, ai_note,
                     ocr_conf, latency_ms, mode_key, engine, image_path, cover_phash,
-                    tier_hit, t0_ms, t1_ms, t2_ms, shelf_location
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    tier_hit, t0_ms, t1_ms, t2_ms, shelf_location, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid, ts, book_id, ocr_text, bin_code, via, ai_note, conf, lat_ms,
                     mode_key, engine, img_path, cover_phash,
                     tel["tier_hit"], tel["t0_ms"], tel["t1_ms"], tel["t2_ms"], shelf_loc,
+                    meta_json_str,
                 ),
             )
             row = conn.execute("SELECT * FROM scans WHERE scan_uid = ?", (uid,)).fetchone()
@@ -1278,11 +1501,20 @@ class LibraryDB:
             nt = normalize_text(raw_title)
             if not nt or "khong phai sach" in nt:
                 continue
+            nt_key = re.sub(r"^(?:sach\s+giao\s+khoa|sgk)\s+", "", nt).strip() or nt
             # Bỏ qua văn bản OCR nhiễu quá dài nếu đã có bản quét sạch hơn
             authors = m.get("authors") or []
             author_str = ", ".join(authors) if isinstance(authors, list) else str(authors or "")
             pub_str = str(m.get("publisher") or "").strip()
-            ed_key = f"{nt}|{normalize_text(author_str)}|{normalize_text(pub_str)}"
+            bare_subjects = {
+                "toan", "ngu van", "van", "hoa hoc", "hoa", "vat li", "vat ly",
+                "lich su", "su", "dia li", "dia ly", "tin hoc", "cong nghe",
+                "tieng anh", "giao duc quoc phong", "giao duc quoc phong va an ninh",
+                "gdqp", "gdcd",
+            }
+            if nt_key in bare_subjects and not author_str and not pub_str and not m.get("isbn"):
+                continue
+            ed_key = f"{nt_key}|{normalize_text(author_str)}|{normalize_text(pub_str)}"
             if ed_key in seen_edition_keys:
                 continue
             if ed_key in scan_buckets:
@@ -1293,6 +1525,22 @@ class LibraryDB:
             cats = m.get("categories") or []
             cat_str = ", ".join(cats) if isinstance(cats, list) else str(cats or "")
             bin_code = _clean_bin(s.get("expected_bin") or s.get("bin"), "PASS")
+            subj_val = m.get("subject") or ""
+            grade_val = m.get("grade") or ""
+            if not subj_val or subj_val == "Khác & Truyện" or not grade_val or grade_val == "Khác":
+                try:
+                    import app_gui_ocr as _bc
+                    det_s, det_g = _bc.detect_subject_and_grade(raw_title)
+                    if (not subj_val or subj_val == "Khác & Truyện") and det_s and det_s != "Khác & Truyện":
+                        subj_val = det_s
+                    if (not grade_val or grade_val == "Khác") and det_g and det_g != "Khác":
+                        grade_val = det_g
+                except Exception:
+                    pass
+            if not grade_val or grade_val == "Khác":
+                m_g = re.search(r"\b(1[0-2]|[1-9])\b", raw_title)
+                if m_g:
+                    grade_val = m_g.group(1)
             item_obj = {
                 "uid": f"scan_{s['id']}",
                 "source_type": "newly_scanned",
@@ -1306,8 +1554,8 @@ class LibraryDB:
                 "publish_year": m.get("publish_year"),
                 "page_count": m.get("page_count"),
                 "isbn": m.get("isbn") or "",
-                "subject": m.get("subject") or "Khác & Truyện",
-                "grade": m.get("grade") or "Khác",
+                "subject": subj_val or "Khác & Truyện",
+                "grade": grade_val or "Khác",
                 "category": cat_str or s.get("ai_note") or "Sách mới số hóa",
                 "price_vnd": m.get("price_vnd"),
                 "original_price": str(m.get("original_price") or ""),
@@ -1670,16 +1918,54 @@ class LibraryDB:
         self._mirror_inventory_json()
 
     # ============================ LOANS (MƯỢN - TRẢ) ============================
-    def list_loans(self, status: str = "", q: str = "") -> list:
+    @staticmethod
+    def _annotate_loan_due(loan_dict: dict) -> dict:
+        if not isinstance(loan_dict, dict):
+            return loan_dict
+        st = str(loan_dict.get("status") or "BORROWED").upper()
+        due_str = str(loan_dict.get("due_at") or "")[:10]
+        days_left = None
+        if st != "RETURNED" and len(due_str) == 10:
+            try:
+                due_d = datetime.date.fromisoformat(due_str)
+                days_left = (due_d - datetime.date.today()).days
+            except Exception:
+                days_left = None
+        is_overdue = bool(st == "OVERDUE" or (st != "RETURNED" and days_left is not None and days_left < 0))
+        if is_overdue and st == "BORROWED":
+            st = "OVERDUE"
+            loan_dict["status"] = "OVERDUE"
+        is_due_soon = bool(st != "RETURNED" and days_left is not None and 0 <= days_left <= 3)
+        if st == "RETURNED":
+            due_label = "Đã trả"
+        elif days_left is None:
+            due_label = "Đang mượn"
+        elif days_left < 0:
+            due_label = f"Quá hạn {abs(days_left)} ngày"
+        elif days_left == 0:
+            due_label = "Hạn hôm nay"
+        else:
+            due_label = f"Còn {days_left} ngày"
+        loan_dict["days_left"] = days_left
+        loan_dict["is_overdue"] = is_overdue
+        loan_dict["is_due_soon"] = is_due_soon
+        loan_dict["due_label"] = due_label
+        return loan_dict
+
+    def list_loans(self, status: str = "", q: str = "", borrower_rfid_uid: str = "") -> list:
         where = []
         params = []
         if status:
             where.append("l.status = ?")
             params.append(status.upper())
+        rfid_clean = re.sub(r"[^0-9A-Za-z]", "", str(borrower_rfid_uid or "")).upper()
+        if rfid_clean:
+            where.append("(UPPER(l.borrower_rfid_uid) = ? OR UPPER(l.borrower_code) = ?)")
+            params.extend([rfid_clean, rfid_clean])
         if q:
             ql = f"%{q.strip()}%"
-            where.append("(l.borrower_name LIKE ? OR l.borrower_class LIKE ? OR l.borrower_code LIKE ? OR b.title LIKE ?)")
-            params.extend([ql, ql, ql, ql])
+            where.append("(l.borrower_name LIKE ? OR l.borrower_class LIKE ? OR l.borrower_code LIKE ? OR l.borrower_rfid_uid LIKE ? OR b.title LIKE ?)")
+            params.extend([ql, ql, ql, ql, ql])
         where_sql = (" WHERE " + " AND ".join(where)) if where else ""
         today = time.strftime("%Y-%m-%d")
         with self.transaction() as conn:
@@ -1690,7 +1976,7 @@ class LibraryDB:
             )
             rows = conn.execute(
                 f"""
-                SELECT l.*, b.title AS book_title, b.isbn AS book_isbn, b.subject AS book_subject, b.grade AS book_grade
+                SELECT l.*, b.title AS book_title, b.isbn AS book_isbn, b.subject AS book_subject, b.grade AS book_grade, b.cover_image AS book_cover_image
                 FROM loans l
                 JOIN books b ON b.id = l.book_id
                 {where_sql}
@@ -1699,7 +1985,156 @@ class LibraryDB:
                 """,
                 params,
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [self._annotate_loan_due(dict(r)) for r in rows]
+
+    def get_loans_dashboard(self) -> dict:
+        today = time.strftime("%Y-%m-%d")
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE loans SET status='OVERDUE' WHERE status='BORROWED' AND substr(due_at, 1, 10) < ?",
+                (today,),
+            )
+            tags = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM rfid_tags WHERE tag_type = 'borrower' ORDER BY updated_at DESC").fetchall()
+            ]
+            loan_rows = [
+                self._annotate_loan_due(dict(r))
+                for r in conn.execute(
+                    """
+                    SELECT l.*, b.title AS book_title, b.isbn AS book_isbn, b.cover_image AS book_cover_image
+                    FROM loans l
+                    JOIN books b ON b.id = l.book_id
+                    ORDER BY l.id DESC
+                    """
+                ).fetchall()
+            ]
+
+        borrowers_map: dict[str, dict] = {}
+        code_to_uid: dict[str, str] = {}
+        for t in tags:
+            uid = re.sub(r"[^0-9A-Za-z]", "", str(t.get("uid") or "")).upper()
+            if not uid:
+                continue
+            bcode = str(t.get("borrower_code") or "").strip().upper()
+            if bcode:
+                code_to_uid[bcode] = uid
+            borrowers_map[f"uid:{uid}"] = {
+                "uid": uid,
+                "borrower_name": str(t.get("borrower_name") or "").strip(),
+                "borrower_class": str(t.get("borrower_class") or "").strip(),
+                "borrower_code": str(t.get("borrower_code") or uid).strip(),
+                "notes": str(t.get("notes") or "").strip(),
+                "has_rfid": True,
+                "active_count": 0,
+                "overdue_count": 0,
+                "due_soon_count": 0,
+                "total_loans_count": 0,
+                "nearest_due_at": "",
+                "nearest_days_left": None,
+                "nearest_due_label": "Chưa mượn sách",
+                "status": "CLEAR",
+                "active_loans": [],
+            }
+
+        borrowed_count = 0
+        due_soon_count = 0
+        overdue_count = 0
+        returned_count = 0
+
+        for l in loan_rows:
+            st = str(l.get("status") or "BORROWED").upper()
+            if st == "RETURNED":
+                returned_count += 1
+            else:
+                borrowed_count += 1
+                if l.get("is_overdue"):
+                    overdue_count += 1
+                elif l.get("is_due_soon"):
+                    due_soon_count += 1
+
+            l_uid = re.sub(r"[^0-9A-Za-z]", "", str(l.get("borrower_rfid_uid") or "")).upper()
+            l_code = str(l.get("borrower_code") or "").strip().upper()
+            if l_uid and f"uid:{l_uid}" in borrowers_map:
+                key = f"uid:{l_uid}"
+            elif l_code and l_code in code_to_uid:
+                key = f"uid:{code_to_uid[l_code]}"
+            elif l_uid:
+                key = f"uid:{l_uid}"
+            else:
+                bname_k = normalize_text(l.get("borrower_name") or "")
+                bcls_k = normalize_text(l.get("borrower_class") or "")
+                key = f"name:{bname_k}|{bcls_k}"
+
+            if key not in borrowers_map:
+                borrowers_map[key] = {
+                    "uid": l_uid,
+                    "borrower_name": str(l.get("borrower_name") or "").strip(),
+                    "borrower_class": str(l.get("borrower_class") or "").strip(),
+                    "borrower_code": str(l.get("borrower_code") or l_uid).strip(),
+                    "notes": "",
+                    "has_rfid": bool(l_uid),
+                    "active_count": 0,
+                    "overdue_count": 0,
+                    "due_soon_count": 0,
+                    "total_loans_count": 0,
+                    "nearest_due_at": "",
+                    "nearest_days_left": None,
+                    "nearest_due_label": "Đã trả hết",
+                    "status": "CLEAR",
+                    "active_loans": [],
+                }
+            entry = borrowers_map[key]
+            entry["total_loans_count"] += 1
+            if not entry["borrower_name"] and l.get("borrower_name"):
+                entry["borrower_name"] = str(l.get("borrower_name") or "").strip()
+            if not entry["borrower_class"] and l.get("borrower_class"):
+                entry["borrower_class"] = str(l.get("borrower_class") or "").strip()
+            if st != "RETURNED":
+                entry["active_count"] += 1
+                if l.get("is_overdue"):
+                    entry["overdue_count"] += 1
+                elif l.get("is_due_soon"):
+                    entry["due_soon_count"] += 1
+                entry["active_loans"].append(l)
+
+        for entry in borrowers_map.values():
+            if entry["active_loans"]:
+                entry["active_loans"].sort(
+                    key=lambda x: (x["days_left"] if x.get("days_left") is not None else 99999, x.get("id", 0))
+                )
+                nearest = entry["active_loans"][0]
+                entry["nearest_due_at"] = str(nearest.get("due_at") or "")
+                entry["nearest_days_left"] = nearest.get("days_left")
+                entry["nearest_due_label"] = str(nearest.get("due_label") or "")
+                if entry["overdue_count"] > 0:
+                    entry["status"] = "OVERDUE"
+                elif entry["due_soon_count"] > 0:
+                    entry["status"] = "DUE_SOON"
+                else:
+                    entry["status"] = "BORROWED"
+            else:
+                entry["status"] = "CLEAR"
+                entry["nearest_due_label"] = "Đã trả hết" if entry["total_loans_count"] > 0 else "Chưa mượn sách"
+
+        prio = {"OVERDUE": 0, "DUE_SOON": 1, "BORROWED": 2, "CLEAR": 3}
+        borrowers = sorted(
+            borrowers_map.values(),
+            key=lambda e: (
+                prio.get(e["status"], 9),
+                e["nearest_days_left"] if e["nearest_days_left"] is not None else 99999,
+                e["borrower_name"].lower(),
+            ),
+        )
+        summary = {
+            "borrowed_count": borrowed_count,
+            "due_soon_count": due_soon_count,
+            "overdue_count": overdue_count,
+            "returned_count": returned_count,
+            "active_borrowers_count": sum(1 for e in borrowers if e["active_count"] > 0),
+            "registered_cards_count": len(tags),
+        }
+        return {"summary": summary, "borrowers": borrowers}
 
     def list_lendable_items(self) -> list:
         """
@@ -1766,7 +2201,7 @@ class LibraryDB:
                 """,
                 (int(loan_id),),
             ).fetchone()
-            return dict(row) if row else None
+            return self._annotate_loan_due(dict(row)) if row else None
 
     def create_loan(self, data: dict) -> dict:
         book_id = _safe_int(data.get("book_id"), None)
@@ -1788,6 +2223,8 @@ class LibraryDB:
             "%Y-%m-%d", time.localtime(time.time() + due_days * 86400)
         )
         cond_before = str(data.get("condition_before") or "Tốt").strip()
+        borrower_rfid_uid = re.sub(r"[^0-9A-Za-z]", "", str(data.get("borrower_rfid_uid") or "")).upper()
+        borrower_code = str(data.get("borrower_code") or "").strip() or borrower_rfid_uid
 
         with self.transaction() as conn:
             b = conn.execute("SELECT id, title, available_copies, cover_image FROM books WHERE id = ?", (book_id,)).fetchone()
@@ -1803,15 +2240,16 @@ class LibraryDB:
             cur = conn.execute(
                 """
                 INSERT INTO loans(
-                    book_id, borrower_name, borrower_class, borrower_code,
+                    book_id, borrower_name, borrower_class, borrower_code, borrower_rfid_uid,
                     borrowed_at, due_at, status, condition_before, borrow_image, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, 'BORROWED', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'BORROWED', ?, ?, ?)
                 """,
                 (
                     book_id,
                     borrower,
                     str(data.get("borrower_class") or "").strip(),
-                    str(data.get("borrower_code") or "").strip(),
+                    borrower_code,
+                    borrower_rfid_uid,
                     borrowed_at,
                     due_at,
                     cond_before,
@@ -1820,12 +2258,31 @@ class LibraryDB:
                 ),
             )
             loan_id = cur.lastrowid
+            if borrower_rfid_uid:
+                exists_tag = conn.execute("SELECT 1 FROM rfid_tags WHERE uid = ?", (borrower_rfid_uid,)).fetchone()
+                if not exists_tag:
+                    conn.execute(
+                        """
+                        INSERT INTO rfid_tags(
+                            uid, tag_type, borrower_name, borrower_class, borrower_code, notes, created_at, updated_at
+                        ) VALUES (?, 'borrower', ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            borrower_rfid_uid,
+                            borrower,
+                            str(data.get("borrower_class") or "").strip(),
+                            borrower_code,
+                            str(data.get("notes") or "").strip(),
+                            borrowed_at,
+                            borrowed_at,
+                        ),
+                    )
             row = conn.execute(
                 "SELECT l.*, b.title AS book_title FROM loans l JOIN books b ON b.id = l.book_id WHERE l.id = ?",
                 (loan_id,),
             ).fetchone()
         self.log_event("INFO", "DB", "LOAN_CREATED", f"Cho mượn '{b['title']}' → {borrower}", {"loan_id": loan_id})
-        return dict(row)
+        return self._annotate_loan_due(dict(row))
 
     def save_loan_comparison(
         self,

@@ -786,7 +786,7 @@
         <div class="kpi clickable" onclick="navTo('benchmark')">
           <div class="kpi-lbl">Tốc độ &amp; Tiết kiệm Cloud</div>
           <div class="kpi-val mono" id="k-lat">0ms</div>
-          <div class="kpi-sub" id="k-saved-sub">Tiết kiệm Cloud: 100% • ~0 cuốn/phút</div>
+          <div class="kpi-sub" id="k-saved-sub">Tiết kiệm Cloud: — • ~0 cuốn/phút</div>
         </div>
         <div class="kpi clickable" onclick="navTo('books')">
           <div class="kpi-lbl">Đầu sách trong Kho</div>
@@ -1093,30 +1093,109 @@
       <div class="page-hdr">
         <div>
           <h1 class="page-hdr-title">Quản lý Mượn – Trả Sách</h1>
-          <div class="page-hdr-sub">Tự động trừ/cộng tồn kho và đối chiếu hư hại bìa sách trực tiếp qua camera băng tải khi trả</div>
+          <div class="page-hdr-sub">Lần đầu quẹt thẻ đăng ký 1 lần • Từ lần sau chạm thẻ là chọn sách mượn ngay &amp; đối chứng ảnh bìa CV</div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm" type="button" onclick="openRfidCardsModal()">Thẻ học sinh RFID</button>
           <a class="btn btn-sm" href="/api/export/loans.csv">Xuất CSV</a>
           <button class="btn btn-sm btn-primary" onclick="openLoanModal()">+ Tạo phiếu mượn</button>
         </div>
       </div>
-      <div class="card">
-        <div class="toolbar">
-          <input class="input input-search" id="l-q" placeholder="Tìm tên học sinh, lớp, mã thẻ, tên sách..." oninput="loadLoans()" />
-          <select class="select" id="l-status" onchange="loadLoans()">
-            <option value="">Tất cả trạng thái</option>
-            <option value="BORROWED">Đang mượn</option>
-            <option value="OVERDUE">Quá hạn</option>
-            <option value="RETURNED">Đã trả</option>
-          </select>
+
+      <div class="kpi-grid" style="margin-bottom:14px">
+        <div class="kpi clickable" onclick="filterLoansFromKpi('BORROWED')">
+          <div class="kpi-lbl">Đang cho mượn</div>
+          <div class="kpi-val" id="lk-borrowed">0</div>
+          <div class="kpi-sub" id="lk-borrowed-sub">Đã trả: 0 lượt</div>
         </div>
-        <div class="tbl-wrap">
-          <table>
-            <thead>
-              <tr><th>Mã phiếu</th><th>Đầu sách</th><th>Người mượn &amp; Lớp</th><th>Ngày mượn → Hạn trả</th><th>Trạng thái</th><th>Tình trạng bìa (Trước → Sau)</th><th>Thao tác</th></tr>
-            </thead>
-            <tbody id="tbody-loans"></tbody>
-          </table>
+        <div class="kpi clickable" onclick="filterLoansFromKpi('DUE_SOON')">
+          <div class="kpi-lbl">Sắp đến hạn (≤ 3 ngày)</div>
+          <div class="kpi-val" id="lk-due-soon" style="color:var(--amber)">0</div>
+          <div class="kpi-sub">Cần nhắc trả sớm</div>
+        </div>
+        <div class="kpi clickable" onclick="filterLoansFromKpi('OVERDUE')">
+          <div class="kpi-lbl">Quá hạn trả</div>
+          <div class="kpi-val" id="lk-overdue" style="color:var(--red)">0</div>
+          <div class="kpi-sub">Ưu tiên thu hồi</div>
+        </div>
+        <div class="kpi clickable" onclick="switchLoansTab('loans-borrowers')">
+          <div class="kpi-lbl">Học sinh đang mượn</div>
+          <div class="kpi-val" id="lk-borrowers" style="color:var(--primary)">0</div>
+          <div class="kpi-sub" id="lk-cards-sub">Thẻ RFID đã cấp: 0</div>
+        </div>
+      </div>
+
+      <div class="g-tabs" role="tablist">
+        <button type="button" class="g-tab active" data-subtab="loans-desk" onclick="switchSubTab('loans', 'loans-desk', this)">Quầy Mượn – Trả &amp; Phiếu mượn</button>
+        <button type="button" class="g-tab" data-subtab="loans-borrowers" onclick="switchSubTab('loans', 'loans-borrowers', this)">Dashboard theo Học sinh</button>
+      </div>
+
+      <!-- Subtab 1: Quầy RFID & Phiếu mượn -->
+      <div class="sub-panel active" id="sub-loans-desk">
+        <div class="card" id="rfid-desk-card" style="margin-bottom:14px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+            <div>
+              <div style="font-size:14.5px;font-weight:700">Quầy quẹt Thẻ Học Sinh RFID (Trực tiếp)</div>
+              <div style="font-size:12px;color:var(--muted)">Chạm thẻ lên đầu đọc MFRC522: lần đầu đăng ký ngay tại đây, lần sau chỉ cần chọn sách</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <span class="pill ok" id="rfid-desk-pill">Đang lắng nghe đầu đọc RFID...</span>
+              <button type="button" class="btn btn-sm" id="btn-rfid-watch" onclick="toggleRfidDeskWatch()">Tạm dừng RFID</button>
+              <button type="button" class="btn btn-sm" onclick="clearRfidDesk()">Xóa chọn</button>
+            </div>
+          </div>
+          <div id="rfid-desk-body" style="padding:14px;border-radius:12px;background:var(--surface-tonal);font-size:13px;color:var(--muted)">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+              <div style="padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)"><strong style="color:var(--text)">1. Chạm thẻ học sinh</strong><div style="font-size:12px;margin-top:2px">Đầu đọc MFRC522 tự nhận UID thẻ bạn đọc.</div></div>
+              <div style="padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)"><strong style="color:var(--text)">2. Lần đầu: Đăng ký 1 lần</strong><div style="font-size:12px;margin-top:2px">Điền tên &amp; lớp học sinh ngay trên quầy để lưu thẻ.</div></div>
+              <div style="padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)"><strong style="color:var(--text)">3. Lần sau: Chọn sách ngay</strong><div style="font-size:12px;margin-top:2px">Hiện sẵn hồ sơ &amp; sách đang mượn, đối chứng ảnh CV khi trả.</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="toolbar">
+            <input class="input input-search" id="l-q" placeholder="Tìm tên học sinh, lớp, mã thẻ, tên sách..." oninput="loadLoans()" />
+            <select class="select" id="l-status" onchange="loadLoans()">
+              <option value="">Tất cả trạng thái</option>
+              <option value="BORROWED">Đang mượn</option>
+              <option value="DUE_SOON">Sắp đến hạn (≤ 3 ngày)</option>
+              <option value="OVERDUE">Quá hạn</option>
+              <option value="RETURNED">Đã trả</option>
+            </select>
+          </div>
+          <div class="tbl-wrap">
+            <table>
+              <thead>
+                <tr><th>Mã phiếu</th><th>Đầu sách</th><th>Người mượn &amp; Lớp</th><th>Ngày mượn → Hạn trả</th><th>Trạng thái</th><th>Tình trạng bìa (Trước → Sau)</th><th>Thao tác</th></tr>
+              </thead>
+              <tbody id="tbody-loans"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtab 2: Dashboard theo Học sinh -->
+      <div class="sub-panel" id="sub-loans-borrowers">
+        <div class="card">
+          <div class="toolbar">
+            <input class="input input-search" id="lb-q" placeholder="Tìm tên học sinh, lớp, mã HS, UID thẻ..." oninput="renderLoanBorrowersTable()" />
+            <select class="select" id="lb-status" onchange="renderLoanBorrowersTable()">
+              <option value="">Tất cả học sinh</option>
+              <option value="OVERDUE">Đang quá hạn</option>
+              <option value="DUE_SOON">Sắp đến hạn (≤ 3 ngày)</option>
+              <option value="BORROWED">Đang mượn (đúng hạn)</option>
+              <option value="CLEAR">Chưa mượn / Đã trả hết</option>
+            </select>
+          </div>
+          <div class="tbl-wrap">
+            <table>
+              <thead>
+                <tr><th>Học sinh &amp; Lớp</th><th>Thẻ RFID / Mã HS</th><th>Đang mượn</th><th>Hạn trả gần nhất</th><th>Tình trạng</th><th>Thao tác</th></tr>
+              </thead>
+              <tbody id="tbody-loan-borrowers"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -1460,21 +1539,38 @@
 
 <!-- ==================== MODAL 3: CREATE LOAN ==================== -->
 <div class="modal-backdrop" id="loan-modal" role="dialog" aria-modal="true" aria-labelledby="lm-title">
-  <div class="modal-box" style="max-width:480px">
+  <div class="modal-box" style="max-width:560px">
     <div class="modal-hdr">
       <h2 id="lm-title">Tạo phiếu mượn sách</h2>
       <button class="btn btn-sm btn-icon" aria-label="Đóng" onclick="closeModals()">✕</button>
     </div>
     <form onsubmit="saveLoan(event)">
+      <input type="hidden" id="lm-rfid-uid" />
+      <input type="hidden" id="lm-borrow-img" />
+      <div id="lm-rfid-banner" style="display:none;margin-bottom:10px;padding:8px 12px;border-radius:8px;background:var(--surface-tonal);font-size:12.5px;font-weight:600"></div>
       <div class="form-grid">
-        <div class="field full"><label for="lm-book">Chọn đầu sách còn trong kho *</label><select class="select" id="lm-book" required></select></div>
+        <div class="field full"><label for="lm-book">Chọn đầu sách còn trong kho *</label><select class="select" id="lm-book" onchange="onLoanBookChange()" required></select></div>
         <div class="field full"><label for="lm-name">Họ tên học sinh / người mượn *</label><input class="input" id="lm-name" required /></div>
         <div class="field"><label for="lm-class">Lớp</label><input class="input" id="lm-class" placeholder="VD: 10/3" /></div>
-        <div class="field"><label for="lm-code">Mã thẻ thư viện</label><input class="input mono" id="lm-code" /></div>
+        <div class="field"><label for="lm-code">Mã học sinh / Mã thẻ</label><input class="input mono" id="lm-code" /></div>
         <div class="field"><label for="lm-days">Số ngày mượn</label><input class="input" id="lm-days" type="number" min="1" max="180" value="14" /></div>
         <div class="field">
           <label for="lm-cond">Tình trạng bìa lúc mượn</label>
           <select class="select" id="lm-cond"><option>Tốt</option><option>Cấn góc nhẹ</option><option>Tróc bìa</option><option>Rách / Hư hại</option></select>
+        </div>
+        <div class="field full">
+          <label>Ảnh bìa sách lúc cho mượn (Mốc đối chứng hư hại khi trả)</label>
+          <div style="padding:10px 12px;border-radius:10px;background:var(--surface-tonal)">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-lm-cam" onclick="captureBorrowPhoto('camera')">Chụp Camera băng tải</button>
+              <button type="button" class="btn btn-sm" id="btn-lm-latest" onclick="captureBorrowPhoto('latest_scan')">Lấy ảnh quét mới nhất</button>
+              <input type="file" id="lm-borrow-file" accept="image/*" capture="environment" onchange="uploadBorrowPhoto()" style="font-size:12px;max-width:210px" />
+            </div>
+            <div id="lm-borrow-preview-wrap" style="display:none;margin-top:8px;align-items:center;gap:10px">
+              <img id="lm-borrow-preview" src="" alt="Ảnh bìa lúc mượn" style="height:64px;width:auto;border-radius:6px;border:1px solid var(--border)" />
+              <span id="lm-borrow-status" style="font-size:12px;color:var(--muted)">Đã gắn ảnh đối chứng lúc mượn</span>
+            </div>
+          </div>
         </div>
         <div class="field full"><label for="lm-notes">Ghi chú</label><input class="input" id="lm-notes" /></div>
       </div>
@@ -1499,7 +1595,14 @@
     </div>
     <form onsubmit="submitReturnLoan(event)">
       <input type="hidden" id="rm-id" />
-      <p id="rm-desc" style="margin-bottom:12px;color:var(--text-2);font-size:13.5px;font-weight:600"></p>
+      <p id="rm-desc" style="margin-bottom:10px;color:var(--text-2);font-size:13.5px;font-weight:600"></p>
+      <div id="rm-borrow-preview-wrap" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:var(--surface-tonal);align-items:center;gap:12px">
+        <img id="rm-borrow-img" src="" alt="Ảnh bìa lúc mượn" style="height:74px;width:auto;border-radius:6px;border:1px solid var(--border);cursor:zoom-in" onclick="document.getElementById('img-modal-el').src=this.src;document.getElementById('img-modal').classList.add('open')" />
+        <div style="font-size:12.5px;color:var(--text-2)">
+          <div style="font-weight:700">Ảnh bìa gốc lúc cho mượn</div>
+          <div style="color:var(--muted)">Hệ thống sẽ đối chiếu ảnh lúc trả với ảnh gốc này để khoanh vùng hư hại mới.</div>
+        </div>
+      </div>
 
       <div style="padding:14px;background:var(--surface-tonal);border-radius:12px;margin-bottom:14px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
@@ -1541,6 +1644,46 @@
         <button type="submit" class="btn btn-primary">Hoàn tất trả sách &amp; Cộng kho</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- ==================== MODAL 4B: STUDENT RFID CARDS MANAGER ==================== -->
+<div class="modal-backdrop" id="rfid-cards-modal" role="dialog" aria-modal="true" aria-labelledby="rcm-title">
+  <div class="modal-box wide">
+    <div class="modal-hdr">
+      <div>
+        <h2 id="rcm-title">Quản lý Thẻ Học Sinh RFID (MFRC522)</h2>
+        <div style="font-size:12px;color:var(--muted)">Chạm thẻ lên đầu đọc để tự điền UID, sau đó gắn họ tên, lớp và mã học sinh</div>
+      </div>
+      <button class="btn btn-sm btn-icon" aria-label="Đóng" onclick="closeModals()">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1.25fr;gap:16px;align-items:start">
+      <form onsubmit="saveRfidCard(event)" style="padding:12px;border-radius:12px;background:var(--surface-tonal)">
+        <div class="form-grid">
+          <div class="field full"><label for="rc-uid">UID thẻ RFID *</label><input class="input mono" id="rc-uid" placeholder="Quẹt thẻ hoặc nhập UID" required /></div>
+          <div class="field full"><label for="rc-name">Họ tên học sinh *</label><input class="input" id="rc-name" placeholder="VD: Nguyễn Văn A" required /></div>
+          <div class="field"><label for="rc-class">Lớp</label><input class="input" id="rc-class" placeholder="VD: 10/3" /></div>
+          <div class="field"><label for="rc-code">Mã học sinh / Mã thẻ</label><input class="input mono" id="rc-code" placeholder="VD: HS10301" /></div>
+          <div class="field full"><label for="rc-notes">Ghi chú</label><input class="input" id="rc-notes" /></div>
+        </div>
+        <div class="form-error" id="rc-err"></div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button type="submit" class="btn btn-primary" style="flex:1">Lưu thẻ học sinh</button>
+        </div>
+      </form>
+      <div>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <input class="input" id="rc-search" placeholder="Tìm UID, tên học sinh, lớp, mã HS..." oninput="loadRfidCardsList()" />
+          <button type="button" class="btn btn-sm" onclick="loadRfidCardsList()">Tải lại</button>
+        </div>
+        <div class="tbl-wrap" style="max-height:320px;overflow:auto">
+          <table>
+            <thead><tr><th>UID</th><th>Học sinh</th><th>Lớp / Mã</th><th>Đang mượn</th><th></th></tr></thead>
+            <tbody id="tbody-rfid-cards"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -2785,7 +2928,410 @@ async function importScansToBooks() {
   }
 }
 
+let _lendableCache = [];
+let _loansDashBorrowers = [];
+let rfidDeskWatchEnabled = true;
+let lastRfidEventId = -1;
+let currentRfidTapData = null;
+
+function switchLoansTab(tabId) {
+  const btn = document.querySelector(`#view-loans .g-tab[data-subtab="${tabId}"]`);
+  switchSubTab('loans', tabId, btn);
+}
+function filterLoansFromKpi(statusVal) {
+  switchLoansTab('loans-desk');
+  const sel = document.getElementById('l-status');
+  if (sel) sel.value = statusVal;
+  loadLoans();
+}
+function dueBadgeHtml(dueLabel, isOverdue, isDueSoon, status) {
+  if (!dueLabel) return '';
+  if (status === 'RETURNED') return `<span class="badge b-RETURNED">${esc(dueLabel)}</span>`;
+  if (isOverdue) return `<span class="badge b-OVERDUE">${esc(dueLabel)}</span>`;
+  if (isDueSoon) return `<span class="badge" style="background:var(--amber-bg);color:var(--amber)">${esc(dueLabel)}</span>`;
+  return `<span class="badge" style="background:var(--green-bg);color:var(--green)">${esc(dueLabel)}</span>`;
+}
+
+function toggleRfidDeskWatch() {
+  rfidDeskWatchEnabled = !rfidDeskWatchEnabled;
+  const pill = document.getElementById('rfid-desk-pill');
+  const btn = document.getElementById('btn-rfid-watch');
+  if (pill) {
+    pill.textContent = rfidDeskWatchEnabled ? 'Đang lắng nghe đầu đọc RFID...' : 'Lắng nghe RFID: TẠM DỪNG';
+    pill.className = rfidDeskWatchEnabled ? 'pill ok' : 'pill';
+  }
+  if (btn) btn.textContent = rfidDeskWatchEnabled ? 'Tạm dừng RFID' : 'Bật lắng nghe RFID';
+}
+function clearRfidDesk() {
+  currentRfidTapData = null;
+  const body = document.getElementById('rfid-desk-body');
+  if (body) {
+    body.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+        <div style="padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)"><strong style="color:var(--text)">1. Chạm thẻ học sinh</strong><div style="font-size:12px;margin-top:2px">Đầu đọc MFRC522 tự nhận UID thẻ bạn đọc.</div></div>
+        <div style="padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)"><strong style="color:var(--text)">2. Lần đầu: Đăng ký 1 lần</strong><div style="font-size:12px;margin-top:2px">Điền tên &amp; lớp học sinh ngay trên quầy để lưu thẻ.</div></div>
+        <div style="padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)"><strong style="color:var(--text)">3. Lần sau: Chọn sách ngay</strong><div style="font-size:12px;margin-top:2px">Hiện sẵn hồ sơ &amp; sách đang mượn, đối chứng ảnh CV khi trả.</div></div>
+      </div>`;
+  }
+  const qEl = document.getElementById('l-q');
+  if (qEl && qEl.dataset.fromRfid === '1') {
+    qEl.value = '';
+    delete qEl.dataset.fromRfid;
+    loadLoans();
+  }
+}
+async function ensureLendableCache() {
+  if (_lendableCache && _lendableCache.length) return _lendableCache;
+  try {
+    const r = await fetch('/api/loans/available-items', {cache: 'no-store'});
+    const d = await r.json();
+    _lendableCache = d.items || [];
+  } catch (e) { _lendableCache = []; }
+  return _lendableCache;
+}
+function onQuickBorrowBookChange() {
+  const sel = document.getElementById('rfid-quick-book');
+  const imgInput = document.getElementById('rfid-quick-img');
+  const prevWrap = document.getElementById('rfid-quick-preview-wrap');
+  const prevImg = document.getElementById('rfid-quick-preview');
+  const prevLbl = document.getElementById('rfid-quick-img-lbl');
+  if (!sel || !imgInput) return;
+  const hit = _lendableCache.find(it => (it.kind === 'book' ? `book:${it.book_id}` : `scan:${it.scan_id}`) === sel.value);
+  if (hit && hit.cover_image && hit.image_url) {
+    imgInput.value = hit.cover_image;
+    if (prevImg) prevImg.src = hit.image_url;
+    if (prevWrap) prevWrap.style.display = 'flex';
+    if (prevLbl) prevLbl.textContent = 'Ảnh bìa kho (hoặc chụp ảnh mới)';
+  } else {
+    imgInput.value = '';
+    if (prevWrap) prevWrap.style.display = 'none';
+  }
+}
+async function captureQuickBorrowPhoto(source) {
+  try {
+    const r = await fetch('/api/loans/borrow-photo', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({source})
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Không lấy được ảnh lúc mượn');
+    document.getElementById('rfid-quick-img').value = d.image_path || '';
+    if (d.image_url) {
+      document.getElementById('rfid-quick-preview').src = d.image_url;
+      document.getElementById('rfid-quick-preview-wrap').style.display = 'flex';
+      document.getElementById('rfid-quick-img-lbl').textContent = source === 'latest_scan' ? 'Ảnh quét mới nhất' : 'Ảnh chụp Camera';
+    }
+    toast('Đã gắn ảnh bìa lúc mượn làm mốc đối chứng');
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function uploadQuickBorrowPhoto() {
+  const fileEl = document.getElementById('rfid-quick-file');
+  if (!fileEl || !fileEl.files || !fileEl.files.length) return;
+  const fd = new FormData();
+  fd.append('image', fileEl.files[0]);
+  try {
+    const r = await fetch('/api/loans/borrow-photo', {method: 'POST', body: fd});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Không tải được ảnh');
+    document.getElementById('rfid-quick-img').value = d.image_path || '';
+    if (d.image_url) {
+      document.getElementById('rfid-quick-preview').src = d.image_url;
+      document.getElementById('rfid-quick-preview-wrap').style.display = 'flex';
+      document.getElementById('rfid-quick-img-lbl').textContent = 'Ảnh tải lên';
+    }
+    toast('Đã tải ảnh bìa lúc mượn');
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function submitQuickBorrowFromRfid(e) {
+  e.preventDefault();
+  const tag = (currentRfidTapData && currentRfidTapData.tag) || {};
+  const uid = (currentRfidTapData && currentRfidTapData.uid) || '';
+  const rawSel = document.getElementById('rfid-quick-book')?.value || '';
+  if (!rawSel) { toast('Kho hiện chưa có sách để cho mượn', 'err'); return; }
+  const payload = {
+    borrower_name: tag.borrower_name || '',
+    borrower_class: tag.borrower_class || '',
+    borrower_code: tag.borrower_code || uid,
+    borrower_rfid_uid: uid,
+    borrow_image: document.getElementById('rfid-quick-img')?.value || '',
+    due_days: Number(document.getElementById('rfid-quick-days')?.value || 14),
+    condition_before: 'Tốt',
+  };
+  if (rawSel.startsWith('scan:')) payload.scan_id = Number(rawSel.slice(5));
+  else if (rawSel.startsWith('book:')) payload.book_id = Number(rawSel.slice(5));
+  const r = await fetch('/api/loans', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+  const d = await r.json();
+  if (!r.ok) { toast(d.error || 'Không thể tạo phiếu mượn', 'err'); return; }
+  toast(`Đã cho "${payload.borrower_name}" mượn sách!`);
+  _lendableCache = [];
+  await loadLoans();
+  await loadDashboard();
+  await loadLoansDashboard();
+  if (uid) await openStudentOnDeskByUid(uid);
+}
+async function saveInlineRfidCard(e) {
+  e.preventDefault();
+  const uid = document.getElementById('rfid-reg-uid').value.trim();
+  const name = document.getElementById('rfid-reg-name').value.trim();
+  const cls = document.getElementById('rfid-reg-class').value.trim();
+  const code = document.getElementById('rfid-reg-code').value.trim();
+  const errEl = document.getElementById('rfid-reg-err');
+  if (errEl) errEl.style.display = 'none';
+  const r = await fetch('/api/rfid/tags', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({uid, tag_type: 'borrower', borrower_name: name, borrower_class: cls, borrower_code: code})
+  });
+  const d = await r.json();
+  if (!r.ok) {
+    if (errEl) { errEl.textContent = d.error || 'Lỗi lưu thẻ'; errEl.style.display = 'block'; }
+    return;
+  }
+  toast(`Đã đăng ký thẻ học sinh ${name} (${uid})!`);
+  await renderRfidDesk({uid, tag: d.tag});
+  await loadLoansDashboard();
+}
+async function openStudentOnDeskByUid(uid) {
+  try {
+    const r = await fetch('/api/rfid/tags/' + encodeURIComponent(uid), {cache: 'no-store'});
+    const d = await r.json();
+    if (d && d.ok && d.tag) {
+      switchLoansTab('loans-desk');
+      await renderRfidDesk({uid, tag: d.tag});
+    }
+  } catch (e) {}
+}
+async function renderRfidDesk(data) {
+  currentRfidTapData = data;
+  const body = document.getElementById('rfid-desk-body');
+  if (!body) return;
+  if (!data || !data.uid) {
+    clearRfidDesk();
+    return;
+  }
+  const uid = data.uid;
+  const tag = data.tag;
+  if (tag && tag.tag_type === 'borrower') {
+    const bName = tag.borrower_name || 'Chưa rõ tên';
+    const bClass = tag.borrower_class || '';
+    const bCode = tag.borrower_code || uid;
+    const initials = (bName.trim().split(/\s+/).slice(-2).map(w => w[0] || '').join('') || 'HS').toUpperCase();
+    const loans = Array.isArray(tag.active_loans) ? tag.active_loans : [];
+    const overdueCnt = loans.filter(x => x.is_overdue || x.status === 'OVERDUE').length;
+    const lendable = await ensureLendableCache();
+    const bookOpts = lendable.map(it => {
+      const val = it.kind === 'book' ? `book:${it.book_id}` : `scan:${it.scan_id}`;
+      return `<option value="${val}">${esc(it.label)}</option>`;
+    }).join('') || '<option value="">-- Kho chưa có sách sẵn --</option>';
+
+    const loansHtml = loans.length
+      ? `<div style="margin-top:12px">
+          <div style="font-size:12.5px;font-weight:700;color:var(--text-2);margin-bottom:6px">Sách bạn này đang mượn (${loans.length} cuốn)</div>
+          <div style="display:grid;gap:8px">${loans.map(al => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border);flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:10px">
+              ${al.borrow_image_url ? `<img src="${esc(al.borrow_image_url)}" alt="" style="height:46px;width:34px;object-fit:cover;border-radius:5px;border:1px solid var(--border)" />` : ''}
+              <div>
+                <div style="color:var(--text)"><strong>${esc(al.book_title || '')}</strong> ${dueBadgeHtml(al.due_label || (LOAN_VN[al.status] || al.status), al.is_overdue, al.is_due_soon, al.status)}</div>
+                <div style="font-size:12px;color:var(--muted)">Phiếu #${Number(al.id)} • Mượn ${esc((al.borrowed_at || '').slice(0, 10))} → Hạn trả <strong>${esc(al.due_at || '')}</strong></div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" onclick="openReturnFromRfid(${Number(al.id)})">Trả &amp; Đối chứng ảnh</button>
+          </div>`).join('')}</div>
+        </div>`
+      : `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px dashed var(--border);font-size:12.5px;color:var(--muted)">Bạn đọc này hiện chưa mượn cuốn sách nào. Hãy chọn sách ở khung phía trên để cho mượn ngay.</div>`;
+
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--border)">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div style="width:42px;height:42px;border-radius:50%;background:var(--primary-container);color:var(--primary);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px">${esc(initials)}</div>
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong style="font-size:15.5px;color:var(--text)">${esc(bName)}</strong>
+              ${bClass ? `<span class="badge" style="background:var(--primary-container);color:var(--primary)">Lớp ${esc(bClass)}</span>` : ''}
+              <span class="badge ${overdueCnt ? 'b-OVERDUE' : 'b-RETURNED'}">${overdueCnt ? `Quá hạn ${overdueCnt} cuốn` : (loans.length ? `Đang mượn ${loans.length} cuốn` : 'Chưa mượn sách')}</span>
+            </div>
+            <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:2px">UID: ${esc(uid)} • Mã HS: ${esc(bCode)}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-sm" onclick="openLoanModalFromRfid()">Form mượn chi tiết</button>
+          <button type="button" class="btn btn-sm" onclick="openRfidCardsModal('${esc(uid)}')">Sửa thông tin thẻ</button>
+        </div>
+      </div>
+
+      <form onsubmit="submitQuickBorrowFromRfid(event)" style="margin-top:12px;padding:12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)">
+        <input type="hidden" id="rfid-quick-img" />
+        <div style="font-size:12.5px;font-weight:700;color:var(--text);margin-bottom:8px">Cho mượn nhanh (Thẻ đã đăng ký — chỉ cần chọn sách)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <select class="select" id="rfid-quick-book" onchange="onQuickBorrowBookChange()" style="flex:2;min-width:240px">${bookOpts}</select>
+          <input class="input" id="rfid-quick-days" type="number" min="1" max="180" value="14" title="Số ngày mượn" style="width:88px" />
+          <span style="font-size:12px;color:var(--muted)">ngày</span>
+          <button type="submit" class="btn btn-primary">Cho mượn ngay</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+          <button type="button" class="btn btn-sm" onclick="captureQuickBorrowPhoto('camera')">Chụp Camera băng tải</button>
+          <button type="button" class="btn btn-sm" onclick="captureQuickBorrowPhoto('latest_scan')">Ảnh quét mới nhất</button>
+          <input type="file" id="rfid-quick-file" accept="image/*" capture="environment" onchange="uploadQuickBorrowPhoto()" style="font-size:12px;max-width:200px" />
+          <div id="rfid-quick-preview-wrap" style="display:none;align-items:center;gap:6px">
+            <img id="rfid-quick-preview" src="" alt="" style="height:34px;border-radius:4px;border:1px solid var(--border)" />
+            <span id="rfid-quick-img-lbl" style="font-size:11.5px;color:var(--muted)"></span>
+          </div>
+        </div>
+      </form>
+      ${loansHtml}`;
+    onQuickBorrowBookChange();
+  } else {
+    body.innerHTML = `
+      <form onsubmit="saveInlineRfidCard(event)" style="padding:12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)">
+        <input type="hidden" id="rfid-reg-uid" value="${esc(uid)}" />
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <div>
+            <span class="badge" style="background:var(--amber-bg);color:var(--amber)">LẦN ĐẦU QUẸT THẺ</span>
+            <strong style="margin-left:6px;color:var(--text)">Thẻ mới <span class="mono">${esc(uid)}</span> — Đăng ký thông tin học sinh</strong>
+          </div>
+          <span style="font-size:12px;color:var(--muted)">Chỉ cần nhập 1 lần, các lần sau tự động nhận</span>
+        </div>
+        <div style="display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:8px;align-items:end">
+          <div><label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:3px">Họ tên học sinh *</label><input class="input" id="rfid-reg-name" placeholder="VD: Nguyễn Văn A" required /></div>
+          <div><label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:3px">Lớp</label><input class="input" id="rfid-reg-class" placeholder="VD: 10A1" /></div>
+          <div><label style="font-size:11.5px;color:var(--muted);display:block;margin-bottom:3px">Mã HS</label><input class="input mono" id="rfid-reg-code" placeholder="VD: HS101" /></div>
+          <button type="submit" class="btn btn-primary">Lưu thẻ &amp; Tiếp tục chọn sách</button>
+        </div>
+        <div class="form-error" id="rfid-reg-err" style="margin-top:8px"></div>
+      </form>`;
+  }
+}
+function openReturnFromRfid(loanId) {
+  const tag = currentRfidTapData && currentRfidTapData.tag;
+  const al = tag && Array.isArray(tag.active_loans) ? tag.active_loans.find(x => Number(x.id) === Number(loanId)) : null;
+  if (!al) return;
+  openReturnModal(Number(al.id), al.book_title || '', al.borrower_name || tag.borrower_name || '', al.borrow_image_url || '');
+}
+function openLoanModalFromRfid() {
+  const uid = (currentRfidTapData && currentRfidTapData.uid) || '';
+  const tag = (currentRfidTapData && currentRfidTapData.tag) || {};
+  openLoanModal({
+    uid,
+    borrower_name: tag.borrower_name || '',
+    borrower_class: tag.borrower_class || '',
+    borrower_code: tag.borrower_code || uid,
+  });
+}
+async function pollRfidLatest(forceRefresh = false) {
+  const loanOpen = document.getElementById('loan-modal')?.classList.contains('open');
+  const cardsOpen = document.getElementById('rfid-cards-modal')?.classList.contains('open');
+  if (!forceRefresh && (!rfidDeskWatchEnabled || (activeView !== 'loans' && !loanOpen && !cardsOpen))) return;
+  try {
+    const r = await fetch('/api/rfid/latest', {cache: 'no-store'});
+    const d = await r.json();
+    if (!d || !d.ok) return;
+    const evId = Number(d.event_id || 0);
+    if (lastRfidEventId === -1) {
+      lastRfidEventId = evId;
+      if (d.uid) await renderRfidDesk(d);
+      return;
+    }
+    if (evId !== lastRfidEventId || forceRefresh) {
+      lastRfidEventId = evId;
+      await renderRfidDesk(d);
+      if (d.uid && d.tag && d.tag.tag_type === 'borrower') {
+        toast(`Đã nhận thẻ học sinh: ${d.tag.borrower_name || d.uid}`);
+        if (loanOpen) applyStudentToLoanModal({
+          uid: d.uid,
+          borrower_name: d.tag.borrower_name || '',
+          borrower_class: d.tag.borrower_class || '',
+          borrower_code: d.tag.borrower_code || d.uid,
+        });
+      } else if (d.uid && !d.tag) {
+        toast(`Thẻ RFID mới ${d.uid} — hãy nhập thông tin học sinh lần đầu`);
+      }
+      if (cardsOpen && d.uid) {
+        document.getElementById('rc-uid').value = d.uid;
+        if (d.tag && d.tag.tag_type === 'borrower') {
+          document.getElementById('rc-name').value = d.tag.borrower_name || '';
+          document.getElementById('rc-class').value = d.tag.borrower_class || '';
+          document.getElementById('rc-code').value = d.tag.borrower_code || '';
+          document.getElementById('rc-notes').value = d.tag.notes || '';
+        }
+      }
+    }
+  } catch (e) {}
+}
+function applyStudentToLoanModal(st) {
+  if (!st) return;
+  document.getElementById('lm-rfid-uid').value = st.uid || '';
+  document.getElementById('lm-name').value = st.borrower_name || '';
+  document.getElementById('lm-class').value = st.borrower_class || '';
+  document.getElementById('lm-code').value = st.borrower_code || st.uid || '';
+  const banner = document.getElementById('lm-rfid-banner');
+  if (st.uid && banner) {
+    banner.style.display = 'block';
+    banner.textContent = `Đã gắn thẻ RFID học sinh: ${st.borrower_name || st.uid} (UID: ${st.uid})`;
+  }
+}
+
 /* ==================== LOANS + RETURN CV COMPARISON ==================== */
+async function loadLoansDashboard() {
+  try {
+    const r = await fetch('/api/loans/dashboard', {cache: 'no-store'});
+    const d = await r.json();
+    if (!d || !d.ok) return;
+    const s = d.summary || {};
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt('lk-borrowed', Number(s.borrowed_count || 0));
+    setTxt('lk-borrowed-sub', `Đã trả: ${Number(s.returned_count || 0)} lượt`);
+    setTxt('lk-due-soon', Number(s.due_soon_count || 0));
+    setTxt('lk-overdue', Number(s.overdue_count || 0));
+    setTxt('lk-borrowers', Number(s.active_borrowers_count || 0));
+    setTxt('lk-cards-sub', `Thẻ RFID đã cấp: ${Number(s.registered_cards_count || 0)}`);
+    _loansDashBorrowers = Array.isArray(d.borrowers) ? d.borrowers : [];
+    renderLoanBorrowersTable();
+  } catch (e) {}
+}
+function renderLoanBorrowersTable() {
+  const tbody = document.getElementById('tbody-loan-borrowers');
+  if (!tbody) return;
+  const q = (document.getElementById('lb-q')?.value || '').trim().toLowerCase();
+  const stFilter = (document.getElementById('lb-status')?.value || '').trim().toUpperCase();
+  const list = _loansDashBorrowers.filter(b => {
+    if (stFilter && b.status !== stFilter) return false;
+    if (q) {
+      const hay = `${b.borrower_name} ${b.borrower_class} ${b.borrower_code} ${b.uid}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  tbody.innerHTML = list.map(b => {
+    const badgeCls = b.status === 'OVERDUE' ? 'b-OVERDUE' : (b.status === 'BORROWED' ? 'b-BORROWED' : (b.status === 'RETURNED' ? 'b-RETURNED' : ''));
+    const stText = b.status === 'OVERDUE'
+      ? `Quá hạn (${b.overdue_count} cuốn)`
+      : (b.status === 'DUE_SOON'
+        ? `Sắp đến hạn (${b.due_soon_count} cuốn)`
+        : (b.status === 'BORROWED' ? 'Đang mượn đúng hạn' : 'Đã trả hết'));
+    const stStyle = b.status === 'DUE_SOON' ? 'background:var(--amber-bg);color:var(--amber)' : (b.status === 'CLEAR' ? 'background:var(--green-bg);color:var(--green)' : '');
+    const dueDisp = b.active_count > 0
+      ? `<div><strong>${esc(b.nearest_due_at || '—')}</strong></div><div style="font-size:12px">${dueBadgeHtml(b.nearest_due_label, b.status === 'OVERDUE', b.status === 'DUE_SOON', 'BORROWED')}</div>`
+      : `<span style="color:var(--muted);font-size:12px">${esc(b.nearest_due_label)}</span>`;
+    const btnHtml = b.uid
+      ? `<button type="button" class="btn btn-sm btn-primary" onclick="openStudentOnDeskByUid('${esc(b.uid)}')">Mở quầy cho bạn này</button>`
+      : `<button type="button" class="btn btn-sm" onclick="filterLoansByBorrower('${esc(b.borrower_name)}')">Xem phiếu</button>`;
+    return `
+      <tr>
+        <td><strong>${esc(b.borrower_name || '—')}</strong><div style="font-size:12px;color:var(--muted)">${b.borrower_class ? 'Lớp ' + esc(b.borrower_class) : 'Chưa ghi lớp'}</div></td>
+        <td class="mono" style="font-size:12px">${b.uid ? esc(b.uid) : 'Chưa gắn thẻ'}<div style="color:var(--muted)">${esc(b.borrower_code || '')}</div></td>
+        <td><strong>${Number(b.active_count || 0)}</strong> cuốn <span style="font-size:11.5px;color:var(--muted)">(${Number(b.total_loans_count || 0)} lượt)</span></td>
+        <td>${dueDisp}</td>
+        <td><span class="badge ${badgeCls}" style="${stStyle}">${esc(stText)}</span></td>
+        <td>${btnHtml}</td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px">Chưa có dữ liệu học sinh mượn sách.</td></tr>';
+}
+function filterLoansByBorrower(name) {
+  switchLoansTab('loans-desk');
+  const qEl = document.getElementById('l-q');
+  if (qEl) qEl.value = name || '';
+  loadLoans();
+}
+
 async function loadLoans() {
   const params = new URLSearchParams({ status: document.getElementById('l-status').value, q: document.getElementById('l-q').value.trim() });
   const r = await fetch('/api/loans?' + params.toString(), {cache: 'no-store'});
@@ -2797,9 +3343,17 @@ async function loadLoans() {
     return `
     <tr>
       <td class="mono">#${Number(l.id)}</td>
-      <td><strong>${esc(l.book_title)}</strong>${l.book_isbn ? `<div class="mono" style="font-size:11px;color:var(--muted)">${esc(l.book_isbn)}</div>` : ''}</td>
+      <td>
+        <div style="display:flex;align-items:center;gap:8px">
+          ${l.borrow_image_url ? `<img src="${esc(l.borrow_image_url)}" alt="" style="height:36px;width:28px;object-fit:cover;border-radius:4px;border:1px solid var(--border)" />` : ''}
+          <div><strong>${esc(l.book_title)}</strong>${l.book_isbn ? `<div class="mono" style="font-size:11px;color:var(--muted)">${esc(l.book_isbn)}</div>` : ''}</div>
+        </div>
+      </td>
       <td><strong>${esc(l.borrower_name)}</strong> <span style="color:var(--muted)">${esc(l.borrower_class)} ${esc(l.borrower_code)}</span></td>
-      <td class="mono" style="font-size:12px">${esc(l.borrowed_at.slice(0, 10))} → ${esc(l.due_at)}</td>
+      <td class="mono" style="font-size:12px">
+        <div>${esc(l.borrowed_at.slice(0, 10))} → ${esc(l.due_at)}</div>
+        <div style="margin-top:2px">${dueBadgeHtml(l.due_label, l.is_overdue, l.is_due_soon, l.status)}</div>
+      </td>
       <td><span class="badge b-${esc(l.status)}">${esc(LOAN_VN[l.status] || l.status)}</span></td>
       <td>
         <div>${esc(l.condition_before)} → <strong>${esc(l.condition_after || 'Chưa trả')}</strong></div>
@@ -2809,17 +3363,78 @@ async function loadLoans() {
     </tr>`;
   }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:26px">Chưa có phiếu mượn nào.</td></tr>';
   window._LOANS_BY_ID = loansMap;
+  loadLoansDashboard();
 }
-async function openLoanModal() {
+function onLoanBookChange() {
+  const rawSel = document.getElementById('lm-book').value || '';
+  const hit = _lendableCache.find(it => (it.kind === 'book' ? `book:${it.book_id}` : `scan:${it.scan_id}`) === rawSel);
+  const imgInput = document.getElementById('lm-borrow-img');
+  const wrap = document.getElementById('lm-borrow-preview-wrap');
+  const prev = document.getElementById('lm-borrow-preview');
+  const stLbl = document.getElementById('lm-borrow-status');
+  if (hit && hit.cover_image && hit.image_url) {
+    imgInput.value = hit.cover_image;
+    prev.src = hit.image_url;
+    wrap.style.display = 'flex';
+    stLbl.textContent = 'Đang dùng ảnh bìa lưu kho (bạn có thể chụp ảnh thực tế lúc giao sách)';
+  } else if (!imgInput.value) {
+    wrap.style.display = 'none';
+  }
+}
+async function captureBorrowPhoto(source) {
+  const btn = source === 'latest_scan' ? document.getElementById('btn-lm-latest') : document.getElementById('btn-lm-cam');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/loans/borrow-photo', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({source})
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Không lấy được ảnh lúc mượn');
+    document.getElementById('lm-borrow-img').value = d.image_path || '';
+    if (d.image_url) {
+      document.getElementById('lm-borrow-preview').src = d.image_url;
+      document.getElementById('lm-borrow-preview-wrap').style.display = 'flex';
+      document.getElementById('lm-borrow-status').textContent = source === 'latest_scan' ? 'Đã gắn ảnh quét băng tải mới nhất' : 'Đã chụp ảnh từ camera băng tải';
+    }
+    toast('Đã gắn ảnh bìa lúc mượn làm mốc đối chứng');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { if (btn) btn.disabled = false; }
+}
+async function uploadBorrowPhoto() {
+  const fileEl = document.getElementById('lm-borrow-file');
+  if (!fileEl.files || !fileEl.files.length) return;
+  const fd = new FormData();
+  fd.append('image', fileEl.files[0]);
+  try {
+    const r = await fetch('/api/loans/borrow-photo', {method: 'POST', body: fd});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Không tải được ảnh');
+    document.getElementById('lm-borrow-img').value = d.image_path || '';
+    if (d.image_url) {
+      document.getElementById('lm-borrow-preview').src = d.image_url;
+      document.getElementById('lm-borrow-preview-wrap').style.display = 'flex';
+      document.getElementById('lm-borrow-status').textContent = 'Đã tải lên ảnh bìa thực tế lúc cho mượn';
+    }
+    toast('Đã tải ảnh bìa lúc mượn');
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function openLoanModal(prefillStudent = null) {
   document.getElementById('lm-err').style.display = 'none';
   const r = await fetch('/api/loans/available-items', {cache: 'no-store'});
   const d = await r.json();
   const items = d.items || [];
+  _lendableCache = items;
   document.getElementById('lm-book').innerHTML = items.map(it => {
     const val = it.kind === 'book' ? `book:${it.book_id}` : `scan:${it.scan_id}`;
     return `<option value="${val}">${esc(it.label)}</option>`;
   }).join('') || '<option value="">-- Kho chưa có sách sẵn --</option>';
-  ['lm-name', 'lm-class', 'lm-code', 'lm-notes'].forEach(id => document.getElementById(id).value = '');
+  ['lm-name', 'lm-class', 'lm-code', 'lm-notes', 'lm-rfid-uid', 'lm-borrow-img'].forEach(id => document.getElementById(id).value = '');
+  const bf = document.getElementById('lm-borrow-file');
+  if (bf) bf.value = '';
+  document.getElementById('lm-rfid-banner').style.display = 'none';
+  document.getElementById('lm-borrow-preview-wrap').style.display = 'none';
+  onLoanBookChange();
+  if (prefillStudent) applyStudentToLoanModal(prefillStudent);
   document.getElementById('loan-modal').classList.add('open');
 }
 async function saveLoan(e) {
@@ -2829,6 +3444,8 @@ async function saveLoan(e) {
     borrower_name: document.getElementById('lm-name').value.trim(),
     borrower_class: document.getElementById('lm-class').value.trim(),
     borrower_code: document.getElementById('lm-code').value.trim(),
+    borrower_rfid_uid: document.getElementById('lm-rfid-uid').value.trim(),
+    borrow_image: document.getElementById('lm-borrow-img').value.trim(),
     due_days: document.getElementById('lm-days').value,
     condition_before: document.getElementById('lm-cond').value,
     notes: document.getElementById('lm-notes').value.trim(),
@@ -2843,6 +3460,7 @@ async function saveLoan(e) {
   const d = await r.json();
   if (!r.ok) { const err = document.getElementById('lm-err'); err.textContent = d.error; err.style.display = 'block'; return; }
   closeModals(); toast('Đã tạo phiếu mượn'); loadLoans(); loadDashboard();
+  if (currentRfidTapData && currentRfidTapData.uid) pollRfidLatest(true);
 }
 
 let returnWatchTimer = null;
@@ -2901,9 +3519,17 @@ function renderComparisonOutput(c) {
   }
   toast(`Đã so sánh xong — Đề xuất: ${c.suggested_condition}`);
 }
-async function openReturnModal(id, title, borrower) {
+async function openReturnModal(id, title, borrower, borrowImageUrl = '') {
   document.getElementById('rm-id').value = id;
   document.getElementById('rm-desc').textContent = `Phiếu #${id}: "${title}" — Người mượn: ${borrower}`;
+  const bWrap = document.getElementById('rm-borrow-preview-wrap');
+  const bImg = document.getElementById('rm-borrow-img');
+  if (borrowImageUrl && bWrap && bImg) {
+    bImg.src = borrowImageUrl;
+    bWrap.style.display = 'flex';
+  } else if (bWrap) {
+    bWrap.style.display = 'none';
+  }
   document.getElementById('rm-cond').value = 'Tốt';
   document.getElementById('rm-notes').value = '';
   document.getElementById('rm-file').value = '';
@@ -2967,7 +3593,69 @@ async function submitReturnLoan(e) {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ condition_after: document.getElementById('rm-cond').value, notes: document.getElementById('rm-notes').value.trim() })
   });
-  if (r.ok) { closeModals(); toast('Đã ghi nhận trả sách và cộng lại kho'); loadLoans(); loadDashboard(); }
+  if (r.ok) {
+    closeModals(); toast('Đã ghi nhận trả sách và cộng lại kho'); loadLoans(); loadDashboard();
+    if (currentRfidTapData && currentRfidTapData.uid) pollRfidLatest(true);
+  }
+}
+
+async function openRfidCardsModal(prefillUid = '') {
+  document.getElementById('rc-err').style.display = 'none';
+  ['rc-uid', 'rc-name', 'rc-class', 'rc-code', 'rc-notes', 'rc-search'].forEach(id => document.getElementById(id).value = '');
+  if (prefillUid) document.getElementById('rc-uid').value = prefillUid;
+  document.getElementById('rfid-cards-modal').classList.add('open');
+  await loadRfidCardsList();
+}
+async function loadRfidCardsList() {
+  const q = (document.getElementById('rc-search')?.value || '').trim();
+  const r = await fetch('/api/rfid/tags?type=borrower&q=' + encodeURIComponent(q), {cache: 'no-store'});
+  const d = await r.json();
+  const items = d.items || [];
+  document.getElementById('tbody-rfid-cards').innerHTML = items.map(it => `
+    <tr>
+      <td class="mono">${esc(it.uid)}</td>
+      <td><strong>${esc(it.borrower_name || '—')}</strong></td>
+      <td>${esc(it.borrower_class || '')} <span class="mono" style="color:var(--muted)">${esc(it.borrower_code || '')}</span></td>
+      <td class="mono">${Number(it.active_loan_count || 0)}</td>
+      <td style="white-space:nowrap">
+        <button type="button" class="btn btn-sm" onclick="fillRfidCardForm('${esc(it.uid)}','${esc(it.borrower_name || '')}','${esc(it.borrower_class || '')}','${esc(it.borrower_code || '')}','${esc(it.notes || '')}')">Sửa</button>
+        <button type="button" class="btn btn-sm" onclick="deleteRfidCard('${esc(it.uid)}')">Xóa</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">Chưa có thẻ học sinh nào.</td></tr>';
+}
+function fillRfidCardForm(uid, name, cls, code, notes) {
+  document.getElementById('rc-uid').value = uid;
+  document.getElementById('rc-name').value = name;
+  document.getElementById('rc-class').value = cls;
+  document.getElementById('rc-code').value = code;
+  document.getElementById('rc-notes').value = notes;
+}
+async function saveRfidCard(e) {
+  e.preventDefault();
+  const err = document.getElementById('rc-err');
+  err.style.display = 'none';
+  const payload = {
+    uid: document.getElementById('rc-uid').value.trim(),
+    tag_type: 'borrower',
+    borrower_name: document.getElementById('rc-name').value.trim(),
+    borrower_class: document.getElementById('rc-class').value.trim(),
+    borrower_code: document.getElementById('rc-code').value.trim(),
+    notes: document.getElementById('rc-notes').value.trim(),
+  };
+  const r = await fetch('/api/rfid/tags', {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  const d = await r.json();
+  if (!r.ok) { err.textContent = d.error || 'Lỗi lưu thẻ'; err.style.display = 'block'; return; }
+  toast(`Đã lưu thẻ học sinh [${payload.uid}]`);
+  await loadRfidCardsList();
+  pollRfidLatest(true);
+}
+async function deleteRfidCard(uid) {
+  if (!confirm(`Xóa thẻ RFID [${uid}]?`)) return;
+  const r = await fetch('/api/rfid/tags/' + encodeURIComponent(uid), {method: 'DELETE'});
+  if (r.ok) {
+    toast(`Đã xóa thẻ [${uid}]`);
+    await loadRfidCardsList();
+  }
 }
 
 /* ==================== SYSTEM: DB ADMIN, LEARNED, LOGS ==================== */
@@ -3125,7 +3813,7 @@ document.getElementById('tbody-loans').addEventListener('click', (e) => {
     document.getElementById('img-modal-el').src = loan.compare_image_url;
     document.getElementById('img-modal').classList.add('open');
   } else if (el.dataset.action === 'return-loan') {
-    openReturnModal(id, loan.book_title || '', loan.borrower_name || '');
+    openReturnModal(id, loan.book_title || '', loan.borrower_name || '', loan.borrow_image_url || '');
   }
 });
 document.getElementById('live-spotlight-card').addEventListener('click', (e) => {
@@ -3140,7 +3828,9 @@ document.addEventListener('click', (e) => {
   }
 });
 
+if (location.hash === '#loans') navTo('loans');
 refreshAll();
+setInterval(() => { pollRfidLatest(false); }, 900);
 setInterval(() => {
   if (!autoRefresh) return;
   loadDashboard();

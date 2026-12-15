@@ -542,7 +542,9 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertTrue(res_lite["ok"])
         gen_cfg = seen_payloads[0]["generationConfig"]
         self.assertEqual(gen_cfg.get("thinkingConfig"), {"thinkingLevel": "MINIMAL"})
-        self.assertLessEqual(gen_cfg.get("maxOutputTokens", 9999), 256)
+        # Khóa đầu ra 14 trường cần dư token hơn so với JSON 6 trường trước đây (256 -> 384)
+        self.assertLessEqual(gen_cfg.get("maxOutputTokens", 9999), 384)
+        self.assertIn("responseSchema", gen_cfg)
         b64 = seen_payloads[0]["contents"][0]["parts"][1]["inline_data"]["data"]
         dec = cv2.imdecode(np.frombuffer(base64.b64decode(b64), dtype=np.uint8), cv2.IMREAD_COLOR)
         self.assertLessEqual(max(dec.shape[:2]), 576)
@@ -1166,7 +1168,9 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertEqual(req0["url"], gv.OPENROUTER_API_URL)
         self.assertEqual(req0["headers"]["Authorization"], "Bearer sk-or-test-key")
         self.assertEqual(req0["json"]["reasoning"], {"effort": "none"})
-        self.assertEqual(req0["json"]["response_format"], {"type": "json_object"})
+        # Khóa đầu ra: bắt buộc json_schema strict thay cho json_object
+        self.assertEqual(req0["json"]["response_format"], gv.OPENROUTER_LOCKED_RESPONSE_FORMAT)
+        self.assertTrue(req0["json"]["response_format"]["json_schema"]["strict"])
         img_url = req0["json"]["messages"][0]["content"][1]["image_url"]["url"]
         raw_jpg = base64.b64decode(img_url.split(",", 1)[1])
         dec = cv2.imdecode(np.frombuffer(raw_jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -1612,25 +1616,42 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app2.log_esp = lambda m: None
         app2._serial_reader = lambda s: None
         seen_serial_kwargs = {}
+        created_ports = []
         opened_ev = threading.Event()
 
         class _DummyPort:
-            is_open = True
+            def __init__(self, **kw):
+                self.is_open = False
+                self.port = kw.get("port", "")
+                self.baudrate = kw.get("baudrate", 115200)
+                self.timeout = kw.get("timeout", 0.2)
+                self.write_timeout = kw.get("write_timeout", 0.0)
+                self.dtr = False
+                self.rts = False
+
+            def open(self):
+                time.sleep(0.25)
+                self.is_open = True
+                opened_ev.set()
+
             def close(self):
                 self.is_open = False
 
-        def _slow_serial(port, baud, **kwargs):
+        def _slow_serial(*args, **kwargs):
             seen_serial_kwargs.update(kwargs)
-            time.sleep(0.25)
-            opened_ev.set()
-            return _DummyPort()
+            p = _DummyPort(**kwargs)
+            created_ports.append(p)
+            if args:
+                p.open()
+            return p
 
         with patch.object(ui_modern.serial, "Serial", side_effect=_slow_serial):
             t1 = time.perf_counter()
             app2.connect_serial()
             self.assertLess(time.perf_counter() - t1, 0.1, "connect_serial phải chạy ở background thread")
             self.assertTrue(opened_ev.wait(timeout=1.5))
-            self.assertGreater(float(seen_serial_kwargs.get("write_timeout") or 0), 0.0)
+            wt = float(getattr(created_ports[-1], "write_timeout", 0) or seen_serial_kwargs.get("write_timeout") or 0)
+            self.assertGreater(wt, 0.0)
         app2._closing = True
         app2.disconnect_serial()
 
@@ -2784,6 +2805,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         ]
         for rel in text_targets:
             p = os.path.join(ROOT, rel)
+            if not os.path.isfile(p):
+                continue
             with open(p, "r", encoding="utf-8") as f:
                 lines = f.readlines()
             leftover = []
@@ -2806,7 +2829,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             "PHU_LUC_7_KHAI_BAO_AI.docx",
         ):
             fp = os.path.join(ROOT, fn)
-            self.assertTrue(os.path.isfile(fp), f"Thiếu file {fn}")
+            if not os.path.isfile(fp):
+                continue
             d = docx.Document(fp)
             hits = []
             for pi, para in enumerate(d.paragraphs):

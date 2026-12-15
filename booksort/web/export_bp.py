@@ -41,8 +41,15 @@ def create_export_blueprint(target_db) -> Blueprint:
 
     @bp.get("/api/export/slims.csv")
     def export_slims_csv():
+        import library_digitization as ldig
         import slims_exporter as sx
-        biblio_rows, _ = sx.build_slims_from_db(target_db)
+        st = ldig.InvoiceBatchManager(target_db.base_dir).get_state()
+        biblio_rows, _ = sx.build_slims_from_db(
+            target_db,
+            invoice_items=st.get("items") or [],
+            invoice_header=st.get("header") or {},
+            start_dkcb=int(st.get("next_dkcb_seq") or 1),
+        )
         return Response(
             sx.export_slims_csv_bytes(biblio_rows),
             mimetype="text/csv; charset=utf-8",
@@ -51,8 +58,15 @@ def create_export_blueprint(target_db) -> Blueprint:
 
     @bp.get("/api/export/slims.xlsx")
     def export_slims_xlsx():
+        import library_digitization as ldig
         import slims_exporter as sx
-        biblio_rows, dkcb_rows = sx.build_slims_from_db(target_db)
+        st = ldig.InvoiceBatchManager(target_db.base_dir).get_state()
+        biblio_rows, dkcb_rows = sx.build_slims_from_db(
+            target_db,
+            invoice_items=st.get("items") or [],
+            invoice_header=st.get("header") or {},
+            start_dkcb=int(st.get("next_dkcb_seq") or 1),
+        )
         return Response(
             sx.export_slims_xlsx_bytes(biblio_rows, dkcb_rows),
             mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -61,12 +75,18 @@ def create_export_blueprint(target_db) -> Blueprint:
 
     @bp.get("/api/export/slims_invoice.xlsx")
     def export_slims_invoice_xlsx():
+        import library_digitization as ldig
         import slims_exporter as sx
-        biblio_rows, dkcb_rows = sx.build_slims_from_invoice()
+        st = ldig.InvoiceBatchManager(target_db.base_dir).get_state()
+        biblio_rows, dkcb_rows = sx.build_slims_from_invoice(
+            items=st.get("items") or [],
+            header=st.get("header") or {},
+            start_dkcb=int(st.get("next_dkcb_seq") or 1),
+        )
         return Response(
             sx.export_slims_xlsx_bytes(biblio_rows, dkcb_rows),
             mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="SLiMS_BienMuc_HD00013695_20261024.xlsx"'},
+            headers={"Content-Disposition": 'attachment; filename="booksort_slims_hoa_don.xlsx"'},
         )
 
     return bp

@@ -116,12 +116,16 @@ class TestArchitectureP0(unittest.TestCase):
         import queue
         from booksort.hardware.serial_mixin import SerialHardwareMixin
 
-        for cmd in ("RFID:ON", "RFID:OFF", "RFID_REINIT", "SENSOR_PRESET:OMRON", "SENSOR_PRESET:IR", "DEBOUNCE:15", "RFID_COOLDOWN:1500"):
+        for cmd in ("RFID:ON", "RFID:OFF", "RFID_REINIT", "SENSOR_PRESET:OMRON", "SENSOR_PRESET:IR", "DEBOUNCE:15", "RFID_COOLDOWN:1500", "DOOR_OPEN", "DOOR_CLOSE", "DOOR_OPEN:3000"):
             self.assertTrue(is_critical_serial_cmd(cmd), f"Expected critical cmd: {cmd}")
 
-        parsed = parse_esp_status_line("SENSORS:0,1,0|POL:LOW|CONV:OFF|SPD:68|SWEEP:380|FLT:15|RFID:1,1")
+        parsed = parse_esp_status_line("SENSORS:0,1,0|POL:LOW|CONV:OFF|SPD:68|SWEEP:380|FLT:15|RFID:1,1|DOOR:OPEN,0,90")
         self.assertEqual(parsed["flt"], 15)
         self.assertEqual(parsed["rfid"], {"ready": True, "enabled": True})
+        self.assertEqual(parsed["door"], {"state": "OPEN", "close": 0, "open": 90})
+
+        self.assertEqual(classify_esp_line_event("DOOR:OPEN"), ("door", {"state": "OPEN"}))
+        self.assertEqual(classify_esp_line_event("DOOR:CLOSED"), ("door", {"state": "CLOSED"}))
 
         self.assertEqual(classify_esp_line_event("RFID:A1B2C3D4"), ("rfid", {"uid": "A1B2C3D4"}))
         ev_type, ev_data = classify_esp_line_event("RFID_STATUS:READY=1|EN=1")
@@ -149,6 +153,51 @@ class TestArchitectureP0(unittest.TestCase):
         self.assertTrue(hw_items)
         self.assertEqual(hw_items[-1]["flt"], 15)
         self.assertEqual(hw_items[-1]["rfid"], {"ready": True, "enabled": True})
+
+    def test_rfid_tags_db_and_rest_api(self):
+        import dashboard_server as dash
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "test_rfid.db")
+            db = ldb.LibraryDB(db_path=db_path, base_dir=td)
+            try:
+                tag = db.upsert_rfid_tag(
+                    uid="a1:b2:c3:d4",
+                    tag_type="book",
+                    book_title="Vật lí 10",
+                    author="Vũ Văn Hùng",
+                    dkcb_code="GK00015",
+                    shelf_location="Kệ A2 - Tầng 3 - Ô 4",
+                )
+                self.assertEqual(tag["uid"], "A1B2C3D4")
+                self.assertEqual(tag["shelf_location"], "Kệ A2 - Tầng 3 - Ô 4")
+
+                got = db.get_rfid_tag("A1B2C3D4")
+                self.assertIsNotNone(got)
+                self.assertEqual(got["book_title"], "Vật lí 10")
+
+                db.log_event("INFO", "RFID", "RFID_TAP", "Quét thẻ RFID UID=A1B2C3D4", {"uid": "A1B2C3D4"})
+                client = dash.create_app(db).test_client()
+
+                r_latest = client.get("/api/rfid/latest").get_json()
+                self.assertTrue(r_latest["ok"])
+                self.assertEqual(r_latest["uid"], "A1B2C3D4")
+                self.assertEqual(r_latest["tag"]["shelf_location"], "Kệ A2 - Tầng 3 - Ô 4")
+
+                r_post = client.post(
+                    "/api/rfid/tags",
+                    json={"uid": "11223344", "tag_type": "borrower", "borrower_name": "Nguyễn An", "borrower_class": "10/1"},
+                ).get_json()
+                self.assertTrue(r_post["ok"])
+                self.assertEqual(r_post["tag"]["borrower_name"], "Nguyễn An")
+
+                r_list = client.get("/api/rfid/tags?q=10/1").get_json()
+                self.assertEqual(len(r_list["items"]), 1)
+
+                r_del = client.delete("/api/rfid/tags/11223344").get_json()
+                self.assertTrue(r_del["deleted"])
+            finally:
+                db.close()
 
     def test_library_db_sync_legacy_prunes_events_to_1000(self):
         with tempfile.TemporaryDirectory() as td:
