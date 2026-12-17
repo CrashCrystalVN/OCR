@@ -47,6 +47,16 @@ def _resolve_bundle_dir() -> str:
 
 def main():
     multiprocessing.freeze_support()
+    if "--check-ocr" in sys.argv[1:]:
+        from booksort.vision.local_models import run_check
+        args = sys.argv[sys.argv.index("--check-ocr")+1:]
+        if len(args) not in (1, 2):
+            raise SystemExit(2)
+        raise SystemExit(run_check(*args))
+    if "--demo" in sys.argv[1:]:
+        from booksort.ui.station_monitor import show_demo
+        show_demo()
+        return
 
     data_dir = _resolve_data_dir()
     bundle_dir = _resolve_bundle_dir()

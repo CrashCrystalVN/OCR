@@ -26,6 +26,13 @@ import unicodedata
 from typing import Any, Iterable
 import logging
 
+from booksort.data.dkcb_utils import (
+    collect_dkcb_codes,
+    format_dkcb_code as _format_dkcb,
+    format_dkcb_segments,
+    parse_dkcb_code,
+)
+
 _LOG = logging.getLogger(__name__)
 
 SLIMS_BIBLIO_HEADERS = [
@@ -299,12 +306,10 @@ def format_dkcb_range(dkcb_first: str, copy_count: int = 1) -> str:
     dk = str(dkcb_first or "").strip().upper()
     if not dk:
         return ""
-    m = re.match(r"^([A-Za-z]*)(\d+)$", dk)
-    if not m:
+    parsed = parse_dkcb_code(dk)
+    if not parsed:
         return f"({dk}-{dk})"
-    num_str = m.group(2)
-    width = len(num_str)
-    start = int(num_str)
+    _, start, width = parsed
     cnt = max(1, int(copy_count or 1))
     end = start + cnt - 1
     return f"({start:0{width}d}-{end:0{width}d})"
@@ -561,10 +566,6 @@ def match_scanned_book_to_invoice(ocr_text: str, items: list[dict] | None = None
     return dict(best_item) if best_item is not None else None
 
 
-def _format_dkcb(prefix: str, num: int) -> str:
-    return f"{prefix}{num:05d}"
-
-
 def build_slims_from_invoice(
     items: list[dict] | None = None,
     header: dict | None = None,
@@ -698,7 +699,15 @@ def build_slims_from_db(
     seen_norm: set[str] = set()
 
     with db.transaction() as conn:
-        book_rows = conn.execute("SELECT * FROM books ORDER BY id ASC").fetchall()
+        book_rows = conn.execute(
+            "SELECT * FROM books WHERE COALESCE(source, '') != 'seed_cover' ORDER BY id ASC"
+        ).fetchall()
+        reg_by_book: dict[int, list[str]] = {}
+        for dr in conn.execute("SELECT book_id, dkcb FROM dkcb_registry WHERE book_id IS NOT NULL ORDER BY rowid ASC").fetchall():
+            bid = int(dr["book_id"])
+            code_u = str(dr["dkcb"] or "").strip().upper()
+            if code_u:
+                reg_by_book.setdefault(bid, []).append(code_u)
         for r in book_rows:
             title_raw = str(r["title"] or "").strip()
             if not title_raw:
@@ -736,6 +745,7 @@ def build_slims_from_db(
                 "code": inv_m["code"] if inv_m else "",
                 "matched_invoice": bool(inv_m),
                 "slims_saved": slims_saved,
+                "reg_codes": reg_by_book.get(int(r["id"]), []),
             })
 
         # Gom thêm các lượt quét thành công trong bảng scans mà chưa tạo đầu sách trong books
@@ -765,6 +775,13 @@ def build_slims_from_db(
                 "code": inv_m["code"] if inv_m else "",
                 "matched_invoice": bool(inv_m),
             })
+
+    reserved_codes: set[str] = set()
+    for rec in records:
+        sj = rec.get("slims_saved") or {}
+        codes = collect_dkcb_codes(sj, rec.get("reg_codes"))
+        rec["allocated_codes"] = codes
+        reserved_codes.update(codes)
 
     biblio_rows: list[dict] = []
     dkcb_rows: list[dict] = []
@@ -828,25 +845,30 @@ def build_slims_from_db(
             for col in SLIMS_BIBLIO_HEADERS:
                 if col in sj and sj[col] not in ("", None):
                     row_dict[col] = sj[col]
-            try:
-                qty = max(1, int(row_dict.get("Số bản") or qty))
-                row_dict["Số bản"] = qty
-            except (TypeError, ValueError):
-                _LOG.debug("Bỏ qua lỗi (%s:810)", __name__, exc_info=True)
+
+        # Tổng trong DB có thể mới hơn bản JSON đã lưu. Không sinh mã trùng với đầu sách khác.
+        final_codes = list(rec["allocated_codes"])
+        saved_dkcb = final_codes[0] if final_codes else ""
+        parsed_saved = parse_dkcb_code(saved_dkcb)
+        dk_pref = (parsed_saved[0] or prefix) if parsed_saved else prefix
+        dk_width = parsed_saved[2] if parsed_saved else 5
+        num = parsed_saved[1] if parsed_saved else cur_num
+        while len(final_codes) < qty:
+            candidate = _format_dkcb(dk_pref, num, dk_width)
+            num += 1
+            if candidate not in reserved_codes:
+                final_codes.append(candidate)
+                reserved_codes.add(candidate)
+        qty = len(final_codes)
+        row_dict["Số bản"] = qty
+        row_dict["Mã ĐKCB"] = final_codes[0]
+        if not saved_dkcb or qty > 1 or not str(row_dict.get("Mã Đoạn") or "").strip():
+            row_dict["Mã Đoạn"] = format_dkcb_segments(final_codes)
         biblio_rows.append(row_dict)
 
-        saved_dkcb = str(row_dict.get("Mã ĐKCB") or "").strip().upper()
-        m_dk = re.match(r"^([A-Za-z]*)(\d+)$", saved_dkcb)
-        if m_dk:
-            dk_pref = m_dk.group(1) or prefix
-            dk_start = int(m_dk.group(2))
-        else:
-            dk_pref = prefix
-            dk_start = cur_num
-
-        for offset in range(qty):
+        for dkcb_code in final_codes:
             dkcb_rows.append({
-                "Số ĐKCB": _format_dkcb(dk_pref, dk_start + offset),
+                "Số ĐKCB": dkcb_code,
                 "Tên Sách": row_dict["Nhan đề (Tên sách)"],
                 "Tập": row_dict["Tập"],
                 "Tên Tập": row_dict["Tên Tập"],

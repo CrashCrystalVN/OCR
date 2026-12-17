@@ -41,6 +41,7 @@ import book_lookup as blookup
 import camera_utils as cam_utils
 import firebase_sync as fbsync
 import library_db as ldb
+from booksort.data.dkcb_utils import normalize_isbn, parse_dkcb_code
 
 _LOG = logging.getLogger(__name__)
 
@@ -114,6 +115,35 @@ def _load_runtime_cfg(base_dir: str = BASE_DIR) -> dict:
                     merged[k] = v
             return merged
         return raw_cfg if isinstance(raw_cfg, dict) else {}
+
+
+def _write_config_atomic_fallback(cfg_path: str, cfg_data: dict) -> bool:
+    """Ghi config.json dự phòng bằng atomic_write_json, khóa liên tiến trình và lọc secret khỏi tệp public."""
+    public_cfg = dict(cfg_data or {})
+    fallback_keys = (
+        "gemini_api_key",
+        "openrouter_api_key",
+        "google_books_api_key",
+        "drive_webhook_token",
+        "admin_pin",
+        "serper_api_key",
+    )
+    try:
+        import gemini_vision as gv
+        keys = tuple(getattr(gv, "SECRET_CONFIG_KEYS", fallback_keys)) + ("serper_api_key",)
+    except Exception:
+        keys = fallback_keys
+    for sk in keys:
+        if sk == "admin_pin":
+            public_cfg.pop(sk, None)
+        elif sk in public_cfg:
+            public_cfg[sk] = ""
+    try:
+        from booksort.core.io_utils import atomic_write_json
+        return bool(atomic_write_json(cfg_path, public_cfg, indent=2, ensure_ascii=False))
+    except Exception:
+        _LOG.warning("Không ghi được config.json dự phòng (%s)", cfg_path, exc_info=True)
+        return False
 
 
 _DEFAULT_MODE_DEFS = {
@@ -449,20 +479,11 @@ def _safe_cover_url(url: str) -> str:
 
 
 def _norm_isbn(isbn) -> str | None:
-    n = re.sub(r"[^0-9Xx]", "", str(isbn or "").strip()).upper()
-    return n or None
+    return normalize_isbn(isbn) or None
 
 
 def _find_book_by_isbn(db, isbn):
-    n = _norm_isbn(isbn)
-    if not n:
-        return None
-    with db.transaction() as conn:
-        row = conn.execute(
-            "SELECT * FROM books WHERE REPLACE(REPLACE(UPPER(COALESCE(isbn, '')), '-', ''), ' ', '') = ? LIMIT 1",
-            (n,),
-        ).fetchone()
-    return dict(row) if row else None
+    return db.find_book_by_isbn(isbn)
 
 
 def _is_generic_subject_only(norm_t: str) -> bool:
@@ -1018,9 +1039,9 @@ def build_dashboard_payload(db: ldb.LibraryDB = None) -> dict:
             FROM scans
             """
         ).fetchone()
-        ppdvn_count = conn.execute("SELECT COUNT(*) FROM books WHERE ppdvn_verified = 1").fetchone()[0]
-        total_copies = conn.execute("SELECT COALESCE(SUM(total_copies), 0) FROM books").fetchone()[0]
-        avail_copies = conn.execute("SELECT COALESCE(SUM(available_copies), 0) FROM books").fetchone()[0]
+        ppdvn_count = conn.execute("SELECT COUNT(*) FROM books WHERE ppdvn_verified = 1 AND COALESCE(source, '') != 'seed_cover'").fetchone()[0]
+        total_copies = conn.execute("SELECT COALESCE(SUM(total_copies), 0) FROM books WHERE COALESCE(source, '') != 'seed_cover'").fetchone()[0]
+        avail_copies = conn.execute("SELECT COALESCE(SUM(available_copies), 0) FROM books WHERE COALESCE(source, '') != 'seed_cover'").fetchone()[0]
 
     via_counter = Counter()
     for vr in via_rows:
@@ -1501,10 +1522,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             import gemini_vision as gv
             gv.save_app_config(cfg_path, raw_cfg)
         except Exception:
-            tmp = cfg_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(raw_cfg, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, cfg_path)
+            if not _write_config_atomic_fallback(cfg_path, raw_cfg):
+                return jsonify({"ok": False, "error": "Không lưu được config.json"}), 500
         return jsonify({"ok": True, "mode": mode})
 
     @app.route("/public")
@@ -1548,8 +1567,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 uid = str(d.get("uid") or "").strip().upper()
                 tag = _enrich_rfid_tag(target_db.get_rfid_tag(uid)) if uid else None
                 return jsonify({"ok": True, "event_id": int(row["id"]), "uid": uid, "ts": row["created_at"], "tag": tag})
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.warning("Lỗi đọc sự kiện RFID mới nhất: %s", exc, exc_info=True)
         return jsonify({"ok": True, "event_id": 0, "uid": "", "ts": "", "tag": None})
 
     @app.get("/api/rfid/tags")
@@ -1763,11 +1782,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             _gv_mode.save_app_config(cfg_path, raw_cfg)
             saved = True
         except Exception:
-            tmp = cfg_path + f".tmp_{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(raw_cfg, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, cfg_path)
-            saved = True
+            saved = _write_config_atomic_fallback(cfg_path, raw_cfg)
 
         if not saved:
             return jsonify({"ok": False, "error": "Không lưu được config.json"}), 500
@@ -1814,9 +1829,39 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     @app.post("/api/books")
     def api_create_book():
         body = request.get_json(silent=True) or {}
+        save_uid = str(body.get("save_uid") or "").strip()
         try:
-            book = target_db.create_book(body)
-            return jsonify({"ok": True, "item": book}), 201
+            with target_db.transaction(immediate=True) as conn:
+                if save_uid:
+                    existing_op = target_db.get_book_by_save_op(save_uid, conn=conn)
+                    if existing_op:
+                        return jsonify({"ok": True, "item": existing_op, "deduplicated": True, "replayed": True}), 200
+                isbn_val = _norm_isbn(body.get("isbn"))
+                if not isbn_val:
+                    existing_ed = target_db.find_book_by_edition_key(body, conn=conn)
+                    if existing_ed:
+                        upd = {}
+                        for k in (
+                            "author", "publisher", "publish_year", "subject", "grade", "category",
+                            "price_vnd", "page_count", "description", "notes", "shelf_location",
+                        ):
+                            if k in body and body.get(k) not in (None, ""):
+                                upd[k] = body[k]
+                        if "total_copies" in body and body.get("total_copies") not in (None, ""):
+                            req_total = max(0, _safe_int(body.get("total_copies"), existing_ed["total_copies"]))
+                            if req_total > int(existing_ed.get("total_copies") or 0):
+                                upd["total_copies"] = req_total
+                        if "slims_json" in body and isinstance(body.get("slims_json"), dict):
+                            old_sj = ldb._extract_slims_dict(existing_ed.get("slims_json"))
+                            upd["slims_json"] = {**old_sj, **body["slims_json"]}
+                        book = target_db.update_book(int(existing_ed["id"]), upd, conn=conn) if upd else existing_ed
+                        if save_uid and book:
+                            target_db.link_book_save_op(save_uid, int(book["id"]), conn=conn)
+                        return jsonify({"ok": True, "item": book, "deduplicated": True}), 200
+                book = target_db.create_book(body, conn=conn)
+                if save_uid and book:
+                    target_db.link_book_save_op(save_uid, int(book["id"]), conn=conn)
+                return jsonify({"ok": True, "item": book}), 201
         except ValueError as e:
             return jsonify({"ok": False, "error": _client_error(e)}), 400
         except sqlite3.IntegrityError:
@@ -2066,7 +2111,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         subj, gr = blookup.infer_subject_and_grade(title)
         book_rec = None
         try:
-            book_rec = target_db.create_book({
+            book_rec = target_db.ensure_seed_book({
                 "title": title,
                 "subject": subj,
                 "grade": gr,
@@ -2076,7 +2121,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 "total_copies": 1,
                 "available_copies": 1,
             })
-        except Exception:
+        except Exception as exc:
+            _LOG.warning("Không thể lưu bản ghi seed_cover cho '%s': %s", title, exc, exc_info=True)
             book_rec = None
         target_db.log_event(
             "INFO", "DB", "SEED_COVER_ADDED",
@@ -2128,10 +2174,17 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     def api_list_loans():
         req_status = str(request.args.get("status", "") or "").strip().upper()
         db_status = "" if req_status == "DUE_SOON" else req_status
+        raw_limit = request.args.get("limit")
+        limit_val = None
+        if raw_limit not in (None, ""):
+            parsed_lim = _safe_int(raw_limit, 0)
+            if parsed_lim > 0:
+                limit_val = parsed_lim
         items = target_db.list_loans(
             status=db_status,
             q=request.args.get("q", ""),
             borrower_rfid_uid=request.args.get("borrower_rfid_uid", ""),
+            limit=limit_val,
         )
         if req_status == "DUE_SOON":
             items = [l for l in items if l.get("is_due_soon")]
@@ -2183,10 +2236,13 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
             if decoded is None or getattr(decoded, "size", 0) == 0:
                 return jsonify({"ok": False, "error": "Tệp tải lên không phải ảnh hợp lệ"}), 400
-            fname = f"borrow_upload_{ts_id}{ext}"
+            ok_enc, jbuf = cv2.imencode(".jpg", decoded, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            if not ok_enc:
+                return jsonify({"ok": False, "error": "Không mã hóa được ảnh tải lên"}), 500
+            fname = f"borrow_upload_{ts_id}.jpg"
             out_abs = os.path.join(scans_root, fname)
             with open(out_abs, "wb") as out_fh:
-                out_fh.write(raw)
+                out_fh.write(jbuf.tobytes())
             rel = f"scans/{fname}"
             return jsonify({"ok": True, "image_path": rel, "image_url": _scan_url(rel)})
 
@@ -2233,7 +2289,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             rel = f"scans/{fname}"
             return jsonify({"ok": True, "image_path": rel, "image_url": _scan_url(rel)})
         except Exception as e:
-            return jsonify({"ok": False, "error": f"Lỗi chụp ảnh lúc mượn: {e}"}), 500
+            return jsonify({"ok": False, "error": _client_error(e, "Lỗi chụp ảnh lúc mượn")}), 500
 
     @app.post("/api/loans/<int:loan_id>/compare-return")
     def api_compare_return_loan(loan_id: int):
@@ -2265,10 +2321,13 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
             if decoded is None or getattr(decoded, "size", 0) == 0:
                 return jsonify({"ok": False, "error": "Tệp tải lên không phải ảnh hợp lệ"}), 400
-            fname = f"return_loan_{loan_id}_{int(time.time())}{ext}"
+            ok_enc, jbuf = cv2.imencode(".jpg", decoded, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            if not ok_enc:
+                return jsonify({"ok": False, "error": "Không mã hóa được ảnh tải lên"}), 500
+            fname = f"return_loan_{loan_id}_{int(time.time())}.jpg"
             after_abs = os.path.join(scans_root, fname)
             with open(after_abs, "wb") as out_fh:
-                out_fh.write(raw)
+                out_fh.write(jbuf.tobytes())
             after_rel = f"scans/{fname}"
         else:
             body = request.get_json(silent=True) or {}
@@ -2383,7 +2442,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             res["return_image_url"] = _scan_url(after_rel)
             return jsonify({"ok": True, "comparison": res})
         except Exception as e:
-            return jsonify({"ok": False, "error": f"Lỗi chụp từ camera băng tải: {e}"}), 500
+            return jsonify({"ok": False, "error": _client_error(e, "Lỗi chụp từ camera băng tải")}), 500
 
     @app.post("/api/loans/<int:loan_id>/return")
     def api_return_loan(loan_id: int):
@@ -2534,6 +2593,14 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             operation_mode=body.get("operation_mode"),
             school_name=body.get("school_name"),
         )
+        if body.get("next_dkcb_seq") is not None or body.get("dkcb_prefix") is not None:
+            try:
+                target_db.set_dkcb_sequence(
+                    next_seq=st.get("next_dkcb_seq") if body.get("next_dkcb_seq") is not None else None,
+                    prefix=st.get("dkcb_prefix") if body.get("dkcb_prefix") is not None else None,
+                )
+            except Exception as exc:
+                _LOG.warning("Không thể đồng bộ cài đặt ĐKCB sang library.db: %s", exc, exc_info=True)
         if body.get("operation_mode") in ("conveyor", "desk_scan"):
             cfg_p = os.path.join(target_db.base_dir, "config.json")
             if os.path.isfile(cfg_p):
@@ -2615,22 +2682,24 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             or bool(body.get("save_to_db"))
         )
         st = batch_mgr.get_state()
-        # Nạp cấu hình + cache 1 lần cho cả request thay vì mỗi closure tự đọc lại đĩa
+        # Nạp cấu hình + cache 1 lần cho cả request, luôn dùng đúng thư mục dữ liệu của target_db
+        cfg_path_shared = os.path.join(target_db.base_dir, "config.json")
+        cache_path_shared = os.path.join(target_db.base_dir, "book_metadata_cache.json")
         try:
             import gemini_vision as _gv_shared
-            vcfg_shared = _gv_shared.load_app_config()
+            vcfg_shared = _gv_shared.load_app_config(cfg_path_shared)
         except Exception:
             vcfg_shared = {}
         try:
             import book_lookup as _bl_shared
-            _cache_shared = _bl_shared.get_default_cache()
+            _cache_shared = _bl_shared.BookMetadataCache(cache_path_shared)
         except Exception:
             _cache_shared = None
 
         def _lookup_wrap(q_str: str, title: str = "", publisher: str = "", isbn: str = "", img_bgr=None, author: str = "", curriculum: str = ""):
             try:
                 import book_lookup as _bl
-                cache = _cache_shared if _cache_shared is not None else _bl.get_default_cache()
+                cache = _cache_shared if _cache_shared is not None else _bl.BookMetadataCache(cache_path_shared)
                 gb_key = str(vcfg_shared.get("google_books_api_key") or "").strip()
                 q_clean = str(q_str or "").strip()
                 eff_title = str(title or "").strip()
@@ -2708,166 +2777,123 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             use_cover_cache=True,
             local_ocr_fn=_local_ocr_wrap if (img_bgr is not None and not ocr_text) else None,
         )
-        def _save_slims_book(book_payload: dict, slims_rec: dict, copy_cnt: int, existing_id: int = None) -> dict:
-            isbn_val = _norm_isbn(book_payload.get("isbn"))
-            if existing_id is None:
-                found = _find_book_by_isbn(target_db, isbn_val)
-                if found:
-                    existing_id = int(found["id"])
-            if existing_id is not None:
-                import json as _json
-                with target_db.transaction() as conn:
-                    open_n = conn.execute(
-                        "SELECT COUNT(*) FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE')",
-                        (int(existing_id),),
-                    ).fetchone()[0]
-                    if copy_cnt < open_n:
-                        raise ValueError(f"Không thể giảm tổng số bản ({copy_cnt}) xuống dưới số đang mượn ({open_n})")
-                    old_row = conn.execute("SELECT slims_json FROM books WHERE id = ?", (int(existing_id),)).fetchone()
-                    try:
-                        old_rec = json.loads((old_row["slims_json"] if old_row else "") or "{}")
-                    except Exception:
-                        old_rec = {}
-                    for key in ("Mã ĐKCB", "Mã Đoạn"):
-                        if old_rec.get(key) and not slims_rec.get(key):
-                            slims_rec[key] = old_rec[key]
-                    avail_n = max(0, int(copy_cnt) - int(open_n))
-                    conn.execute(
-                        "UPDATE books SET title=?, author=?, publisher=?, publish_year=?, price_vnd=?, page_count=?, "
-                        "total_copies=?, available_copies=?, slims_json=?, updated_at=datetime('now','localtime') WHERE id=?",
-                        (
-                            book_payload["title"],
-                            book_payload.get("author", ""),
-                            book_payload.get("publisher", ""),
-                            book_payload.get("publish_year"),
-                            book_payload.get("price_vnd"),
-                            book_payload.get("page_count"),
-                            copy_cnt,
-                            avail_n,
-                            _json.dumps(slims_rec, ensure_ascii=False),
-                            existing_id,
-                        ),
-                    )
-                    updated = conn.execute("SELECT * FROM books WHERE id = ?", (existing_id,)).fetchone()
-                return dict(updated)
-            payload_full = dict(book_payload)
-            payload_full["isbn"] = isbn_val
-            payload_full["total_copies"] = copy_cnt
-            payload_full["available_copies"] = copy_cnt
-            payload_full["slims_json"] = slims_rec
-            return target_db.create_book(payload_full)
+        def _save_slims_book(book_payload: dict, slims_rec: dict, copy_cnt: int, has_explicit_copy: bool = False, save_uid_val: str = "", default_prefix: str = "") -> dict:
+            slims_in = dict(slims_rec) if isinstance(slims_rec, dict) else {}
+            for preview_k in ("Mã ĐKCB", "Mã ĐKCB bổ sung", "Mã Đoạn"):
+                slims_in.pop(preview_k, None)
+            return target_db.upsert_slims_book(
+                book_payload,
+                slims_record=slims_in,
+                copy_count=copy_cnt,
+                copy_mode="set" if has_explicit_copy else "preserve_or_grow",
+                save_uid=save_uid_val,
+                source=str(book_payload.get("source") or "digitize_scan"),
+                default_prefix=default_prefix,
+            )
 
         saved_book = None
         if save_flag and info.get("title"):
+            save_uid_scan = str(
+                body.get("save_uid")
+                or (request.form.get("save_uid") if request.form else "")
+                or info.get("save_uid")
+                or ""
+            ).strip()
+            has_explicit_copy = ("copy_count" in body) or bool(request.form and "copy_count" in request.form)
             cnt_scan = max(1, int((info.get("slims_record") or {}).get("Số bản") or 1))
-            existing_pre = _find_book_by_isbn(target_db, info.get("isbn"))
-            alloc = None
-            if existing_pre is None:
-                alloc = batch_mgr.allocate_dkcb_range(cnt_scan)
-                info["slims_record"]["Mã ĐKCB"] = alloc["dkcb_first"]
-                info["slims_record"]["Mã Đoạn"] = alloc["dkcb_range"]
+            book_in = {
+                "isbn": info.get("isbn") or None,
+                "title": info["title"],
+                "author": info.get("author", ""),
+                "publisher": info.get("publisher", ""),
+                "publish_year": int(info["publish_year"]) if str(info.get("publish_year", "")).isdigit() else None,
+                "price_vnd": int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else None,
+                "page_count": int(info["page_count"]) if str(info.get("page_count", "")).isdigit() else None,
+                "source": "digitize_scan",
+            }
             try:
-                saved_book = _save_slims_book({
-                    "isbn": info.get("isbn") or None,
-                    "title": info["title"],
-                    "author": info.get("author", ""),
-                    "publisher": info.get("publisher", ""),
-                    "publish_year": int(info["publish_year"]) if str(info.get("publish_year", "")).isdigit() else None,
-                    "price_vnd": int(info["price_vnd"]) if str(info.get("price_vnd", "")).isdigit() else None,
-                    "page_count": int(info["page_count"]) if str(info.get("page_count", "")).isdigit() else None,
-                    "source": "digitize_scan",
-                }, info["slims_record"], cnt_scan, existing_id=(int(existing_pre["id"]) if existing_pre else None))
+                upsert_res = _save_slims_book(
+                    book_in,
+                    info.get("slims_record") or {},
+                    cnt_scan,
+                    has_explicit_copy=has_explicit_copy,
+                    save_uid_val=save_uid_scan,
+                    default_prefix=str(st.get("dkcb_prefix") or "GK"),
+                )
+                saved_book = upsert_res["book"]
+                info["slims_record"] = upsert_res["slims_record"]
+                if upsert_res["slims_record"].get("Mã ĐKCB"):
+                    info["dkcb_scanned"] = upsert_res["slims_record"]["Mã ĐKCB"]
             except ValueError as e:
                 return jsonify({"ok": False, "error": _client_error(e)}), 400
         return jsonify({"ok": True, "digitized": info, "saved_book": saved_book})
 
     @app.post("/api/slims/save_record")
     def api_slims_save_record():
-        import json as _json
-        import slims_exporter as _sx
         body = request.get_json(silent=True) or {}
+        key = str(body.get("save_uid") or "").strip()
+        return _save_slims_form(body, key)
+
+    def _save_slims_form(body, save_uid):
+        import slims_exporter as _sx
         rec = body.get("slims_record") if isinstance(body.get("slims_record"), dict) else body
         title = str(rec.get("Nhan đề (Tên sách)") or rec.get("title") or "").strip()
         if not title:
             return jsonify({"ok": False, "error": "Thiếu Nhan đề (Tên sách)"}), 400
-        try:
-            copy_cnt = max(1, int(rec.get("Số bản") or body.get("copy_count") or 1))
-        except (TypeError, ValueError):
-            copy_cnt = 1
+
+        raw_copies = rec.get("Số bản") if "Số bản" in rec else body.get("copy_count")
+        has_explicit_copies = raw_copies not in (None, "")
+        if has_explicit_copies:
+            try:
+                copy_cnt = max(1, int(raw_copies))
+            except (TypeError, ValueError):
+                copy_cnt = 1
+            copy_mode = "set"
+        else:
+            copy_cnt = None
+            copy_mode = "preserve_or_grow"
+
         final_rec = dict(rec)
         raw_price = re.sub(r"[^0-9]", "", str(final_rec.get("Giá Bìa") or ""))
         raw_year = re.sub(r"[^0-9]", "", str(final_rec.get("Năm XB") or ""))
         raw_pages = re.sub(r"[^0-9]", "", str(final_rec.get("Số trang") or ""))
+        author_val = str(final_rec.get("Tác giả chính") or final_rec.get("Đồng tác giả") or "").strip()
+        publisher_val = str(final_rec.get("Nhà XB") or "").strip()
+        pub_year_val = int(raw_year) if raw_year.isdigit() else None
         isbn_val = _norm_isbn(body.get("isbn"))
-        existing_pre = _find_book_by_isbn(target_db, isbn_val)
-        existing_id = int(existing_pre["id"]) if existing_pre else None
-        if existing_id is not None:
-            try:
-                old_rec = json.loads(existing_pre.get("slims_json") or "{}")
-            except Exception:
-                old_rec = {}
-            for key in ("Mã ĐKCB", "Mã Đoạn"):
-                if not final_rec.get(key) and old_rec.get(key):
-                    final_rec[key] = old_rec[key]
-            alloc = {
-                "dkcb_first": final_rec.get("Mã ĐKCB", ""),
-                "dkcb_range": final_rec.get("Mã Đoạn", ""),
-                "dkcb_list": [],
-                "next_dkcb_seq": batch_mgr.peek_next_dkcb()["next_dkcb_seq"],
-            }
-        else:
-            alloc = batch_mgr.allocate_dkcb_range(copy_cnt)
-            final_rec["Mã ĐKCB"] = alloc["dkcb_first"]
-            final_rec["Mã Đoạn"] = alloc["dkcb_range"]
-        final_rec["Số bản"] = copy_cnt
         if not str(final_rec.get("Mã hóa tên sách") or "").strip():
             final_rec["Mã hóa tên sách"] = _sx.make_title_cutter(title)
 
-        if existing_id is not None:
-            with target_db.transaction() as conn:
-                open_n = conn.execute(
-                    "SELECT COUNT(*) FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE')",
-                    (existing_id,),
-                ).fetchone()[0]
-                if copy_cnt < open_n:
-                    return jsonify({
-                        "ok": False,
-                        "error": f"Không thể giảm tổng số bản ({copy_cnt}) xuống dưới số đang mượn ({open_n})",
-                    }), 400
-                avail_n = max(0, copy_cnt - open_n)
-                conn.execute(
-                    "UPDATE books SET title=?, author=?, publisher=?, publish_year=?, price_vnd=?, page_count=?, "
-                    "total_copies=?, available_copies=?, slims_json=?, updated_at=datetime('now','localtime') WHERE id=?",
-                    (
-                        title,
-                        str(final_rec.get("Tác giả chính") or final_rec.get("Đồng tác giả") or "").strip(),
-                        str(final_rec.get("Nhà XB") or "").strip(),
-                        int(raw_year) if raw_year.isdigit() else None,
-                        int(raw_price) if raw_price.isdigit() else None,
-                        int(raw_pages) if raw_pages.isdigit() else None,
-                        copy_cnt,
-                        avail_n,
-                        _json.dumps(final_rec, ensure_ascii=False),
-                        existing_id,
-                    ),
-                )
-                updated = conn.execute("SELECT * FROM books WHERE id = ?", (existing_id,)).fetchone()
-            saved_book = dict(updated)
-        else:
-            saved_book = target_db.create_book({
-                "isbn": isbn_val,
-                "title": title,
-                "author": str(final_rec.get("Tác giả chính") or final_rec.get("Đồng tác giả") or "").strip(),
-                "publisher": str(final_rec.get("Nhà XB") or "").strip(),
-                "publish_year": int(raw_year) if raw_year.isdigit() else None,
-                "price_vnd": int(raw_price) if raw_price.isdigit() else None,
-                "page_count": int(raw_pages) if raw_pages.isdigit() else None,
-                "total_copies": copy_cnt,
-                "available_copies": copy_cnt,
-                "slims_json": final_rec,
-                "source": "slims_form",
-            })
-        return jsonify({"ok": True, "allocated": alloc, "slims_record": final_rec, "saved_book": saved_book})
+        book_payload = {
+            "isbn": isbn_val,
+            "title": title,
+            "author": author_val,
+            "publisher": publisher_val,
+            "publish_year": pub_year_val,
+            "price_vnd": int(raw_price) if raw_price.isdigit() else None,
+            "page_count": int(raw_pages) if raw_pages.isdigit() else None,
+            "source": "slims_form",
+        }
+        try:
+            res = target_db.upsert_slims_book(
+                book_payload,
+                slims_record=final_rec,
+                copy_count=copy_cnt,
+                copy_mode=copy_mode,
+                save_uid=save_uid,
+                source="slims_form",
+            )
+        except ValueError as e:
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
+        out = {
+            "ok": True,
+            "allocated": res["allocated"],
+            "slims_record": res["slims_record"],
+            "saved_book": res["book"],
+        }
+        if res.get("replayed"):
+            out["replayed"] = True
+        return jsonify(out)
 
     @app.get("/api/slims/standard_13_bins")
     def api_slims_standard_13_bins():
@@ -2997,7 +3023,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         try:
             target_db.release_thread_connection()
         except Exception:
-            pass
+            _LOG.debug("Bỏ qua lỗi giải phóng kết nối DB theo request", exc_info=True)
 
     @app.post("/api/loans/quick_scan")
     def api_loans_quick_scan():
@@ -3008,29 +3034,40 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
 
         if not book_id and code_or_q:
             with target_db.transaction() as conn:
-                row = conn.execute(
-                    "SELECT id FROM books WHERE isbn = ? OR LOWER(title) LIKE ? ORDER BY id DESC LIMIT 1",
-                    (code_or_q, f"%{code_or_q.lower()}%"),
+                row_dk = conn.execute(
+                    "SELECT b.id FROM dkcb_registry r JOIN books b ON b.id = r.book_id "
+                    "WHERE UPPER(r.dkcb) = ? AND COALESCE(b.source, '') != 'seed_cover' LIMIT 1",
+                    (code_or_q.upper(),),
                 ).fetchone()
-                if row:
-                    book_id = int(row["id"])
-                elif re.fullmatch(r"[A-Za-z]{1,4}\d{4,7}", code_or_q):
-                    # Khớp Số ĐKCB (vd GK00001) từ danh sách hóa đơn đang kích hoạt -> tìm hoặc tạo đầu sách
+                if row_dk:
+                    book_id = int(row_dk["id"])
+                if not book_id and re.fullmatch(r"[0-9Xx\s\-\.]{10,20}", code_or_q):
+                    isbn_match = target_db.find_book_by_isbn(code_or_q, conn=conn)
+                    if isbn_match:
+                        book_id = int(isbn_match["id"])
+                if not book_id:
+                    row = conn.execute(
+                        "SELECT id FROM books WHERE COALESCE(source, '') != 'seed_cover' "
+                        "AND LOWER(title) LIKE ? ORDER BY id DESC LIMIT 1",
+                        (f"%{code_or_q.lower()}%",),
+                    ).fetchone()
+                    if row:
+                        book_id = int(row["id"])
+                if not book_id and parse_dkcb_code(code_or_q) is not None:
+                    # Khớp Số ĐKCB (vd GK00001) từ danh sách hóa đơn đang kích hoạt nếu chưa lưu registry
                     import slims_exporter as _sx
                     st = batch_mgr.get_state()
-                    _, dkcb_rows = _sx.build_slims_from_invoice(st.get("items"), st.get("header"), start_dkcb=int(st.get("next_dkcb_seq") or 1))
+                    _, dkcb_rows = _sx.build_slims_from_invoice(
+                        st.get("items"), st.get("header"), start_dkcb=int(st.get("next_dkcb_seq") or 1)
+                    )
                     hit_dkcb = next((d for d in dkcb_rows if d["Số ĐKCB"].upper() == code_or_q.upper()), None)
                     if hit_dkcb:
-                        b2 = conn.execute("SELECT id FROM books WHERE LOWER(title) = ? LIMIT 1", (hit_dkcb["Tên Sách"].lower(),)).fetchone()
+                        b2 = conn.execute(
+                            "SELECT id FROM books WHERE COALESCE(source, '') != 'seed_cover' AND LOWER(title) = ? LIMIT 1",
+                            (hit_dkcb["Tên Sách"].lower(),),
+                        ).fetchone()
                         if b2:
                             book_id = int(b2["id"])
-                if not book_id and re.fullmatch(r"[A-Za-z]{1,4}\d{4,7}", code_or_q):
-                    row_dk = conn.execute(
-                        "SELECT id FROM books WHERE slims_json LIKE ? ORDER BY id DESC LIMIT 1",
-                        (f"%{code_or_q}%",),
-                    ).fetchone()
-                    if row_dk:
-                        book_id = int(row_dk["id"])
 
         if not book_id:
             return jsonify({"ok": False, "error": f"Không tìm thấy đầu sách khớp '{code_or_q}'"}), 404

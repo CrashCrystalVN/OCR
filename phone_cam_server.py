@@ -134,6 +134,9 @@ def ensure_self_signed_cert(
     return cert_path, key_path
 
 
+MAX_JPEG_PIXELS = 16_000_000
+
+
 def _parse_jpeg_dimensions(jpeg_bytes: bytes) -> tuple:
     """Đọc nhanh chiều rộng x cao trực tiếp từ header JPEG SOF (0% CPU/GPU decode ảnh)."""
     if not jpeg_bytes or len(jpeg_bytes) < 4 or jpeg_bytes[:2] != b"\xff\xd8":
@@ -155,7 +158,7 @@ def _parse_jpeg_dimensions(jpeg_bytes: bytes) -> tuple:
         if i + 2 > n:
             break
         seg_len = struct.unpack(">H", jpeg_bytes[i:i + 2])[0]
-        if marker in (0xC0, 0xC1, 0xC2, 0xC3) and i + 7 <= n:
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF) and i + 7 <= n:
             h, w = struct.unpack(">HH", jpeg_bytes[i + 3:i + 7])
             return int(w), int(h)
         i += max(2, seg_len)
@@ -326,7 +329,15 @@ PHONE_WEB_HTML = """<!doctype html>
 <script>
 const vid = document.getElementById('vid'), cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const pill = document.getElementById('status-pill'), info = document.getElementById('info'), roiGuide = document.getElementById('roi-guide');
-const CAM_TOKEN = new URLSearchParams(window.location.search).get('t') || '';
+const _hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+const _queryParams = new URLSearchParams(window.location.search || '');
+const CAM_TOKEN = _hashParams.get('t') || _queryParams.get('t') || '';
+if (window.location.hash && _hashParams.has('t')) {
+  try { history.replaceState(null, '', '/'); } catch (_) {}
+}
+if (CAM_TOKEN) {
+  fetch('/auth', { method: 'POST', headers: { 'X-Cam-Token': CAM_TOKEN } }).catch(() => {});
+}
 const btnToggle = document.getElementById('btn-toggle'), btnFlip = document.getElementById('btn-flip'), btnTorch = document.getElementById('btn-torch');
 const btnFocus = document.getElementById('btn-focus'), btnRefocus = document.getElementById('btn-refocus');
 const btnShutter = document.getElementById('btn-shutter'), evWrap = document.getElementById('ev-wrap'), rngEv = document.getElementById('rng-ev'), evVal = document.getElementById('ev-val');
@@ -667,20 +678,65 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
         resp.headers.setdefault("Cache-Control", "no-store")
         return resp
 
+    def _extract_request_cam_token(allow_json: bool = False) -> str:
+        got = str(
+            request.headers.get("X-Cam-Token")
+            or request.headers.get("X-Auth-Token")
+            or request.cookies.get("bs_cam_token")
+            or ""
+        ).strip()
+        if not got:
+            auth_hdr = str(request.headers.get("Authorization") or "").strip()
+            if auth_hdr.lower().startswith("bearer "):
+                got = auth_hdr[7:].strip()
+            elif auth_hdr:
+                got = auth_hdr
+        if not got and allow_json:
+            body = request.get_json(silent=True)
+            if isinstance(body, dict):
+                got = str(body.get("token") or "").strip()
+        return got
+
     @app.before_request
     def _lan_token_guard():
         tok = app.auth_token
         if not tok:
             return None
         remote = str(request.remote_addr or "").strip()
-        if remote in ("127.0.0.1", "::1", "::ffff:127.0.0.1", ""):
+        is_loopback = remote in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+        # Không bao giờ tin remote == ""; và riêng POST /upload bắt buộc phải có token kể cả qua loopback.
+        if is_loopback and request.path != "/upload":
             return None
-        got = str(request.headers.get("X-Cam-Token") or request.cookies.get("bs_cam_token") or "").strip()
-        if not got and request.method == "GET" and request.path == "/":
-            got = str(request.args.get("t") or "").strip()
+        if request.method == "GET" and request.path == "/":
+            qtok = str(request.args.get("t") or "").strip()
+            if qtok and not hmac.compare_digest(qtok.encode("utf-8"), tok.encode("utf-8")):
+                return jsonify({"ok": False, "error": "Cần mã xác thực Phone Cam hợp lệ"}), 401
+            # Cho phép tải trang tĩnh để JS đọc #t=<tok> từ fragment (fragment không gửi lên server).
+            return None
+        if request.method == "POST" and request.path == "/auth":
+            return None
+        got = _extract_request_cam_token(allow_json=False)
         if not got or not hmac.compare_digest(got.encode("utf-8"), tok.encode("utf-8")):
             return jsonify({"ok": False, "error": "Cần mã xác thực Phone Cam hợp lệ"}), 401
         return None
+
+    @app.post("/auth")
+    def auth_session():
+        tok = app.auth_token
+        if not tok:
+            return jsonify({"ok": True})
+        got = _extract_request_cam_token(allow_json=True)
+        if not got or not hmac.compare_digest(got.encode("utf-8"), tok.encode("utf-8")):
+            return jsonify({"ok": False, "error": "Cần mã xác thực Phone Cam hợp lệ"}), 401
+        resp = jsonify({"ok": True})
+        resp.set_cookie(
+            "bs_cam_token",
+            tok,
+            httponly=True,
+            samesite="Strict",
+            secure=bool(request.is_secure),
+        )
+        return resp
 
     @app.get("/")
     def phone_page():
@@ -705,6 +761,11 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
             return jsonify({"ok": False, "error": "Khung JPEG vượt quá 6 MB"}), 413
         if not raw or len(raw) < 128 or raw[:2] != b"\xff\xd8":
             return jsonify({"ok": False, "error": "Khung JPEG không hợp lệ"}), 400
+        w, h = _parse_jpeg_dimensions(raw)
+        if w <= 0 or h <= 0:
+            return jsonify({"ok": False, "error": "Không đọc được kích thước JPEG hợp lệ"}), 400
+        if (w * h) > MAX_JPEG_PIXELS:
+            return jsonify({"ok": False, "error": "Kích thước ảnh JPEG vượt quá giới hạn 16 MP"}), 413
         info = buf.update(raw)
         return jsonify({"ok": True, **info})
 
@@ -764,7 +825,7 @@ def start_phone_cam_servers(https_port: int = 8443, http_port: int = 8444, cert_
 
     threading.Thread(target=srv_http.serve_forever, daemon=True).start()
     threading.Thread(target=srv_https.serve_forever, daemon=True).start()
-    q_tok = f"?t={tok}" if tok else ""
+    frag_tok = f"#t={tok}" if tok else ""
     return {
         "relay": relay,
         "http_server": srv_http,
@@ -775,7 +836,8 @@ def start_phone_cam_servers(https_port: int = 8443, http_port: int = 8444, cert_
         "auth_token": tok,
         "stream_url": f"http://127.0.0.1:{http_port}/video",
         "health_url": f"http://127.0.0.1:{http_port}/health",
-        "phone_urls": [f"https://{ip}:{https_port}/{q_tok}" for ip in lan_ips],
+        "usb_phone_url": f"http://localhost:{http_port}/{frag_tok}",
+        "phone_urls": [f"https://{ip}:{https_port}/{frag_tok}" for ip in lan_ips],
     }
 
 
@@ -936,6 +998,7 @@ def setup_adb_usb_tunnel(
     auto_download: bool = True,
     adb_path: str = None,
     run_fn=None,
+    auth_token: str = None,
 ) -> dict:
     """
     Thiết lập cầu nối USB Android 1-click qua ADB:
@@ -1012,7 +1075,9 @@ def setup_adb_usb_tunnel(
         err = (getattr(r_rev, "stderr", "") or getattr(r_rev, "stdout", "") or "adb reverse failed").strip()
         return {"ok": False, "adb_path": adb_exe, "serial": serial, "error": f"Lỗi tạo tunnel USB: {err}"}
 
-    phone_url = f"http://localhost:{int(http_port)}/"
+    eff_tok = str(auth_token if auth_token is not None else ((get_phone_cam_info() or {}).get("auth_token") or "")).strip()
+    frag_tok = f"#t={eff_tok}" if eff_tok else ""
+    phone_url = f"http://localhost:{int(http_port)}/{frag_tok}"
     opened = False
     if open_on_phone:
         r_open = runner([
@@ -1068,7 +1133,7 @@ def main():
     print("   (Neu trinh duyet bao chung chi tu ky: chon Nang cao -> Tiep tuc)")
     print("2. Hoac neu cam cap USB Android (khong can Wi-Fi):")
     print(f"   Chay: adb reverse tcp:{args.http_port} tcp:{args.http_port}")
-    print(f"   Roi mo tren dien thoai: http://localhost:{args.http_port}/")
+    print(f"   Roi mo tren dien thoai: {info.get('usb_phone_url') or f'http://localhost:{args.http_port}/'}")
     print("3. Trong BookSort AI -> bam nut Tai lai Camera -> chon:")
     print(f"   Phone Cam: {info['stream_url']}")
     print("================================================================")

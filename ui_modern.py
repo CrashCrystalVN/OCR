@@ -20,6 +20,7 @@ import threading
 import statistics
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import logging
 
 _LOG = logging.getLogger(__name__)
@@ -48,11 +49,13 @@ import phone_cam_server as phone_cam
 from booksort.core.config import collect_app_config
 from booksort.data import ScanLoggingMixin
 from booksort.hardware import CameraPreviewMixin, SerialHardwareMixin
+from booksort.hardware.route_tracker import get_route_tracker, resolve_app_route_ttl_s
 from booksort.hardware.esp32_protocol import (
     SERIAL_CRITICAL_CMDS as _SERIAL_CRITICAL_CMDS,
     is_critical_serial_cmd as _is_critical_serial_cmd_impl,
 )
 from booksort.vision import ClassificationPipelineMixin
+from booksort.ui.station_monitor import StationMonitor
 from booksort.ui.theme import (
     C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_CARD, C_EMERALD, C_EMERALD_H,
     C_HOVER, C_INDIGO, C_INDIGO_H, C_MUTED, C_ROSE, C_ROSE_H, C_SIDEBAR,
@@ -537,8 +540,15 @@ class ModernBookSortApp(
             sh = int(self.root.winfo_screenheight() or 800)
         except Exception:
             sw, sh = 1280, 800
-        w = min(1320, max(1180, sw - 40))
-        h = min(780, max(660, sh - 70))
+        # Tk reports physical pixels while CTk geometry takes logical pixels.
+        scale = self.root._get_window_scaling()
+        fit = min(1.0, (sw - 40) / (1160 * scale), (sh - 70) / (640 * scale))
+        if fit < 1:
+            ctk.set_widget_scaling(fit)
+            ctk.set_window_scaling(fit)
+            scale = self.root._get_window_scaling()
+        w = min(1320, max(1160, int((sw - 40) / scale)))
+        h = min(780, max(640, int((sh - 70) / scale)))
         self.root.geometry(f"{w}x{h}+20+12")
         self.root.minsize(1160, 640)
         self.root.configure(fg_color=C_BG)
@@ -555,6 +565,7 @@ class ModernBookSortApp(
             else dict(getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"}))
         )
         self._apply_subject_rules(self.subject_rules)
+        get_route_tracker(self)
         self.class_rules = (
             core.normalize_class_quota_rules(self.config.get("class_rules"))
             if hasattr(core, "normalize_class_quota_rules")
@@ -632,6 +643,7 @@ class ModernBookSortApp(
         self.ui_q = queue.Queue()
         self.trigger_q = queue.Queue()
         self._io_q = queue.Queue()
+        self.lib_db = ldb.get_db()
         self._serial_tx_q = queue.Queue()
         self._serial_connecting = False
         self._serial_connect_seq = 0
@@ -705,6 +717,25 @@ class ModernBookSortApp(
         # Hardware / FIFO state
         self.conveyor_running = False
         self.sorting_state = "IDLE"
+        self._displayed_scan = self._latest_result = None
+        self._review_pinned = False
+        self._operator_pending = None
+        self._operator_uncertain = False
+        self._operator_fault = False
+        self._operator_state_lock = threading.RLock()
+        self._station_connected = False
+        self._station_events = []
+        self._station_outcomes = {}
+        self._station_reasons = {}
+        self._station_pending = {}
+        self._station_reset_at = 0.0
+        self._station_early = {}
+        self._next_station_expiry = 0.0
+        self._station_revision = 0
+        self._station_status_at = 0.0
+        self._station_motion = ""
+        self._monitor_queues = [None, None]
+        self._monitor_running = None
         self._q1 = "0"
         self._q2 = "0"
         self._reject_block_until = 0.0
@@ -727,6 +758,9 @@ class ModernBookSortApp(
         # ---- Xây dựng giao diện bo tròn tối giản ----
         self._build_layout()
         self._bind_hotkeys()
+        self.root.bind("<F11>", lambda e: self.root.attributes("-fullscreen", not self.root.attributes("-fullscreen")))
+        self.root.bind("<Escape>", lambda e: self.root.attributes("-fullscreen", False))
+        self._update_station_conveyor(False, False)
         self._switch_page("operate")
 
         # ---- Khởi chạy dịch vụ nền ----
@@ -735,9 +769,11 @@ class ModernBookSortApp(
         self._refresh_inventory()
         threading.Thread(target=self._retrain_ml, daemon=True).start()
         threading.Thread(target=self._load_models, daemon=True).start()
-        threading.Thread(target=self._ai_worker, daemon=True).start()
-        threading.Thread(target=self._io_worker, daemon=True).start()
-        threading.Thread(target=self._serial_tx_worker, daemon=True).start()
+        self._ai_thread = threading.Thread(target=self._ai_worker, daemon=True)
+        self._io_thread = threading.Thread(target=self._io_worker, daemon=True)
+        self._tx_thread = threading.Thread(target=self._serial_tx_worker, daemon=True)
+        for worker in (self._ai_thread, self._io_thread, self._tx_thread):
+            worker.start()
         self.drive_uploader = dsync.DriveCacheUploader(
             db_getter=ldb.get_db,
             scans_dir=core.SCANS_DIR,
@@ -787,7 +823,8 @@ class ModernBookSortApp(
         try:
             if ctx is not None:
                 ctx.acquire()
-            self.config = collect_app_config(self, core, gv, cam_utils, dsync)
+            with getattr(self, "_quota_lock", nullcontext()):
+                self.config = collect_app_config(self, core, gv, cam_utils, dsync)
             core.atomic_save_json  # giữ tham chiếu cho test tương thích
             self.config = gv.save_app_config(core.CONFIG_FILE, dict(self.config))
             self._config_mtime = self._read_config_mtime()
@@ -843,14 +880,18 @@ class ModernBookSortApp(
                             threading.Thread(target=self._retrain_ml, daemon=True).start()
 
                     if isinstance(new_crules, dict):
-                        norm_cr = (
-                            core.normalize_class_quota_rules(new_crules)
-                            if hasattr(core, "normalize_class_quota_rules")
-                            else copy.deepcopy(new_crules)
-                        )
-                        if norm_cr != getattr(self, "class_rules", None):
-                            self._apply_class_rules(norm_cr)
-                            cfg_changed = True
+                        retrain_cr = False
+                        with getattr(self, "_quota_lock", nullcontext()):
+                            norm_cr = (
+                                core.normalize_class_quota_rules(new_crules)
+                                if hasattr(core, "normalize_class_quota_rules")
+                                else copy.deepcopy(new_crules)
+                            )
+                            if norm_cr != getattr(self, "class_rules", None):
+                                self._apply_class_rules(norm_cr)
+                                cfg_changed = True
+                                retrain_cr = True
+                        if retrain_cr:
                             threading.Thread(target=self._retrain_ml, daemon=True).start()
 
                     if isinstance(new_rules, dict) and new_rules != getattr(self, "custom_rules", None):
@@ -1024,14 +1065,15 @@ class ModernBookSortApp(
         return sr
 
     def _apply_class_rules(self, rules):
-        if hasattr(core, "apply_class_rules_to_modes"):
-            cr = core.apply_class_rules_to_modes(rules)
-        elif hasattr(core, "normalize_class_quota_rules"):
-            cr = core.normalize_class_quota_rules(rules)
-        else:
-            cr = copy.deepcopy(rules or {})
-        self.class_rules = copy.deepcopy(cr)
-        return cr
+        with getattr(self, "_quota_lock", nullcontext()):
+            if hasattr(core, "apply_class_rules_to_modes"):
+                cr = core.apply_class_rules_to_modes(rules)
+            elif hasattr(core, "normalize_class_quota_rules"):
+                cr = core.normalize_class_quota_rules(rules)
+            else:
+                cr = copy.deepcopy(rules or {})
+            self.class_rules = copy.deepcopy(cr)
+            return cr
 
     # ============================ XÂY DỰNG LAYOUT BO TRÒN ============================
     def _build_layout(self):
@@ -1063,6 +1105,7 @@ class ModernBookSortApp(
         self.nav_btns = {}
         nav_items = [
             ("operate",   "Vận hành"),
+            ("monitor",   "Giám sát"),
             ("hardware",  "Phần cứng"),
             ("ai",        "AI & Dạy học"),
             ("inventory", "Kiểm kê"),
@@ -1164,7 +1207,7 @@ class ModernBookSortApp(
         self.btn_scan_top = ctk.CTkButton(
             topbar, text="Quét ngay (Space)", height=36, width=148, corner_radius=12,
             fg_color=C_INDIGO, hover_color=C_INDIGO_H,
-            font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self.manual_scan
+            font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self._ui_manual_scan
         )
         self.btn_scan_top.pack(side="right", padx=(8, 0))
 
@@ -1183,34 +1226,28 @@ class ModernBookSortApp(
         self.refined_header.grid_propagate(False)
 
         ref_brand = ctk.CTkFrame(self.refined_header, fg_color="transparent")
-        ref_brand.pack(side="left", padx=(20, 12), pady=10)
+        ref_brand.pack(side="left", padx=(16, 4), pady=10)
         ctk.CTkLabel(
-            ref_brand, text="BookSort",
+            ref_brand, text="BookSort AI",
             font=ctk.CTkFont("Georgia", 22, "bold"), text_color=C_TEXT,
         ).pack(side="left")
-        ctk.CTkLabel(
-            ref_brand, text="THƯ VIỆN SỐ",
-            font=ctk.CTkFont("Segoe UI", 9, "bold"),
-            fg_color="#2B2316", text_color="#E7C06F", corner_radius=8,
-            padx=9, pady=3,
-        ).pack(side="left", padx=(10, 0))
-
         # Pill Navigation giữa thanh tiêu đề
         ref_nav_bar = ctk.CTkFrame(
             self.refined_header, fg_color=C_SURFACE, corner_radius=14,
             border_width=1, border_color=C_BORDER,
         )
-        ref_nav_bar.pack(side="left", padx=12, pady=12)
+        ref_nav_bar.pack(side="left", padx=6, pady=12)
         self.refined_nav_btns = {}
         for k_nav, lbl_nav in (
             ("operate", "Trạm quét"),
+            ("monitor", "Giám sát"),
             ("slims", "Số hóa"),
-            ("inventory", "Tủ sách"),
+            ("inventory", "Kiểm kê"),
             ("hardware", "Thiết bị"),
             ("ai", "Cài đặt"),
         ):
             nb = ctk.CTkButton(
-                ref_nav_bar, text=lbl_nav, height=34, width=88, corner_radius=10,
+                ref_nav_bar, text=lbl_nav, height=34, width=74, corner_radius=10,
                 font=ctk.CTkFont("Segoe UI", 12, "bold"),
                 fg_color="transparent", hover_color=C_HOVER, text_color=C_MUTED,
                 command=lambda k=k_nav: self._switch_page(k),
@@ -1223,28 +1260,28 @@ class ModernBookSortApp(
         ref_right.pack(side="right", padx=(8, 16), pady=12)
 
         self.ref_btn_conv = ctk.CTkButton(
-            ref_right, text="Bắt đầu", height=36, width=106, corner_radius=18,
-            fg_color=C_EMERALD, hover_color=C_EMERALD_H, text_color="#FFFFFF",
+            ref_right, text="Chạy băng tải", state="disabled", text_color_disabled=C_MUTED, height=36, width=112, corner_radius=10,
+            fg_color=C_SURFACE, hover_color=C_EMERALD_H, text_color="#16130D",
             font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self.toggle_conveyor,
         )
         self.ref_btn_conv.pack(side="right", padx=(8, 0))
 
         self.ref_btn_scan = ctk.CTkButton(
-            ref_right, text="Quét ngay", height=36, width=104, corner_radius=18,
-            fg_color=C_INDIGO, hover_color=C_INDIGO_H, text_color="#FFFFFF",
-            font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self.manual_scan,
+            ref_right, text="Quét ngay", height=36, width=94, corner_radius=10,
+            fg_color=C_INDIGO, hover_color=C_INDIGO_H, text_color="#16130D",
+            font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self._ui_manual_scan,
         )
         self.ref_btn_scan.pack(side="right", padx=(8, 0))
 
         ctk.CTkButton(
-            ref_right, text="Web", height=34, width=64, corner_radius=17,
+            ref_right, text="Web", height=34, width=54, corner_radius=17,
             fg_color=C_SURFACE, hover_color=C_HOVER, text_color="#E7C06F",
             border_width=1, border_color="#383024",
             font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self._open_dashboard,
         ).pack(side="right", padx=(8, 0))
 
         self.ref_esp_pill = ctk.CTkLabel(
-            ref_right, text="Chưa nối",
+            ref_right, text="ESP32 · Chưa nối",
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
             fg_color=C_SURFACE, text_color=C_MUTED, corner_radius=12,
             padx=12, pady=5,
@@ -1259,6 +1296,7 @@ class ModernBookSortApp(
 
         self.pages = {}
         self._build_page_operate()
+        self.pages["monitor"] = StationMonitor(self.pages_container)
         self._build_page_hardware()
         self._build_page_ai()
         self._build_page_inventory()
@@ -1394,25 +1432,25 @@ class ModernBookSortApp(
         self.btn_1r = ctk.CTkButton(btn_row, text="1R [1]", height=38, width=0, corner_radius=11,
                                     fg_color=C_SKY, hover_color=C_SKY_H,
                                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                                    command=lambda: self.send_cmd("M1R"))
+                                    command=lambda: self._manual_route("M1R"))
         self.btn_1r.grid(row=0, column=0, sticky="ew", padx=(0, 4))
 
         self.btn_2r = ctk.CTkButton(btn_row, text="2R [2]", height=38, width=0, corner_radius=11,
                                     fg_color=C_AMBER, hover_color=C_AMBER_H,
                                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                                    command=lambda: self.send_cmd("M2R"))
+                                    command=lambda: self._manual_route("M2R"))
         self.btn_2r.grid(row=0, column=1, sticky="ew", padx=3)
 
         self.btn_pass = ctk.CTkButton(btn_row, text="PASS [P]", height=38, width=0, corner_radius=11,
                                       fg_color=C_EMERALD, hover_color=C_EMERALD_H,
                                       font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                                      command=lambda: self.send_cmd("MPASS"))
+                                      command=lambda: self._manual_route("MPASS"))
         self.btn_pass.grid(row=0, column=2, sticky="ew", padx=3)
 
         self.btn_rev = ctk.CTkButton(btn_row, text="Đi lùi [R]", height=38, width=0, corner_radius=11,
                                      fg_color="#3B1D2A", hover_color=C_ROSE_H, text_color="#FDA4AF",
                                      font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                                     command=lambda: self.send_cmd("REJECT_REV"))
+                                     command=lambda: self._manual_route("REJECT_REV"))
         self.btn_rev.grid(row=0, column=3, sticky="ew", padx=(4, 0))
 
         self._update_bin_button_labels()
@@ -1490,7 +1528,8 @@ class ModernBookSortApp(
         self._kpi_row = kpi_row
 
         self.kpi_total = self._make_kpi(kpi_row, 0, "ĐÃ QUÉT", "0", C_SKY)
-        self.kpi_acc   = self._make_kpi(kpi_row, 1, "CHÍNH XÁC", "--", C_EMERALD)
+        self.kpi_acc = self._make_kpi(kpi_row, 1, "ĐÚNG / XÁC NHẬN", "--", C_EMERALD)
+        self.kpi_acc.configure(font=ctk.CTkFont("Segoe UI", 13, "bold"))
         self.kpi_time  = self._make_kpi(kpi_row, 2, "PHẢN HỒI", "0ms", C_AMBER)
 
         # Card Nhật ký hoạt động trực quan, phân màu & lọc theo nhóm
@@ -1557,8 +1596,8 @@ class ModernBookSortApp(
 
         # ================= CHẾ ĐỘ STUDIO TINH GỌN (BỐ CỤC MỚI HOÀN TOÀN) =================
         self.operate_refined_view = ctk.CTkFrame(page, fg_color="transparent")
-        self.operate_refined_view.grid_columnconfigure(0, weight=5)
-        self.operate_refined_view.grid_columnconfigure(1, weight=3, minsize=380)
+        self.operate_refined_view.grid_columnconfigure(0, weight=5, uniform="station")
+        self.operate_refined_view.grid_columnconfigure(1, weight=3, minsize=380, uniform="station")
         self.operate_refined_view.grid_rowconfigure(0, weight=1)
         self.operate_refined_view.grid_rowconfigure(1, weight=0)
 
@@ -1586,31 +1625,52 @@ class ModernBookSortApp(
         self.ref_mode_menu.set(self._mode_key_to_label.get(self.active_mode, self.current_mode["name"]))
         self.ref_mode_menu.pack(side="right")
 
+        # Keep the manual controls visible even at the minimum window height.
+        viewport = ctk.CTkFrame(stage_card, fg_color="#100F0D", corner_radius=14, height=1, width=1)
         self._ref_blank_img = ctk.CTkImage(
             Image.new("RGB", (680, 382), "#0D0C0B"), size=(680, 382)
         )
         self.refined_cam_label = ctk.CTkLabel(
-            stage_card, text="", image=self._ref_blank_img, corner_radius=16,
+            viewport, text="", image=self._ref_blank_img, corner_radius=0,
         )
-        self.refined_cam_label.pack(fill="both", expand=True, padx=18, pady=(4, 14))
+        self.refined_cam_label.place(relx=.5, rely=.5, anchor="center")
+        self._camera_hint = ctk.CTkFrame(viewport, fg_color="#100F0D", corner_radius=0)
+        self._camera_hint.place(relwidth=1, relheight=1)
+        prompt = ctk.CTkFrame(self._camera_hint, fg_color="transparent")
+        prompt.place(relx=.5, rely=.5, anchor="center")
+        self._camera_heading = ctk.CTkLabel(
+            prompt, text="Chưa có hình từ camera", font=ctk.CTkFont("Segoe UI", 21, "bold"), text_color=C_TEXT)
+        self._camera_heading.pack()
+        ctk.CTkLabel(prompt, text="Chọn nguồn hình và kiểm tra kết nối trong Thiết bị.",
+                     font=ctk.CTkFont("Segoe UI", 13), text_color="#BCB5AB").pack(pady=(2, 14))
+        ctk.CTkButton(prompt, text="Mở thiết bị  →", command=lambda: self._switch_page("hardware"),
+                      fg_color="#E7C06F", hover_color="#D4A64C", text_color="#211A0F",
+                      height=36, corner_radius=9, font=ctk.CTkFont("Segoe UI", 13, "bold")).pack()
+        viewport.bind("<Configure>", self._size_station_preview, add="+")
 
         # Thanh điều khiển ngăn thủ công (Tonal sang trọng, không chói)
         dock_row = ctk.CTkFrame(stage_card, fg_color="transparent")
-        dock_row.pack(fill="x", padx=18, pady=(0, 16))
+        dock_row.pack(side="bottom", fill="x", padx=18, pady=(0, 16))
+        ctk.CTkLabel(stage_card, text="ĐIỀU KHIỂN TAY", anchor="w", height=22, text_color=C_MUTED,
+                     font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(side="bottom", fill="x", padx=20, pady=(5, 3))
+        viewport.pack(fill="both", expand=True, padx=18, pady=(4, 2))
         dock_row.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="refdock")
         for idx_d, (lbl_d, cmd_d, fg_d, txt_d, bdr_d) in enumerate((
-            ("Ngăn 1", "M1R", "#16232D", "#7DD3FC", "#1F3647"),
-            ("Ngăn 2", "M2R", "#282112", "#FDE047", "#3F331B"),
-            ("Ngăn 3", "MPASS", "#14261C", "#86EFAC", "#1E3B2B"),
-            ("Trả lại", "REJECT_REV", "#2A161B", "#FDA4AF", "#422028"),
+            ("Ngăn 1   ·   1", "M1R", "#16232D", "#7DD3FC", "#1F3647"),
+            ("Ngăn 2   ·   2", "M2R", "#282112", "#FDE047", "#3F331B"),
+            ("Ngăn 3   ·   P", "MPASS", "#14261C", "#86EFAC", "#1E3B2B"),
+            ("Trả lại   ·   R", "REJECT_REV", "#2A161B", "#FDA4AF", "#422028"),
         )):
             ctk.CTkButton(
-                dock_row, text=lbl_d, height=40, corner_radius=12,
+                dock_row, text=lbl_d, width=1, height=38, corner_radius=12,
                 fg_color=fg_d, hover_color=C_HOVER, text_color=txt_d,
                 border_width=1, border_color=bdr_d,
                 font=ctk.CTkFont("Segoe UI", 12, "bold"),
-                command=lambda c=cmd_d: self.send_cmd(c),
+                command=lambda c=cmd_d: self._manual_route(c),
             ).grid(row=0, column=idx_d, sticky="ew", padx=(0 if idx_d == 0 else 5, 0 if idx_d == 3 else 5))
+
+        self._station_manual_buttons = dock_row.winfo_children()
+        self._update_station_conveyor(False, False)
 
         # Cột phải Studio: Thẻ Editorial Spotlight + Sách vừa nhận diện
         spot_card = ctk.CTkFrame(
@@ -1619,64 +1679,93 @@ class ModernBookSortApp(
         )
         spot_card.grid(row=0, column=1, sticky="nsew")
 
-        ctk.CTkLabel(
-            spot_card, text="CUỐN SÁCH HIỆN TẠI",
-            font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color="#E7C06F",
-            anchor="w",
-        ).pack(fill="x", padx=22, pady=(20, 6))
+        scan_header = ctk.CTkFrame(spot_card, fg_color="transparent", height=28)
+        scan_header.pack(fill="x", padx=22, pady=(12, 2))
+        self._result_button = ctk.CTkButton(
+            scan_header, text="Chi tiết", width=108, height=26, corner_radius=8,
+            fg_color=C_SURFACE, hover_color=C_HOVER, text_color=C_TEXT,
+            font=ctk.CTkFont("Segoe UI", 12, "bold"), state="disabled",
+            command=self._open_result_detail)
+        self._result_button.pack(side="right")
+        self._result_header = ctk.CTkLabel(
+            scan_header, text="KẾT QUẢ QUÉT",
+            font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color="#E7C06F", anchor="w")
+        self._result_header.pack(side="left", fill="x", expand=True)
 
+        cover_row = ctk.CTkFrame(spot_card, fg_color="transparent", height=62)
+        cover_row.pack(fill="x", padx=22, pady=(0, 5))
+        cover_row.pack_propagate(False)
+        self._cover_preview = ctk.CTkLabel(cover_row, text="Bìa", width=52, height=60, corner_radius=6,
+                                           fg_color=C_SURFACE, text_color=C_MUTED)
+        self._cover_preview.pack(side="left", padx=(0, 10))
         self.ref_title_lbl = ctk.CTkLabel(
-            spot_card, text="Đặt sách lên băng tải để bắt đầu",
+            cover_row, text="Chưa có kết quả",
             font=ctk.CTkFont("Georgia", 20, "bold"), text_color=C_TEXT,
             anchor="w", justify="left", wraplength=340,
         )
-        self.ref_title_lbl.pack(fill="x", padx=22, pady=(0, 12))
+        self.ref_title_lbl.configure(wraplength=255, font=ctk.CTkFont("Georgia", 16, "bold"))
+        self.ref_title_lbl.pack(fill="x", expand=True)
 
         self.ref_bin_banner = ctk.CTkLabel(
-            spot_card, text="Sẵn sàng đón sách",
+            spot_card, text="Chưa phân ngăn",
             font=ctk.CTkFont("Segoe UI", 14, "bold"),
             fg_color=C_SURFACE, text_color="#E7C06F",
             corner_radius=12, height=44,
         )
-        self.ref_bin_banner.pack(fill="x", padx=22, pady=(0, 8))
+        self.ref_bin_banner.pack(fill="x", padx=22, pady=(0, 4))
 
         self.ref_note_lbl = ctk.CTkLabel(
-            spot_card, text="",
+            spot_card, text="Nhấn phím cách để quét khi đã có hình.",
             font=ctk.CTkFont("Segoe UI", 12), text_color=C_MUTED,
             anchor="w", justify="left", wraplength=340,
         )
-        self.ref_note_lbl.pack(fill="x", padx=22, pady=(0, 12))
+        self.ref_note_lbl.pack(fill="x", padx=22, pady=(0, 1))
+        self._result_ack = ctk.CTkLabel(spot_card, text="Chưa có lệnh", height=20, anchor="w",
+                                        font=ctk.CTkFont("Segoe UI", 12, "bold"), text_color=C_MUTED)
+        self._result_ack.pack(fill="x", padx=22)
 
+        self._scan_details = ctk.CTkLabel(spot_card, text="Chưa có số liệu", anchor="w", height=23,
+                                           font=ctk.CTkFont("Segoe UI", 12), text_color="#D0C7B9")
+        self._scan_details.pack(fill="x", padx=22)
+        self._feedback_header = ctk.CTkLabel(spot_card, text="XÁC NHẬN HOẶC SỬA KẾT QUẢ", anchor="w", height=22,
+                                              font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=C_MUTED)
+        self._feedback_header.pack(fill="x", padx=22, pady=(3, 3))
         ref_fb = ctk.CTkFrame(spot_card, fg_color="transparent")
-        ref_fb.pack(fill="x", padx=22, pady=(0, 16))
+        ref_fb.pack(fill="x", padx=22, pady=(0, 10))
         ref_fb.grid_columnconfigure((0, 1, 2, 3, 4), weight=1, uniform="reffb")
         ctk.CTkButton(
             ref_fb, text="Đúng", height=32, width=0, corner_radius=10,
             fg_color="#14261C", hover_color="#1E3B2B", text_color="#86EFAC",
-            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
             command=lambda: self.label_last(None),
         ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
         for i_fb, (c_fb, l_fb, tc_fb) in enumerate((
-            ("1R", "Ngăn 1", C_SKY), ("2R", "Ngăn 2", C_AMBER),
-            ("PASS", "Ngăn 3", C_EMERALD), ("REJECT", "Lùi", C_ROSE),
+            ("1R", "Sửa 1", C_SKY), ("2R", "Sửa 2", C_AMBER),
+            ("PASS", "Sửa 3", C_EMERALD), ("REJECT", "Ghi trả", C_ROSE),
         ), start=1):
             ctk.CTkButton(
                 ref_fb, text=l_fb, height=32, width=0, corner_radius=10,
                 fg_color=C_SURFACE, hover_color=C_HOVER, text_color=tc_fb,
-                font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                font=ctk.CTkFont("Segoe UI", 11, "bold"),
                 command=lambda c=c_fb: self.label_last(c),
             ).grid(row=0, column=i_fb, sticky="ew", padx=(3, 0 if i_fb == 4 else 3))
 
-        ctk.CTkFrame(spot_card, height=1, fg_color=C_BORDER).pack(fill="x", padx=22, pady=(0, 14))
+        self._feedback_buttons = ref_fb.winfo_children() + self._fb_row.winfo_children()
+        for button in self._feedback_buttons:
+            button.configure(state="disabled")
+        ctk.CTkFrame(spot_card, height=1, fg_color=C_BORDER).pack(fill="x", padx=22, pady=(0, 6))
 
-        ctk.CTkLabel(
-            spot_card, text="VỪA NHẬN DIỆN",
-            font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=C_MUTED,
-            anchor="w",
-        ).pack(fill="x", padx=22, pady=(0, 8))
-
-        self._refined_recent_list = ctk.CTkFrame(spot_card, fg_color="transparent")
-        self._refined_recent_list.pack(fill="both", expand=True, padx=18, pady=(0, 16))
+        recent_header = ctk.CTkFrame(spot_card, fg_color="transparent")
+        recent_header.pack(fill="x", padx=22, pady=(0, 4))
+        ctk.CTkLabel(recent_header, text="CHỌN LƯỢT ĐỂ SỬA", font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                     text_color=C_MUTED).pack(side="left")
+        self._follow_latest = ctk.CTkButton(recent_header, text="Đang theo dõi", width=116, height=24,
+                                            state="disabled", fg_color=C_SURFACE, text_color=C_AMBER,
+                                            command=self._resume_live_result)
+        self._follow_latest.pack(side="right")
+        self._refined_recent_list = ctk.CTkScrollableFrame(spot_card, height=80, fg_color="transparent",
+                                                           scrollbar_button_color=C_BORDER, scrollbar_button_hover_color=C_MUTED)
+        self._refined_recent_list.pack(fill="both", expand=True, padx=18, pady=(0, 10))
         self._render_refined_recent_list()
 
         # Thanh quy tắc mỏng bên dưới
@@ -1692,9 +1781,9 @@ class ModernBookSortApp(
         )
         self.ref_rule_lbl.pack(side="left", fill="x", expand=True, padx=16)
         ctk.CTkButton(
-            ref_bottom, text="Chuyển bản Số liệu", height=26, width=128, corner_radius=9,
+            ref_bottom, text="Xem số liệu", height=26, width=128, corner_radius=9,
             fg_color=C_SURFACE, hover_color=C_HOVER, text_color=C_TEXT,
-            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
             command=self._switch_to_classic_quick,
         ).pack(side="right", padx=10)
 
@@ -1717,7 +1806,7 @@ class ModernBookSortApp(
         self.pages["hardware"] = page
 
         # Card 1: Kết nối ESP32 & Camera
-        c1 = self._make_card(page, "Kết nối ESP32-S3 & Camera", 0, 0)
+        c1 = self._make_card(page, "Cơ bản · Kết nối ESP32-S3 và camera", 0, 0)
         r1 = ctk.CTkFrame(c1, fg_color="transparent")
         r1.pack(fill="x", padx=14, pady=6)
         ctk.CTkLabel(r1, text="Cổng COM", width=76, anchor="w", text_color=C_MUTED).pack(side="left")
@@ -1804,7 +1893,7 @@ class ModernBookSortApp(
         self.delay_slider.pack(side="left", fill="x", expand=True, padx=6)
 
         # Card 2: Băng tải BTS7960
-        c2 = self._make_card(page, "Động cơ Băng tải (BTS7960)", 0, 1)
+        c2 = self._make_card(page, "Cơ bản · Băng tải (BTS7960)", 0, 1)
         br1 = ctk.CTkFrame(c2, fg_color="transparent")
         br1.pack(fill="x", padx=14, pady=6)
         br1.grid_columnconfigure((0, 1, 2), weight=1)
@@ -1814,8 +1903,9 @@ class ModernBookSortApp(
         self.btn_hw_conv_off = ctk.CTkButton(br1, text="Dừng", width=0, corner_radius=10, fg_color=C_ROSE,
                                              hover_color=C_ROSE_H, command=self._ui_conv_off)
         self.btn_hw_conv_off.grid(row=0, column=1, sticky="ew", padx=3)
-        ctk.CTkButton(br1, text="Đảo chiều", width=0, corner_radius=10, fg_color=C_SURFACE,
-                      hover_color=C_HOVER, command=lambda: self.send_cmd("CONV_REV")).grid(row=0, column=2, sticky="ew", padx=(4, 0))
+        self.btn_hw_reverse = ctk.CTkButton(br1, text="Đảo chiều", width=0, corner_radius=10, fg_color=C_SURFACE,
+                      hover_color=C_HOVER, command=lambda: self._manual_route("CONV_REV"))
+        self.btn_hw_reverse.grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
         br2 = ctk.CTkFrame(c2, fg_color="transparent")
         br2.pack(fill="x", padx=14, pady=(8, 10))
@@ -1836,8 +1926,9 @@ class ModernBookSortApp(
                       hover_color=C_HOVER, command=lambda: self.send_cmd("CLEAR_QUEUE")).grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
         ctk.CTkButton(br3, text="Reset ESP32", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
                       hover_color=C_ROSE_H, command=self._ui_reset_esp).grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
-        ctk.CTkButton(br3, text="Đảo loại vật lạ", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
-                      hover_color=C_ROSE_H, command=lambda: self.send_cmd("REJECT_REV")).grid(row=1, column=0, sticky="ew", padx=(0, 4))
+        self.btn_hw_reject = ctk.CTkButton(br3, text="Đảo loại vật lạ", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
+                      hover_color=C_ROSE_H, command=lambda: self._manual_route("REJECT_REV"))
+        self.btn_hw_reject.grid(row=1, column=0, sticky="ew", padx=(0, 4))
         ctk.CTkButton(br3, text="Test còi", width=0, height=30, corner_radius=9, fg_color=C_SURFACE,
                       hover_color=C_HOVER, command=lambda: self.send_cmd("BEEP")).grid(row=1, column=1, sticky="ew", padx=(4, 0))
 
@@ -1907,7 +1998,11 @@ class ModernBookSortApp(
         self.rej_ms_slider.pack(side="left", fill="x", expand=True, padx=6)
 
         # Card 3: Cân chỉnh 2 Servo (Lưu trực tiếp Flash NVS ESP32)
-        c3 = self._make_card(page, "Cân chỉnh 2 Tay Gạt Servo (Lưu Flash NVS)", 1, 0)
+        self._advanced_toggle = ctk.CTkButton(page, text="Mở nâng cao · Tay gạt, cảm biến và RFID",
+                                              height=34, fg_color=C_SURFACE, text_color=C_AMBER,
+                                              command=self._toggle_hardware_settings)
+        self._advanced_toggle.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=6)
+        c3 = self._make_card(page, "Nâng cao · Cân chỉnh hai tay gạt (NVS)", 2, 0)
         self.s1_c = self._make_angle_row(c3, "Servo 1 Nghỉ (GPIO 11)", self.config.get("servo1_close", 25), "SERVO1_SET")
         self.s1_o = self._make_angle_row(c3, "Servo 1 Gạt  (GPIO 11)", self.config.get("servo1_open", 125), "SERVO1_SET")
         self.s2_c = self._make_angle_row(c3, "Servo 2 Nghỉ (GPIO 9)",  self.config.get("servo2_close", 20), "SERVO2_SET")
@@ -1949,7 +2044,10 @@ class ModernBookSortApp(
                       command=self._save_servo_limits).grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
         # Card 4: Cảm biến IR & Cực tính
-        c4 = self._make_card(page, "Giám sát Cảm biến (IR / Omron E3Z-LS61) & RFID MFRC522", 1, 1)
+        c4 = self._make_card(page, "Nâng cao · Cảm biến và RFID", 2, 1)
+        self._advanced_cards = (c3, c4)
+        self._advanced_visible = True
+        self._toggle_hardware_settings()
         srow = ctk.CTkFrame(c4, fg_color="transparent")
         srow.pack(fill="x", padx=14, pady=10)
         srow.grid_columnconfigure((0, 1, 2), weight=1)
@@ -2058,7 +2156,7 @@ class ModernBookSortApp(
         self.s2_delay_slider.pack(side="left", fill="x", expand=True, padx=6)
 
         ctk.CTkLabel(
-            c4, text="Độ trễ từ lúc cảm biến CB17 / CB16 nhận sách đến khi tay gạt đẩy (0 ms = gạt ngay)",
+            c4, text="Độ trễ từ lúc cảm biến CB17 / CB15 nhận sách đến khi tay gạt đẩy (0 ms = gạt ngay)",
             font=ctk.CTkFont("Segoe UI", 10), text_color=C_MUTED, anchor="w", wraplength=440, justify="left",
         ).pack(fill="x", padx=14, pady=(2, 6))
 
@@ -2267,6 +2365,16 @@ class ModernBookSortApp(
         win.protocol("WM_DELETE_WINDOW", _on_close_mgr)
         _refresh_list()
 
+    def _toggle_hardware_settings(self):
+        self._advanced_visible = not self._advanced_visible
+        for card in self._advanced_cards:
+            if self._advanced_visible:
+                card.grid()
+            else:
+                card.grid_remove()
+        self._advanced_toggle.configure(text=("Thu gọn" if self._advanced_visible else "Mở")
+                                        + " nâng cao · Tay gạt, cảm biến và RFID")
+
     def _make_card(self, parent, title, row, col):
         card = ctk.CTkFrame(parent, fg_color=C_CARD, corner_radius=16,
                             border_width=1, border_color=C_BORDER)
@@ -2309,6 +2417,9 @@ class ModernBookSortApp(
 
         # Card 1: Động cơ AI (Cục bộ EasyOCR / Hybrid / Cloud Vision)
         c1 = self._make_card(page, "Động cơ AI & Cloud Vision", 0, 0)
+        self._ocr_device = ctk.CTkLabel(c1, text="EasyOCR · Chưa nạp mô hình", anchor="w",
+                                         font=ctk.CTkFont("Segoe UI", 12, "bold"), text_color=C_AMBER)
+        self._ocr_device.pack(fill="x", padx=14, pady=(0, 4))
         self.engine_seg = ctk.CTkSegmentedButton(
             c1, values=["Cục Bộ", "Hybrid", "Cloud Vision"], height=36, corner_radius=10,
             fg_color=C_SURFACE, selected_color=C_INDIGO, selected_hover_color=C_INDIGO_H,
@@ -2752,8 +2863,9 @@ class ModernBookSortApp(
             font=ctk.CTkFont("Segoe UI", 10), text_color=C_MUTED,
         ).pack(side="right")
 
-        cr6 = getattr(self, "class_rules", getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
-        cr6 = core.normalize_class_quota_rules(cr6) if hasattr(core, "normalize_class_quota_rules") else cr6
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr6 = getattr(self, "class_rules", getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
+            cr6 = core.normalize_class_quota_rules(cr6) if hasattr(core, "normalize_class_quota_rules") else copy.deepcopy(cr6)
         ac6 = cr6.get("active_class") or "10/1"
         cls_names = list((cr6.get("classes") or {"10/1": {}}).keys())
         ac_cfg = (cr6.get("classes") or {}).get(ac6, {})
@@ -2895,6 +3007,12 @@ class ModernBookSortApp(
         self.inv_total_lbl = ctk.CTkLabel(hdr, text="Tổng số sách đã kiểm kê: 0 cuốn",
                                           font=ctk.CTkFont("Segoe UI", 14, "bold"), text_color=C_TEXT)
         self.inv_total_lbl.pack(side="left")
+        self._pending_inv_label = ctk.CTkLabel(hdr, text="Chờ ESP32: 0", text_color=C_AMBER)
+        self._pending_inv_label.pack(side="left", padx=12)
+        self._inv_review_button = ctk.CTkButton(hdr, text="Cần kiểm tra · 0", state="disabled",
+                                                width=132, height=32, fg_color=C_SURFACE,
+                                                text_color=C_AMBER, command=self._show_inventory_exceptions)
+        self._inv_review_button.pack(side="left")
         ctk.CTkButton(hdr, text="Xuất CSV", width=96, height=32, corner_radius=9,
                       fg_color=C_INDIGO, hover_color=C_INDIGO_H,
                       command=self._export_inventory).pack(side="right", padx=(6, 0))
@@ -2932,60 +3050,73 @@ class ModernBookSortApp(
     def _build_page_slims(self):
         page = ctk.CTkFrame(self.pages_container, fg_color="transparent")
         page.grid_rowconfigure(1, weight=1)
-        page.grid_columnconfigure(0, weight=1)
-        page.grid_columnconfigure(1, weight=1)
+        page.grid_columnconfigure(0, weight=3, uniform="catalog")
+        page.grid_columnconfigure(1, weight=2, uniform="catalog")
         self.pages["slims"] = page
         self._last_slims_info = None
         self._slims_inflight = 0
         self._slims_batch_saved = 0
         self._slims_batch_lock = threading.Lock()
+        self._slims_write_lock = threading.Lock()
+        self._slims_jobs = ThreadPoolExecutor(max_workers=3, thread_name_prefix="catalog")
+        self._slims_errors = 0
+        self._slims_version = 0
+        self._slims_busy = False
 
         bar = ctk.CTkFrame(page, fg_color=C_CARD, corner_radius=12, border_width=1, border_color=C_BORDER)
         bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(8, 8))
         b_row = ctk.CTkFrame(bar, fg_color="transparent")
         b_row.pack(fill="x", padx=12, pady=10)
 
-        ctk.CTkButton(b_row, text="Quét Camera -> SLiMS", height=34, corner_radius=9,
+        self._slims_camera_btn = ctk.CTkButton(b_row, width=108, text="Quét camera", height=34, corner_radius=9,
                       fg_color=C_INDIGO, hover_color=C_INDIGO_H, font=ctk.CTkFont("Segoe UI", 12, "bold"),
-                      command=self._slims_scan_camera).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(b_row, text="Chọn ảnh sách...", height=34, corner_radius=9,
+                      command=self._slims_scan_camera)
+        self._slims_camera_btn.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(b_row, width=108, text="Chọn ảnh sách...", height=34, corner_radius=9,
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 12),
                       command=self._slims_scan_file).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(b_row, text="+ Bổ sung (Cam)", height=34, corner_radius=9,
+        self._slims_add_btn = ctk.CTkButton(b_row, width=108, text="+ Bổ sung (Cam)", height=34, corner_radius=9,
                       fg_color="#1E3A5F", hover_color="#254E7E", font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                      command=self._slims_merge_camera).pack(side="left", padx=(0, 4))
-        ctk.CTkButton(b_row, text="+ Bổ sung (Ảnh)", height=34, corner_radius=9,
+                      command=self._slims_merge_camera)
+        self._slims_add_btn.pack(side="left", padx=(0, 4))
+        ctk.CTkButton(b_row, width=108, text="+ Bổ sung (Ảnh)", height=34, corner_radius=9,
                       fg_color="#1E3A5F", hover_color="#254E7E", font=ctk.CTkFont("Segoe UI", 11, "bold"),
                       command=self._slims_merge_file).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(b_row, text="Lưu vào Kho", height=34, corner_radius=9,
+        self._slims_save_btn = ctk.CTkButton(b_row, width=108, text="Lưu vào Kho", height=34, corner_radius=9,
                       fg_color=C_EMERALD, hover_color=C_EMERALD_H, font=ctk.CTkFont("Segoe UI", 12, "bold"),
-                      command=self._slims_save_last).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(b_row, text="Nạp Chứng từ (PDF/Excel/Word)", height=34, corner_radius=9,
+                      command=self._slims_save_last)
+        self._slims_save_btn.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(b_row, width=108, text="Nạp chứng từ", height=34, corner_radius=9,
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11),
                       command=self._slims_upload_voucher).pack(side="left", padx=(0, 12))
 
-        ctk.CTkButton(b_row, text="In Nhãn gáy PDF", height=32, corner_radius=9,
+        exports = ctk.CTkFrame(bar, fg_color="transparent")
+        exports.pack(fill="x", padx=12, pady=(0, 6))
+        ctk.CTkButton(exports, width=150, text="In Nhãn gáy PDF", height=32, corner_radius=9,
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11),
-                      command=self._slims_export_labels_pdf).pack(side="right", padx=(6, 0))
-        ctk.CTkButton(b_row, text="Xuất MARC21 (.mrk)", height=32, corner_radius=9,
+                      command=self._slims_export_labels_pdf).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(exports, width=150, text="Xuất MARC21 (.mrk)", height=32, corner_radius=9,
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11),
-                      command=self._slims_export_marc21).pack(side="right", padx=(6, 0))
-        ctk.CTkButton(b_row, text="Xuất SLiMS + 19 dãy (.xlsx)", height=32, corner_radius=9,
+                      command=self._slims_export_marc21).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(exports, width=150, text="Xuất SLiMS + 19 dãy (.xlsx)", height=32, corner_radius=9,
                       fg_color="#1E3A8A", hover_color="#2563EB", font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                      command=self._slims_export_xlsx).pack(side="right")
-        ctk.CTkButton(b_row, text="Mẫu 31 cột (.xlsx)", height=32, corner_radius=9,
+                      command=self._slims_export_xlsx).pack(side="left")
+        ctk.CTkButton(exports, width=150, text="Mẫu 31 cột (.xlsx)", height=32, corner_radius=9,
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11),
-                      command=self._slims_export_maubmmoi_xlsx).pack(side="right", padx=(0, 6))
+                      command=self._slims_export_maubmmoi_xlsx).pack(side="left", padx=(0, 6))
 
         b_row2 = ctk.CTkFrame(bar, fg_color="transparent")
         b_row2.pack(fill="x", padx=12, pady=(0, 8))
         self.slims_batch_auto_switch = ctk.CTkSwitch(
             b_row2,
-            text="Quét liên tiếp (Tự lưu vào Kho — bấm Space liên tục hoặc chọn nhiều ảnh cùng lúc)",
+            text="Tự lưu khi quét liên tiếp (Space)",
             progress_color=C_EMERALD,
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
         )
         self.slims_batch_auto_switch.pack(side="left")
+        self._slims_save_status = ctk.CTkLabel(b_row2, text="Chưa có phiếu", text_color=C_MUTED,
+                                               font=ctk.CTkFont("Segoe UI", 11, "bold"))
+        self._slims_save_status.pack(side="left", padx=14)
         self.slims_queue_lbl = ctk.CTkLabel(
             b_row2,
             text="Hàng đợi: 0 đang xử lý  •  Đã tự lưu: 0 cuốn",
@@ -3009,7 +3140,7 @@ class ModernBookSortApp(
         slims_cam_card.grid(row=0, column=0, sticky="ns", padx=(0, 8))
         sc_hdr = ctk.CTkFrame(slims_cam_card, fg_color="transparent")
         sc_hdr.pack(fill="x", padx=8, pady=(5, 2))
-        ctk.CTkLabel(sc_hdr, text="Camera trực tiếp", font=ctk.CTkFont("Segoe UI", 11, "bold"),
+        ctk.CTkLabel(sc_hdr, text="Camera", font=ctk.CTkFont("Segoe UI", 11, "bold"),
                      text_color=C_TEXT).pack(side="left")
         self._slims_cam_visible = True
         self._slims_cam_toggle_btn = ctk.CTkButton(
@@ -3020,9 +3151,10 @@ class ModernBookSortApp(
         self._slims_cam_toggle_btn.pack(side="right", padx=(6, 0))
         self.slims_cam_meta_lbl = ctk.CTkLabel(sc_hdr, text="0 FPS", font=ctk.CTkFont("Consolas", 10),
                                                text_color=C_MUTED)
-        self.slims_cam_meta_lbl.pack(side="right")
-        self._slims_blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), "#0B0E14"), size=(280, 165))
-        self.slims_cam_label = ctk.CTkLabel(slims_cam_card, text="", image=self._slims_blank_img, corner_radius=8)
+        self.slims_cam_meta_lbl.pack(side="right", padx=4)
+        self._slims_preview_size = (200, 112)
+        self._slims_blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), "#0B0E14"), size=self._slims_preview_size)
+        self.slims_cam_label = ctk.CTkLabel(slims_cam_card, text="Chờ hình mới", image=self._slims_blank_img, compound="center", corner_radius=8)
         self.slims_cam_label.pack(padx=6, pady=(0, 6))
 
         # Khung sửa nhanh đặt ngang cạnh Camera để chừa toàn bộ nửa dưới cho Phiếu SLiMS & Log
@@ -3047,18 +3179,19 @@ class ModernBookSortApp(
                                  font=ctk.CTkFont("Segoe UI", 11))
             ent_q.grid(row=r_i, column=c_i + 1, sticky="ew", padx=(0, 8), pady=4)
             self.slims_edit_vars[fk] = ent_q
+            ent_q.bind("<KeyRelease>", lambda _e: self._mark_slims_changed(), add="+")
 
         slims_hdr_row = ctk.CTkFrame(left, fg_color="transparent")
         slims_hdr_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(4, 2))
-        ctk.CTkLabel(slims_hdr_row, text="Phiếu biên mục SLiMS (37 trường) & Chuẩn Anh-Mỹ ISBD",
+        ctk.CTkLabel(slims_hdr_row, text="Phiếu SLiMS · 37 trường",
                      font=ctk.CTkFont("Segoe UI", 13, "bold"), text_color=C_TEXT).pack(side="left")
         ctk.CTkButton(
-            slims_hdr_row, text="Phóng to phiếu (Chụp báo cáo)", width=185, height=26, corner_radius=7,
+            slims_hdr_row, text="Mở toàn bộ phiếu", width=135, height=26, corner_radius=7,
             font=ctk.CTkFont("Segoe UI", 11, "bold"), fg_color=C_INDIGO, hover_color=C_INDIGO_H,
             command=self._open_slims_full_popup,
         ).pack(side="right")
         self.slims_badge_lbl = ctk.CTkLabel(
-            left, text="Chưa quét — bấm 'Quét Camera -> SLiMS' hoặc 'Chọn ảnh sách...'",
+            left, text="Chưa quét · Chọn ảnh sách hoặc kết nối camera.",
             font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=C_SKY, anchor="w", justify="left", wraplength=540
         )
         self.slims_badge_lbl.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 4))
@@ -3071,52 +3204,54 @@ class ModernBookSortApp(
         # Cột phải: Thống kê 19 Dãy theo Năm / Sổ ĐKTQ
         right = ctk.CTkFrame(page, fg_color=C_CARD, corner_radius=12, border_width=1, border_color=C_BORDER)
         right.grid(row=1, column=1, sticky="nsew", padx=(6, 12), pady=(0, 12))
-        right.grid_rowconfigure(2, weight=1)
+        right.grid_rowconfigure(3, weight=1)
         right.grid_columnconfigure(0, weight=1)
 
         rhdr = ctk.CTkFrame(right, fg_color="transparent")
         rhdr.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
-        ctk.CTkLabel(rhdr, text="Phân bổ 19 Dãy chuẩn (BBK) theo Năm",
+        ctk.CTkLabel(rhdr, text="Phân bổ 19 dãy · BBK",
                      font=ctk.CTkFont("Segoe UI", 13, "bold"), text_color=C_TEXT).pack(side="left")
         ctk.CTkButton(rhdr, text="Làm mới", width=72, height=28, corner_radius=8,
                       fg_color=C_SURFACE, hover_color=C_HOVER,
                       command=self._refresh_slims_19_rows).pack(side="right", padx=(6, 0))
         self.slims_src_seg = ctk.CTkSegmentedButton(
-            rhdr, values=["Hóa đơn", "Kho đã quét"], height=28,
+            right, values=["Hóa đơn", "Kho đã quét"], height=32, dynamic_resizing=False,
             fg_color=C_SURFACE, selected_color=C_INDIGO, selected_hover_color=C_INDIGO_H,
             command=lambda _v: self._refresh_slims_19_rows()
         )
         self.slims_src_seg.set("Hóa đơn")
-        self.slims_src_seg.pack(side="right")
+        self.slims_src_seg.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 4))
 
         self.slims_year_lbl = ctk.CTkLabel(right, text="Đang tải thống kê...",
                                            font=ctk.CTkFont("Segoe UI", 11), text_color=C_MUTED, anchor="w")
-        self.slims_year_lbl.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
+        self.slims_year_lbl.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 6))
 
         self.slims_19_box = ctk.CTkTextbox(right, font=ctk.CTkFont("Consolas", 11),
                                            fg_color=C_BG, text_color=C_TEXT, corner_radius=8)
-        self.slims_19_box.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        self.slims_19_box.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 12))
         self.slims_19_box.configure(state="disabled")
 
         self.slims_19_cards = ctk.CTkScrollableFrame(right, fg_color=C_BG, corner_radius=10)
         self.slims_19_cards.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
 
     def _slims_scan_camera(self):
-        frame, _ = self._get_frame()
-        if frame is None or getattr(frame, "size", 0) == 0:
-            messagebox.showwarning("Quét SLiMS", "Camera chưa sẵn sàng hoặc chưa có khung hình.")
-            return
-        self._run_slims_scan_async(frame.copy(), source_label="Camera trực tiếp", merge_with_last=False)
+        self._submit_slims_camera(False)
 
     def _slims_merge_camera(self):
-        if not isinstance(getattr(self, "_last_slims_info", None), dict):
-            self._slims_scan_camera()
+        self._submit_slims_camera(isinstance(getattr(self, "_last_slims_info", None), dict))
+
+    def _submit_slims_camera(self, merge):
+        if getattr(self, "_slims_inflight", 0) >= 8:
+            self._slims_state("Đang bận · chờ hàng đợi", C_AMBER)
             return
-        frame, _ = self._get_frame()
-        if frame is None or getattr(frame, "size", 0) == 0:
-            messagebox.showwarning("Bổ sung SLiMS", "Camera chưa sẵn sàng hoặc chưa có khung hình.")
+        frame, error = self._fresh_slims_frame()
+        if frame is None:
+            badge = getattr(self, "slims_badge_lbl", None)
+            if badge is not None:
+                badge.configure(text=error, text_color=C_AMBER)
             return
-        self._run_slims_scan_async(frame.copy(), source_label="Bổ sung Camera", merge_with_last=True)
+        self._run_slims_scan_async(frame, source_label="Bổ sung Camera" if merge else "Camera trực tiếp",
+                                   merge_with_last=merge)
 
     def _slims_scan_file(self):
         paths = filedialog.askopenfilenames(
@@ -3131,24 +3266,10 @@ class ModernBookSortApp(
                 self.slims_batch_auto_switch.select()
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:2886)", __name__, exc_info=True)
-        bad = []
-        for p in paths:
-            try:
-                data = np.fromfile(p, dtype=np.uint8)
-                img = cv2.imdecode(data, cv2.IMREAD_COLOR)
-            except Exception:
-                img = None
-            if img is None:
-                bad.append(os.path.basename(p))
-                continue
-            self._run_slims_scan_async(
-                img,
-                source_label=os.path.basename(p),
-                merge_with_last=False,
-                auto_save=multi or bool(getattr(self, "slims_batch_auto_switch", None) and self.slims_batch_auto_switch.get()),
-            )
-        if bad:
-            messagebox.showwarning("Quét SLiMS", f"Không đọc được {len(bad)} file ảnh: {', '.join(bad[:5])}")
+        auto = multi or bool(self.slims_batch_auto_switch.get())
+        for path in paths:
+            # Keep paths, not decoded images, in the executor queue.
+            self._run_slims_scan_async(path, source_label=os.path.basename(path), auto_save=auto)
 
     def _slims_merge_file(self):
         if not isinstance(getattr(self, "_last_slims_info", None), dict):
@@ -3160,15 +3281,24 @@ class ModernBookSortApp(
         )
         if not p:
             return
-        try:
-            data = np.fromfile(p, dtype=np.uint8)
-            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
-        except Exception:
-            img = None
-        if img is None:
-            messagebox.showerror("Bổ sung SLiMS", f"Không đọc được file ảnh:\n{p}")
-            return
-        self._run_slims_scan_async(img, source_label=f"Bổ sung: {os.path.basename(p)}", merge_with_last=True)
+        self._run_slims_scan_async(p, source_label=f"Bổ sung: {os.path.basename(p)}", merge_with_last=True)
+
+    def _lock_slims_form(self, busy):
+        self._slims_busy = busy
+        state = "disabled" if busy else "normal"
+        for entry in getattr(self, "slims_edit_vars", {}).values():
+            entry.configure(state=state)
+        if hasattr(self, "_slims_save_btn"):
+            self._slims_save_btn.configure(state=state)
+
+    def _slims_error(self, version, message):
+        self._slims_errors = getattr(self, "_slims_errors", 0) + 1
+        self.log_ai("[SLiMS] " + message)
+        if self._slims_version == version:
+            self._lock_slims_form(False)
+            self._slims_state("Lỗi · xem nhật ký", C_ROSE)
+            self.slims_badge_lbl.configure(text=self._station_excerpt(message, 135), text_color=C_ROSE)
+        self._update_slims_queue_label()
 
     def _update_slims_queue_label(self):
         lbl = getattr(self, "slims_queue_lbl", None)
@@ -3177,39 +3307,64 @@ class ModernBookSortApp(
         with self._slims_batch_lock:
             inf = self._slims_inflight
             svd = self._slims_batch_saved
-        col = C_AMBER if inf > 0 else (C_EMERALD if svd > 0 else C_MUTED)
-        lbl.configure(text=f"Hàng đợi: {inf} đang xử lý  •  Đã tự lưu: {svd} cuốn", text_color=col)
+        errors = getattr(self, "_slims_errors", 0)
+        col = C_ROSE if errors else C_AMBER if inf else C_EMERALD if svd else C_MUTED
+        lbl.configure(text=f"Đang xử lý {inf}   •   Đã tự lưu {svd}   •   Lỗi {errors}", text_color=col)
+
+    def _mark_slims_changed(self):
+        if getattr(self, "_last_slims_info", None):
+            self._slims_state("Chưa lưu thay đổi", C_AMBER)
+
+    def _slims_state(self, message, color, uid=None):
+        if uid and (getattr(self, "_last_slims_info", None) or {}).get("save_uid") != uid:
+            return
+        label = getattr(self, "_slims_save_status", None)
+        if label is not None:
+            label.configure(text=message, text_color=color)
 
     def _save_slims_info_to_db(self, info: dict) -> dict | None:
-        if not isinstance(info, dict) or not info.get("title") or getattr(self, "lib_db", None) is None:
+        if not isinstance(info, dict) or not info.get("title"):
             return None
         import library_digitization as ld
         import uuid
+        self.lib_db = getattr(self, "lib_db", None) or ldb.get_db()
         key = str(info.get("save_uid") or "").strip() or ("slims_" + uuid.uuid4().hex)
         info["save_uid"] = key
-        with self._slims_batch_lock:
-            existed = None
-            try:
-                existed = self.lib_db.get_book_by_save_op(key)
-            except Exception:
-                existed = None
+        with getattr(self, "_slims_write_lock", self._slims_batch_lock), self.lib_db.transaction(immediate=True):
+            existed = self.lib_db.get_book_by_save_op(key)
             if existed:
                 alloc = None
             else:
                 alloc = ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
-        saved = ld.save_slims_book_to_db(
-            self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_batch", copy_count=1, save_uid=key,
-        )
+            saved = ld.save_slims_book_to_db(
+                self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_batch", copy_count=1, save_uid=key,
+            )
         if alloc and alloc.get("dkcb_first"):
             info["dkcb_scanned"] = alloc["dkcb_first"]
+        info["_save_existing"] = bool(existed)
         return saved
 
     def _run_slims_scan_async(self, img_bgr, source_label: str = "", merge_with_last: bool = False, auto_save: bool | None = None):
+        if getattr(self, "_closing", False):
+            return
+        if merge_with_last and getattr(self, "_slims_busy", False):
+            self._slims_state("Chờ phiếu hiện tại", C_AMBER)
+            return
         eff_auto_save = (
             bool(auto_save)
             if auto_save is not None
             else (not merge_with_last and bool(getattr(self, "slims_batch_auto_switch", None) and self.slims_batch_auto_switch.get()))
         )
+        merge_snapshot = None
+        merge_snapshot_uid = ""
+        if merge_with_last and isinstance(getattr(self, "_last_slims_info", None), dict):
+            merge_base = self._last_slims_info
+            merge_snapshot = copy.deepcopy(merge_base)
+            merge_snapshot_uid = str(merge_snapshot.get("save_uid") or "").strip()
+        self._slims_version = getattr(self, "_slims_version", 0) + 1
+        version = self._slims_version
+        self._lock_slims_form(True)
+        self._slims_state("Đang nhận dạng…", C_AMBER)
         with self._slims_batch_lock:
             self._slims_inflight += 1
             cur_inf = self._slims_inflight
@@ -3224,6 +3379,14 @@ class ModernBookSortApp(
             try:
                 import library_digitization as ld
                 import slims_exporter as sx
+                if isinstance(img_bgr, (str, os.PathLike)):
+                    raw = np.fromfile(img_bgr, dtype=np.uint8)
+                    image = cv2.imdecode(raw, cv2.IMREAD_COLOR) if raw.size else None
+                    del raw
+                    if image is None:
+                        raise ValueError("Không đọc được tệp ảnh")
+                else:
+                    image = img_bgr
                 bm = ld.InvoiceBatchManager(core.BASE_DIR)
                 st = bm.get_state()
                 cfg = gv.load_app_config()
@@ -3274,13 +3437,20 @@ class ModernBookSortApp(
                         return None
                     return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=5.5)
 
+                import uuid
+                scan_uid = "slims_" + uuid.uuid4().hex
+
                 def _on_partial_cb(p_info):
                     if merge_with_last:
                         return
-                    self.ui_q.put(("call", lambda p=p_info: self._render_slims_result(p, f"{source_label} · Pha 1 (đang bổ sung...)")))
+                    title = self._station_excerpt(p_info.get("title") or source_label, 70)
+                    def preview():
+                        if self._slims_version == version and self._slims_busy:
+                            self.slims_badge_lbl.configure(text=f"{title} · Đang bổ sung thông tin…", text_color=C_AMBER)
+                    self.ui_q.put(("call", preview))
 
                 info = ld.digitize_book_image(
-                    img_bgr=img_bgr,
+                    img_bgr=image,
                     lookup_fn=_lookup_cb,
                     invoice_items=st.get("items"),
                     invoice_header=st.get("header"),
@@ -3294,49 +3464,81 @@ class ModernBookSortApp(
                     on_partial=_on_partial_cb,
                     local_ocr_fn=_local_ocr_cb if not merge_with_last else None,
                 )
-                if merge_with_last and isinstance(getattr(self, "_last_slims_info", None), dict):
-                    prev_uid = str(self._last_slims_info.get("save_uid") or "").strip()
+                if merge_with_last and merge_snapshot is not None:
                     info = ld.merge_slims_scans(
-                        self._last_slims_info,
+                        merge_snapshot,
                         info,
                         so_so_dktq=str(st.get("so_so_dktq") or "01/NH26-27"),
                         copy_count=1,
                     )
-                    if prev_uid:
-                        info["save_uid"] = prev_uid
-                if not info.get("save_uid"):
-                    import uuid as _uuid
-                    info["save_uid"] = "slims_" + _uuid.uuid4().hex
+                    if merge_snapshot_uid:
+                        info["save_uid"] = merge_snapshot_uid
+                if not merge_with_last or not info.get("save_uid"):
+                    info["save_uid"] = scan_uid
                 saved_auto = None
                 if eff_auto_save and not merge_with_last and info.get("title"):
-                    saved_auto = self._save_slims_info_to_db(info)
-                    if saved_auto is not None:
+                    def saving():
+                        if self._slims_version == version:
+                            self._slims_state("Đang lưu…", C_AMBER)
+                    self.ui_q.put(("call", saving))
+                    try:
+                        saved_auto = self._save_slims_info_to_db(info)
+                    except Exception as exc:
+                        info["_save_error"] = str(exc)
+                    if saved_auto is not None and not info.get("_save_existing"):
                         with self._slims_batch_lock:
                             self._slims_batch_saved += 1
+                if eff_auto_save and not merge_with_last and not info.get("title"):
+                    info["_save_error"] = "Thiếu nhan đề · kiểm tra ảnh"
                 elap_s = round(time.perf_counter() - t0, 1)
                 lbl_out = f"{source_label} · {elap_s}s" + (" · ĐÃ TỰ LƯU" if saved_auto else "")
 
                 def _finish_ui():
-                    self._render_slims_result(info, lbl_out)
                     if saved_auto is not None:
-                        self._refresh_slims_19_rows()
+                        self._debounce_ui("slims_report", 250, self._refresh_slims_19_rows)
+                    if self._slims_version != version:
+                        if info.get("_save_error"):
+                            self._slims_error(version, f"{source_label} · {info['_save_error']}")
+                        elif saved_auto is None:
+                            self.log_ai(f"[SLiMS] {source_label} · Phiếu trước chưa lưu, hiện đã chuyển lượt")
+                        return
+                    self._lock_slims_form(False)
+                    if merge_with_last and merge_snapshot is not None:
+                        cur_last = getattr(self, "_last_slims_info", None)
+                        if merge_snapshot_uid:
+                            stale = not isinstance(cur_last, dict) or str(cur_last.get("save_uid") or "").strip() != merge_snapshot_uid
+                        else:
+                            stale = cur_last is not merge_base
+                        if stale:
+                            self.slims_badge_lbl.configure(
+                                text=f"Đã bỏ qua kết quả bổ sung ({source_label}) vì bạn đã chuyển sang sách khác. Hãy bổ sung lại nếu cần.",
+                                text_color=C_AMBER,
+                            )
+                            self._update_slims_queue_label()
+                            return
+                    self._render_slims_result(info, lbl_out)
+                    if info.get("_save_error"):
+                        self._slims_error(version, f"{source_label} · Lỗi lưu: {info.pop('_save_error')}")
+                        self._slims_state("Lưu lỗi · thử lại", C_ROSE)
+                    elif saved_auto is not None:
+                        self._slims_state("Đã cập nhật · không tạo trùng" if info.get("_save_existing") else "Đã tự lưu", C_EMERALD)
                     self._update_slims_queue_label()
 
                 self.ui_q.put(("call", _finish_ui))
             except Exception as exc:
-                msg = str(exc)
-                self.ui_q.put(("call", lambda m=msg: self.slims_badge_lbl.configure(text=f"Lỗi phân tích: {m}", text_color=C_ROSE)))
+                msg = f"{source_label} · Lỗi phân tích: {exc}"
+                self.ui_q.put(("call", lambda m=msg: self._slims_error(version, m)))
             finally:
                 with self._slims_batch_lock:
                     self._slims_inflight = max(0, self._slims_inflight - 1)
                 self.ui_q.put(("call", self._update_slims_queue_label))
 
         try:
-            from booksort.vision.slims_bg_worker import get_slims_bg_pool
-            if not get_slims_bg_pool().submit_callable(_worker):
-                threading.Thread(target=_worker, daemon=True).start()
-        except Exception:
-            threading.Thread(target=_worker, daemon=True).start()
+            self._slims_jobs.submit(_worker)
+        except RuntimeError as exc:
+            with self._slims_batch_lock:
+                self._slims_inflight -= 1
+            self._slims_error(version, f"{source_label} · Không xếp được việc: {exc}")
 
     def _slims_upload_voucher(self):
         p = filedialog.askopenfilename(
@@ -3362,6 +3564,7 @@ class ModernBookSortApp(
 
     def _render_slims_result(self, info: dict, source_label: str = ""):
         self._last_slims_info = info
+        self._slims_state("Chưa lưu thay đổi", C_AMBER)
         b13 = info.get("standard_bin_13") or {}
         r19 = info.get("standard_row_19") or {}
         sz_cls = info.get("book_size_class") or {}
@@ -3418,17 +3621,18 @@ class ModernBookSortApp(
         self._slims_cam_visible = vis
         if vis:
             self.slims_cam_label.pack(padx=8, pady=(0, 6))
-            self._slims_cam_toggle_btn.configure(text="Thu gọn Camera")
+            self._slims_cam_toggle_btn.configure(text="Thu gọn")
+            self._last_preview_fid = -1
         else:
             self.slims_cam_label.pack_forget()
-            self._slims_cam_toggle_btn.configure(text="Hiện Camera")
+            self._slims_cam_toggle_btn.configure(text="Hiện")
 
     def _open_slims_full_popup(self):
         info = getattr(self, "_last_slims_info", None)
         if not isinstance(info, dict):
             messagebox.showinfo("Phiếu SLiMS", "Chưa có dữ liệu sách nào được quét. Hãy quét sách trước khi phóng to.")
             return
-        win = ctk.CTkToplevel(self)
+        win = ctk.CTkToplevel(self.root)
         win.title(f"Phiếu biên mục SLiMS 37 trường — {info.get('title') or 'Sách vừa quét'}")
         win.geometry("1040x760")
         win.configure(fg_color=C_BG)
@@ -3444,11 +3648,11 @@ class ModernBookSortApp(
             text_color=C_EMERALD,
             anchor="w",
         ).pack(fill="x", padx=14, pady=(10, 4))
-        b13 = info.get("bin_13") or {}
-        r19 = info.get("row_19") or {}
+        b13 = info.get("standard_bin_13") or {}
+        r19 = info.get("standard_row_19") or {}
         ctk.CTkLabel(
             hdr,
-            text=f"{b13.get('code', '')} {b13.get('name', '')}  |  {r19.get('code', '')} {r19.get('name', '')}  |  Tác giả: {info.get('author') or '—'}  |  NXB: {info.get('publisher') or '—'}",
+            text=f"{b13.get('label', '')}  |  {r19.get('label', '')}  |  Tác giả: {info.get('author') or '—'}  |  NXB: {info.get('publisher') or '—'}",
             font=ctk.CTkFont("Segoe UI", 12),
             text_color=C_TEXT,
             anchor="w",
@@ -3484,6 +3688,8 @@ class ModernBookSortApp(
         right_box.configure(state="disabled")
 
     def _slims_save_last(self):
+        if getattr(self, "_slims_busy", False):
+            return
         info = getattr(self, "_last_slims_info", None)
         if not isinstance(info, dict):
             messagebox.showwarning("Lưu vào Kho", "Chưa có kết quả quét sách hợp lệ để lưu.")
@@ -3500,41 +3706,48 @@ class ModernBookSortApp(
         if not info.get("title"):
             messagebox.showwarning("Lưu vào Kho", "Chưa có Nhan đề (Tên sách) hợp lệ để lưu.")
             return
-        if getattr(self, "lib_db", None) is None:
-            messagebox.showerror("Lưu vào Kho", "Chưa kết nối được cơ sở dữ liệu thư viện.")
-            return
+        self._slims_state("Đang lưu…", C_AMBER)
+        if hasattr(self, "_slims_save_status"):
+            self._slims_save_status.update_idletasks()
         try:
+            self.lib_db = getattr(self, "lib_db", None) or ldb.get_db()
             import library_digitization as ld
             import uuid
             key = str(info.get("save_uid") or "").strip() or ("slims_" + uuid.uuid4().hex)
             info["save_uid"] = key
-            with self._slims_batch_lock:
-                existed = None
-                try:
-                    existed = self.lib_db.get_book_by_save_op(key)
-                except Exception:
-                    existed = None
+            with getattr(self, "_slims_write_lock", self._slims_batch_lock), self.lib_db.transaction(immediate=True):
+                existed = self.lib_db.get_book_by_save_op(key)
                 alloc = None if existed else ld.InvoiceBatchManager(core.BASE_DIR).allocate_dkcb_range(1)
-            saved = ld.save_slims_book_to_db(
-                self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_scan", copy_count=1, save_uid=key,
-            )
+                saved = ld.save_slims_book_to_db(
+                    self.lib_db, info, dkcb_alloc=alloc, source="desktop_slims_scan", copy_count=1, save_uid=key,
+                )
             if alloc and alloc.get("dkcb_first"):
                 info["dkcb_scanned"] = alloc["dkcb_first"]
+        except Exception as e:
+            self._slims_state("Lưu lỗi · thử lại", C_ROSE)
+            messagebox.showerror("Lỗi lưu Kho", str(e))
+            return
+        self._slims_state("Đã cập nhật · không tạo trùng" if existed else "Đã lưu", C_EMERALD)
+        try:
             self._refresh_slims_19_rows()
             if existed:
                 messagebox.showinfo("Đã cập nhật", f"Lượt quét này đã lưu trước đó — cập nhật '{info['title']}' (ID #{saved.get('id')}), không tạo bản mới.")
             else:
                 messagebox.showinfo("Đã lưu", f"Đã lưu '{info['title']}' (ĐKCB {alloc['dkcb_first']}, ID #{saved.get('id')}).")
         except Exception as e:
-            messagebox.showerror("Lỗi lưu Kho", str(e))
+            messagebox.showwarning("Đã lưu · lỗi hiển thị", str(e))
 
-    def _get_slims_rows_for_export(self):
+    def _slims_source(self):
+        return self.slims_src_seg.get() if hasattr(self, "slims_src_seg") else "Hóa đơn"
+
+    def _get_slims_rows_for_export(self, source=None):
         import library_digitization as ld
         import slims_exporter as sx
         st = ld.InvoiceBatchManager(core.BASE_DIR).get_state()
         hdr_eff = {**(st.get("header") or {}), "so_so_dktq": str(st.get("so_so_dktq") or "01/NH26-27")}
-        use_db = (self.slims_src_seg.get() == "Kho đã quét") if hasattr(self, "slims_src_seg") else False
-        if use_db and getattr(self, "lib_db", None) is not None:
+        use_db = (source or self._slims_source()) == "Kho đã quét"
+        if use_db:
+            self.lib_db = getattr(self, "lib_db", None) or ldb.get_db()
             return sx.build_slims_from_db(
                 self.lib_db,
                 invoice_items=st.get("items"),
@@ -3546,14 +3759,15 @@ class ModernBookSortApp(
     def _refresh_slims_19_rows(self):
         try:
             import library_standards as lstd
-            biblio_rows, _ = self._get_slims_rows_for_export()
+            biblio_rows, copies = self._get_slims_rows_for_export()
             rep = lstd.build_yearly_19_row_report(biblio_rows)
             yr_parts = [
                 f"{y['import_year']} ({y['school_year']}): {y['titles_count']} đầu / {y['copies_count']} bản ({y['total_amount_vnd']:,} đ)"
                 for y in rep.get("by_year", [])
             ]
-            self.slims_year_lbl.configure(text=" | ".join(yr_parts) if yr_parts else "Chưa có dữ liệu theo năm.")
+            self.slims_year_lbl.configure(text=f"Xuất từ {self._slims_source()}  ·  {len(biblio_rows)} đầu  ·  {len(copies)} bản")
             lines = [f"{'Mã':4} {'BBK':5} {'Tên dãy phân loại':40} {'Đầu':>4} {'Bản':>6}"]
+            lines = yr_parts + lines
             lines.append("-" * 64)
             for r in rep.get("by_19_rows", []):
                 nm = r["name"][:38]
@@ -3619,64 +3833,68 @@ class ModernBookSortApp(
 
     def _slims_export_xlsx(self):
         import slims_exporter as sx
+        source = self._slims_source()
         p = filedialog.asksaveasfilename(
-            title="Lưu báo cáo SLiMS + 19 dãy theo năm (.xlsx)",
+            title=f"{source} · Lưu báo cáo SLiMS + 19 dãy theo năm (.xlsx)",
             defaultextension=".xlsx",
             initialfile="SLiMS_BaoCao_19Day_TheoNam.xlsx",
             filetypes=[("Excel Workbook", "*.xlsx")],
         )
         if not p:
             return
-        biblio_rows, dkcb_rows = self._get_slims_rows_for_export()
+        biblio_rows, dkcb_rows = self._get_slims_rows_for_export(source)
         data = sx.export_slims_xlsx_bytes(biblio_rows, dkcb_rows, include_19_row_sheet=True)
         self._write_slims_export_file(p, data, "Xuất Excel SLiMS", f"Đã lưu file Excel 3 sheet:\n{p}")
 
     def _slims_export_maubmmoi_xlsx(self):
         import slims_exporter as sx
+        source = self._slims_source()
         p = filedialog.asksaveasfilename(
-            title="Lưu bảng liệt kê 31 cột mẫu MAUBMMOI (.xlsx)",
+            title=f"{source} · Lưu bảng liệt kê 31 cột mẫu MAUBMMOI (.xlsx)",
             defaultextension=".xlsx",
             initialfile="MAUBMMOI_BangLietKeSach_31Cot.xlsx",
             filetypes=[("Excel Workbook", "*.xlsx")],
         )
         if not p:
             return
-        biblio_rows, _ = self._get_slims_rows_for_export()
+        biblio_rows, _ = self._get_slims_rows_for_export(source)
         data = sx.export_maubmmoi_xlsx_bytes(biblio_rows)
         self._write_slims_export_file(p, data, "Xuất Mẫu 31 cột", f"Đã lưu {len(biblio_rows)} đầu sách theo mẫu MAUBMMOI:\n{p}")
 
     def _slims_export_marc21(self):
         import library_standards as lstd
+        source = self._slims_source()
         p = filedialog.asksaveasfilename(
-            title="Lưu file chuẩn MARC21 (.mrk)",
+            title=f"{source} · Lưu file chuẩn MARC21 (.mrk)",
             defaultextension=".mrk",
             initialfile="booksort_marc21.mrk",
             filetypes=[("MARC21 Text", "*.mrk"), ("Text", "*.txt")],
         )
         if not p:
             return
-        biblio_rows, _ = self._get_slims_rows_for_export()
+        biblio_rows, _ = self._get_slims_rows_for_export(source)
         data = lstd.export_marc21_bytes(biblio_rows)
         self._write_slims_export_file(p, data, "Xuất MARC21", f"Đã lưu {len(biblio_rows)} biểu ghi MARC21:\n{p}")
 
     def _slims_export_labels_pdf(self):
         import library_digitization as ld
+        source = self._slims_source()
         p = filedialog.asksaveasfilename(
-            title="Lưu Nhãn gáy & Mã vạch ĐKCB (.pdf)",
+            title=f"{source} · Lưu Nhãn gáy & Mã vạch ĐKCB (.pdf)",
             defaultextension=".pdf",
             initialfile="NhanGay_MaVach_SLiMS.pdf",
             filetypes=[("PDF Document", "*.pdf")],
         )
         if not p:
             return
-        _, dkcb_rows = self._get_slims_rows_for_export()
+        _, dkcb_rows = self._get_slims_rows_for_export(source)
         pdf_bytes = ld.generate_spine_labels_pdf(dkcb_rows[:120])
         self._write_slims_export_file(p, pdf_bytes, "In Nhãn gáy PDF", f"Đã tạo file PDF nhãn gáy:\n{p}", open_file=True)
 
     # ============================ ĐIỀU HƯỚNG & SỰ KIỆN UI ============================
     def _switch_page(self, key):
         self._active_page = key
-        titles = {"operate": "Vận hành", "hardware": "Phần cứng",
+        titles = {"operate": "Vận hành", "monitor": "Giám sát", "hardware": "Phần cứng",
                   "ai": "AI & Dạy học", "inventory": "Kiểm kê",
                   "slims": "Số hóa & SLiMS"}
         self.page_title_lbl.configure(text=titles.get(key, "Vận hành"))
@@ -3713,6 +3931,8 @@ class ModernBookSortApp(
                     self.ref_btn_scan.pack_forget()
         if key == "operate":
             self._last_preview_fid = -1
+        elif key == "monitor":
+            self.pages[key].refresh(self, time.monotonic())
         elif key == "inventory":
             self._refresh_inventory()
         elif key == "slims":
@@ -3731,19 +3951,54 @@ class ModernBookSortApp(
         def _on_op():
             return getattr(self, "_active_page", "operate") == "operate"
 
-        self.root.bind(
-            "<space>",
-            lambda e: None if _is_typing(e, block_btn=True) else (
-                self.manual_scan() if _on_op() else (self._slims_scan_camera() if getattr(self, "_active_page", "") == "slims" else None)
-            ),
-        )
-        self.root.bind("<Return>", lambda e: None if (_is_typing(e) or not _on_op()) else self.label_last(None))
-        self.root.bind("1", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("M1R"))
-        self.root.bind("2", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("M2R"))
-        self.root.bind("p", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("MPASS"))
-        self.root.bind("P", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("MPASS"))
-        self.root.bind("r", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("REJECT_REV"))
-        self.root.bind("R", lambda e: None if (_is_typing(e) or not _on_op()) else self.send_cmd("REJECT_REV"))
+        held = set()
+
+        def release(e):
+            held.discard(str(e.keysym).lower())
+
+        def dispatch(e, key):
+            if _is_typing(e, block_btn=True) or getattr(e, "state", 0) & 0x000C:
+                return
+            token = str(e.keysym).lower()
+            if token in held:
+                return "break"
+            held.add(token)
+            if key == "space":
+                if _on_op():
+                    self._ui_manual_scan()
+                elif self._active_page == "slims":
+                    self._slims_scan_camera()
+            elif _on_op():
+                if key == "return":
+                    self.label_last(None)
+                else:
+                    self._manual_route({"1": "M1R", "2": "M2R", "p": "MPASS", "r": "REJECT_REV"}[key])
+            return "break"
+
+        self.root.bind("<KeyRelease>", release, add="+")
+        self.root.bind("<FocusOut>", lambda _e: held.clear(), add="+")
+        for sequence in ("1", "2", "p", "P", "r", "R", "<space>", "<Return>"):
+            self.root.bind(sequence, lambda e, key=sequence.strip("<>").lower(): dispatch(e, key))
+
+    def _manual_route(self, command):
+        if (not getattr(self, "_station_connected", False) or self._operator_locked()
+                or getattr(self, "_active_page", "") not in ("operate", "hardware")):
+            return False
+        # Manual routes have different firmware semantics from automatic FIFO jobs.
+        if command == "M1R":
+            return self.send_cmd("M1R") is not False
+        if command == "M2R":
+            return self.send_cmd("M2R") is not False
+        if command == "MPASS":
+            return self.send_cmd("MPASS") is not False
+        if command in ("REJECT_REV", "CONV_REV"):
+            return self.send_cmd(command) is not False
+        return False
+
+    def _ui_manual_scan(self):
+        if (self._active_page == "operate" and not self._operator_locked()
+                and self._camera_is_live(time.monotonic())):
+            self.manual_scan()
 
     @staticmethod
     def _short_bin_name(raw_name: str, fallback: str) -> str:
@@ -3759,7 +4014,8 @@ class ModernBookSortApp(
     def _update_bin_button_labels(self):
         b = self.current_bins
         if getattr(self, "active_mode", "mode1") == "mode6" and hasattr(core, "normalize_class_quota_rules"):
-            cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+            with getattr(self, "_quota_lock", nullcontext()):
+                cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
             bc = cr.get("bin_classes") or {}
             c1 = bc.get("1R") or cr["active_class"]
             c2 = bc.get("2R") or cr["active_class"]
@@ -3888,6 +4144,20 @@ class ModernBookSortApp(
         self._save_config()
         self.log_ai(f"[ROI] Đã đặt Vùng Quét Trạm 1: {val}")
 
+    def _filter_hardware_report(self, payload):
+        info = dict(payload) if isinstance(payload, dict) else {}
+        editing = getattr(self, "_debounce_jobs", {})
+        recently_sent = getattr(self, "_setting_guard_until", {})
+        now = time.monotonic()
+        for key, field in (("conveyor_speed", "spd"), ("reject_rev_ms", "rej"),
+                           ("sweep_hold", "sweep"), ("sensor_debounce_ms", "flt"),
+                           ("s1_delay_ms", "sdly"), ("s2_delay_ms", "sdly")):
+            if key in editing or now < recently_sent.get(key, 0):
+                info.pop(field, None)
+        if any(key.startswith("ang_") for key in editing):
+            info.pop("limits", None)
+        return info
+
     def _debounce_ui(self, key: str, delay_ms: int, fn):
         jobs = getattr(self, "_debounce_jobs", None)
         if jobs is None:
@@ -3903,7 +4173,12 @@ class ModernBookSortApp(
                 root.after_cancel(old)
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:3570)", __name__, exc_info=True)
-        jobs[key] = root.after(delay_ms, lambda: (jobs.pop(key, None), fn()))
+        def commit():
+            jobs.pop(key, None)
+            self.__dict__.setdefault("_setting_guard_until", {})[key] = time.monotonic() + .5
+            fn()
+
+        jobs[key] = root.after(delay_ms, commit)
 
     def _on_delay_slider(self, val):
         ms = int(round(val))
@@ -4190,65 +4465,361 @@ class ModernBookSortApp(
         except Exception:
             threading.Thread(target=_worker, daemon=True).start()
 
+    @staticmethod
+    def _station_excerpt(value, limit):
+        line = " ".join(str(value or "").split())
+        return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+
+    def _size_station_preview(self, event):
+        scale = self.refined_cam_label._get_widget_scaling()
+        width = max(16, int(min(event.width, event.height * 16 / 9) / scale))
+        size = (width, max(1, min(round(width * 9 / 16), int(event.height / scale))))
+        if size == getattr(self, "_station_image_size", None):
+            return
+        self._station_image_size = size
+        if getattr(self, "_station_camera_state", None) != "live":
+            self._ref_blank_img.configure(size=size)
+        self._last_preview_fid = -1
+
+    def _update_station_camera(self, now):
+        stamp = self.latest_frame_ts or 0
+        live = self._camera_is_live(now)
+        state = "live" if live else ("stale" if self.cam_run and stamp else "off")
+        if state == getattr(self, "_station_camera_state", None):
+            return
+        self._station_camera_state = state
+        if live:
+            self._camera_hint.place_forget()
+        else:
+            self._camera_heading.configure(text="Camera ngừng cập nhật" if state == "stale" else "Chưa có hình từ camera")
+            self._camera_hint.place(relwidth=1, relheight=1)
+            self._camera_hint.lift()
+        self._sync_scan_buttons()
+        if hasattr(self, "_slims_camera_btn"):
+            for btn in (self._slims_camera_btn, self._slims_add_btn):
+                btn.configure(state="normal" if live else "disabled")
+            self.slims_cam_label.configure(text="" if live else "Chờ hình mới")
+            if not live:
+                self.slims_cam_label.configure(image=self._slims_blank_img)
+                self._cur_slims_cam_img = None
+            self._last_preview_fid = -1
+
+    def _sync_scan_buttons(self):
+        enabled = getattr(self, "_station_camera_state", "") == "live" and not self._operator_locked()
+        if hasattr(self, "btn_scan_top"):
+            self.btn_scan_top.configure(state="normal" if enabled else "disabled")
+        if hasattr(self, "ref_btn_scan"):
+            self.ref_btn_scan.configure(state="normal" if enabled else "disabled",
+                                        fg_color=C_INDIGO if enabled else C_SURFACE, text_color_disabled=C_MUTED)
+
+    def _update_station_conveyor(self, connected, running):
+        with self._operator_lock():
+            pending = getattr(self, "_operator_pending", None)
+            uncertain = getattr(self, "_operator_uncertain", False)
+            fault = getattr(self, "_operator_fault", False)
+            can_route = connected and not self._operator_locked()
+        stop = bool(running or pending or uncertain or fault)
+        if hasattr(self, "ref_esp_pill"):
+            label = ("Chưa nối" if not connected else "Lỗi" if fault else "Chờ chạy" if pending and pending[0]
+                     else "Chờ dừng" if pending else "Chờ tin" if uncertain else "Đã nối")
+            self.ref_esp_pill.configure(text="ESP32 · " + label,
+                                        text_color=C_MUTED if not connected else C_ROSE if fault else
+                                        C_AMBER if pending or uncertain else C_EMERALD)
+        for key in ("ref_btn_conv", "btn_conv_top"):
+            btn = getattr(self, key, None)
+            if btn is not None:
+                btn.configure(state="normal" if (connected or running) and (stop or can_route) else "disabled",
+                              text="Dừng băng tải" if stop else "Chạy băng tải",
+                              command=self._ui_conv_off if stop else self.toggle_conveyor,
+                              text_color="#FFFFFF" if stop else "#112019",
+                              fg_color=C_ROSE if stop else (C_EMERALD if connected else C_SURFACE),
+                              hover_color=C_ROSE_H if stop else C_EMERALD_H)
+        for key in ("btn_1r", "btn_2r", "btn_pass", "btn_rev", "btn_hw_reverse", "btn_hw_reject"):
+            if hasattr(self, key):
+                getattr(self, key).configure(state="normal" if can_route else "disabled")
+        if hasattr(self, "btn_hw_conv_on"):
+            self.btn_hw_conv_on.configure(state="normal" if can_route and not running else "disabled")
+        if hasattr(self, "btn_hw_conv_off"):
+            self.btn_hw_conv_off.configure(state="normal" if connected or running else "disabled")
+        for button in getattr(self, "_station_manual_buttons", []):
+            button.configure(state="normal" if can_route else "disabled")
+        self._sync_scan_buttons()
+
     def _render_refined_recent_list(self):
         box = getattr(self, "_refined_recent_list", None)
         if box is None:
             return
-        for ch in box.winfo_children():
-            ch.destroy()
-        items = list(getattr(self, "_refined_recent_items", []) or [])
+        items = getattr(self, "_refined_recent_items", [])
         if not items:
-            ctk.CTkLabel(
-                box,
-                text="Sẵn sàng đón cuốn sách đầu tiên...",
-                font=ctk.CTkFont("Segoe UI", 13),
-                text_color=C_MUTED,
-                anchor="w",
-            ).pack(fill="x", pady=12)
-            return
-        for title_txt, bin_lbl, col in items:
-            row = ctk.CTkFrame(box, fg_color=C_SURFACE, corner_radius=12)
-            row.pack(fill="x", pady=4)
-            ctk.CTkLabel(
-                row,
-                text=title_txt,
-                font=ctk.CTkFont("Segoe UI", 13, "bold"),
-                text_color=C_TEXT,
-                anchor="w",
-            ).pack(side="left", fill="x", expand=True, padx=(12, 8), pady=10)
-            ctk.CTkLabel(
-                row,
-                text=bin_lbl,
-                font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                fg_color=col,
-                text_color="#FFFFFF",
-                corner_radius=8,
-                padx=10,
-                pady=3,
-            ).pack(side="right", padx=(0, 10), pady=8)
+            if not hasattr(self, "_recent_placeholder"):
+                self._recent_placeholder = ctk.CTkLabel(
+                    box, text="Lịch sử sẽ hiện sau lần quét đầu tiên.",
+                    font=ctk.CTkFont("Segoe UI", 13), text_color=C_MUTED, anchor="w")
+            self._recent_placeholder.pack(fill="x", pady=12)
+        elif hasattr(self, "_recent_placeholder"):
+            self._recent_placeholder.pack_forget()
+        rows = self.__dict__.setdefault("_recent_rows", [])
+        for i, scan in enumerate(items):
+            route = scan.get("feedback") or scan["bin"]
+            title = self._station_excerpt(scan.get("text"), 25) or "Chưa đọc được tên"
+            name = {"REJECT": "Trả lại", "STOP": "Dừng"}.get(route, route)
+            mark = ""
+            if scan.get("feedback"):
+                mark = "Đúng " if route == scan["bin"] else "Đã sửa "
+            if i == len(rows):
+                rows.append(ctk.CTkButton(box, anchor="w", corner_radius=8, height=28,
+                                          font=ctk.CTkFont("Segoe UI", 12), text_color=C_TEXT,
+                                          hover_color="#493C29"))
+            row = rows[i]
+            row.configure(text=f"{mark}#{scan['id']}   {title}   ·   {name}",
+                          fg_color=C_HOVER if scan is self._displayed_scan else C_SURFACE,
+                          command=lambda selected=scan: self._review_scan(selected))
+            if not row.winfo_manager():
+                row.pack(fill="x", pady=1)
+        for row in rows[len(items):]:
+            row.pack_forget()
 
-    def _push_refined_recent(self, s: dict):
-        if not isinstance(s, dict):
+    def _push_refined_recent(self, scan):
+        if scan.get("bin") != "EMPTY":
+            items = getattr(self, "_refined_recent_items", [])
+            for old in items:
+                if old["id"] == scan["id"] and old.get("feedback"):
+                    scan["feedback"] = old["feedback"]
+                    break
+            self._refined_recent_items = [scan] + [item for item in items if item["id"] != scan["id"]][:4]
+
+    def _review_scan(self, scan):
+        self._review_pinned = True
+        self._refresh_operator_controls()
+        latest = getattr(self, "_latest_result", None)
+        self._follow_latest.configure(text=f"Về #{latest['id']}" if latest else "Về mới nhất", state="normal")
+        self._display_result(scan)
+
+    def _resume_live_result(self):
+        self._review_pinned = False
+        self._refresh_operator_controls()
+        self._follow_latest.configure(text="Đang theo dõi", state="disabled")
+        if self._latest_result is not None:
+            self._display_result(self._latest_result)
+
+    def _show_feedback_state(self):
+        if not hasattr(self, "_feedback_header"):
             return
-        b = str(s.get("bin") or "").strip().upper()
-        if b == "EMPTY":
-            return
-        raw_t = str(s.get("text") or "").strip()
-        title_txt = (core.canonicalize_ocr_title(raw_t) if raw_t else "") or "(Không đọc thấy chữ)"
-        if len(title_txt) > 36:
-            title_txt = title_txt[:33] + "..."
-        if b == "REJECT":
-            bin_lbl, col = "Đi lùi", C_ROSE
-        elif b == "STOP":
-            bin_lbl, col = "Dừng", C_ROSE
-        else:
-            b_name = self.current_bins.get(b, (b or "Ngăn", ""))[0]
-            bin_lbl = str(b_name or b)
-            col = C_SKY if b == "1R" else (C_AMBER if b == "2R" else C_EMERALD)
-        items = list(getattr(self, "_refined_recent_items", []) or [])
-        items.insert(0, (title_txt, bin_lbl, col))
-        self._refined_recent_items = items[:5]
+        scan = self._displayed_scan
+        code = scan.get("feedback") if scan else None
+        prompt = f"Chỉ sửa nhãn #{scan['id']} · không gạt sách" if scan else "Chưa có lượt"
+        if scan and scan["bin"] == "EMPTY":
+            prompt = "Trống · không ghi nhãn"
+        self._feedback_header.configure(text=f"Đã xác nhận #{scan['id']}  ·  {code}" if code else prompt,
+                                        text_color=C_EMERALD if code else C_MUTED)
         self._render_refined_recent_list()
+
+    def _detail_text(self, scan):
+        raw = str(scan.get("text") or "").strip()
+        title = core.canonicalize_ocr_title(raw) if raw else ""
+        lines = [title or "Chưa đọc được tên", "",
+                 f"Ngăn đề xuất    {scan.get('bin_name') or scan['bin']}  [{scan['bin']}]",
+                 f"Trạng thái    {self._route_text(scan)}",
+                 f"Nhãn xác nhận    {scan.get('feedback') or 'Chưa có'}",
+                 f"Phương pháp    {scan.get('via') or '—'}",
+                 f"Tin cậy    {scan.get('conf', 0):.0%}",
+                 f"Thời gian xử lý    {scan.get('t_cmd', 0)} ms"]
+        if scan.get("ocr_ms") is not None:
+            lines.append(f"OCR nội bộ    {scan['ocr_ms']} ms")
+        if scan.get("note"):
+            lines.extend(["", "Ghi chú", str(scan["note"])])
+        if raw and raw != title:
+            lines.extend(["", "Văn bản gốc", raw])
+        return "\n".join(lines)
+
+    def _open_result_detail(self):
+        scan = self._displayed_scan
+        if not scan:
+            return
+        previous = getattr(self, "_detail_window", None)
+        if previous and previous.winfo_exists():
+            previous.destroy()
+        window = self._detail_window = ctk.CTkToplevel(self.root, fg_color=C_CARD)
+        window.title(f"BookSort AI · Lượt #{scan['id']}")
+        window.geometry("460x360")
+        window.transient(self.root)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        ctk.CTkLabel(window, text=f"Lượt #{scan['id']}   ·   Thông tin tại lúc mở",
+                     text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 15, "bold"),
+                     anchor="w").pack(fill="x", padx=16, pady=(12, 4))
+        content = ctk.CTkTextbox(window, wrap="word", fg_color=C_SURFACE, text_color=C_TEXT,
+                                 font=ctk.CTkFont("Segoe UI", 14))
+        content.pack(fill="both", expand=True, padx=16, pady=(4, 16))
+        content.insert("1.0", self._detail_text(scan))
+        content.configure(state="disabled")
+
+    def _display_result(self, s):
+        same_scan = self._displayed_scan is s
+        self._displayed_scan = s
+        if s["bin"] == "REJECT":
+            b_txt = "NGOÀI QUY TẮC [ĐI LÙI]" if s.get("is_book_rule") else "VẬT LẠ [ĐI LÙI]"
+            self.bin_badge.configure(text=b_txt, fg_color=C_ROSE, text_color="#FFFFFF")
+        elif s["bin"] == "STOP":
+            self.bin_badge.configure(text="DỪNG BĂNG TẢI [STOP]", fg_color=C_ROSE, text_color="#FFFFFF")
+        elif s["bin"] == "EMPTY":
+            self.bin_badge.configure(text="Băng tải trống [BỎ QUA]", fg_color=C_SURFACE, text_color="#FFFFFF")
+        else:
+            b_col = C_SKY if s["bin"] == "1R" else (C_AMBER if s["bin"] == "2R" else C_EMERALD)
+            b_name = s.get("bin_name") or s["bin"]
+            self.bin_badge.configure(text=f"{b_name} [{s['bin']}]", fg_color=b_col, text_color="#FFFFFF")
+        clean_title = core.canonicalize_ocr_title(s["text"]) if s.get("text") else ""
+        self.res_title_lbl.configure(text=clean_title or "(Không đọc thấy chữ)")
+        note_lbl = getattr(self, "res_note_lbl", None)
+        note_s = str(s.get("note") or "").strip()
+        if note_lbl is not None:
+            note_lbl.configure(text=note_s)
+        if hasattr(self, "ref_title_lbl"):
+            self.ref_title_lbl.configure(text=self._station_excerpt(clean_title, 44) or ("Không có sách" if s["bin"] == "EMPTY" else "Chưa đọc được tên"))
+        if hasattr(self, "ref_note_lbl"):
+            self.ref_note_lbl.configure(text=self._station_excerpt(note_s, 72))
+        if hasattr(self, "ref_bin_banner"):
+            if s["bin"] == "REJECT":
+                self.ref_bin_banner.configure(text="Trả lại (Đi lùi)", fg_color=C_ROSE, text_color="#FFFFFF")
+            elif s["bin"] == "STOP":
+                self.ref_bin_banner.configure(text="Dừng băng tải", fg_color=C_ROSE, text_color="#FFFFFF")
+            elif s["bin"] == "EMPTY":
+                self.ref_bin_banner.configure(text="Băng tải trống", fg_color=C_SURFACE, text_color=C_MUTED)
+            else:
+                b_col = C_SKY if s["bin"] == "1R" else (C_AMBER if s["bin"] == "2R" else C_EMERALD)
+                b_name = s.get("bin_name") or s["bin"]
+                self.ref_bin_banner.configure(text=self._station_excerpt(str(b_name or s["bin"]), 34), fg_color=C_SURFACE, text_color=b_col)
+        self.conf_bar.set(max(0.0, min(1.0, s["conf"])))
+        self.conf_bar.configure(progress_color=C_EMERALD if s["conf"] >= 0.7 else (C_AMBER if s["conf"] >= 0.4 else C_ROSE))
+        via_vn = _friendly_via_label(s.get("via", ""))
+        self.res_meta_lbl.configure(text=f"Tin cậy: {s['conf']:.0%}  •  {s['t_cmd']} ms  •  {via_vn}")
+        if hasattr(self, "_scan_details"):
+            self._scan_details.configure(text=f"Độ tin cậy {s['conf']:.0%}   •   {s['t_cmd']} ms   •   {via_vn[:20]}")
+            for button in self._feedback_buttons:
+                button.configure(state="disabled" if s["bin"] == "EMPTY" else "normal")
+        meta = s.get("metadata") or {}
+        subject = str(meta.get("subject") or "")
+        grade = str(meta.get("grade") or "")
+        state = self._route_text(s)
+        if s.get("queued") and s.get("op_id") in self._station_outcomes:
+            s["_final_ack"] = state
+        mode = str(s.get("mode_key", "")).replace("mode", "Chế độ ")
+        info = " • ".join(x for x in (mode, subject, "Lớp " + grade if grade.isdigit() else grade) if x)
+        self.ref_note_lbl.configure(text=self._station_excerpt(info, 42))
+        pinned = getattr(self, "_review_pinned", False)
+        self._result_header.configure(text=("ĐANG XEM" if pinned else "KẾT QUẢ") + f"  #{s['id']}")
+        self._result_button.configure(state="normal")
+        self._result_ack.configure(text=state, text_color=C_EMERALD if state == "ESP đã xác nhận" else
+                                   C_ROSE if state in ("Lỗi gửi", "ESP báo lỗi", "Cần kiểm tra") else C_MUTED)
+        if not same_scan:
+            self._update_cover(s.get("review_crop"))
+        self._show_feedback_state()
+
+    def _update_cover(self, crop):
+        image = None
+        if getattr(crop, "size", 0):
+            try:
+                pic = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+                pic.thumbnail((104, 120))
+                image = ctk.CTkImage(pic, size=(max(1, pic.width//2), max(1, pic.height//2)))
+            except (cv2.error, ValueError, TypeError):
+                _LOG.warning("Không hiển thị được bìa", exc_info=True)
+        if image is None:
+            # CTkLabel may keep the last Tk image after configure(image=None).
+            self._cover_preview.configure(image=None, text="—")
+            self._cover_preview._label.configure(image="")
+        else:
+            self._cover_preview.configure(image=image, text="")
+
+    def _route_error(self, op):
+        kind = getattr(self, "_station_reasons", {}).get(op)
+        return {"send": "Lỗi gửi", "esp": "ESP báo lỗi"}.get(kind, "Cần kiểm tra")
+
+    def _route_text(self, scan):
+        if scan["bin"] not in ("1R", "2R", "PASS"):
+            return {"EMPTY": "Trống", "STOP": "Yêu cầu dừng", "REJECT": "Trả lại"}.get(scan["bin"], "")
+        if not scan.get("queued"):
+            return "Chưa gửi lệnh"
+        if scan.get("_final_ack"):
+            return scan["_final_ack"]
+        state = self._station_outcomes.get(scan.get("op_id"), ("pending", None))[0]
+        return {"done": "ESP đã xác nhận", "failed": self._route_error(scan.get("op_id"))}.get(state, "Chưa xác nhận")
+
+    def _record_station_event(self, text):
+        self._station_events.append(time.strftime("%H:%M:%S ") + text[:22])
+        del self._station_events[:-3]
+
+    def _track_station_scan(self, scan):
+        op = scan.get("op_id")
+        if not op or not scan.get("queued"):
+            return
+        early = self._station_early.pop(op, None)
+        if early is not None:
+            self._station_outcome(early)
+        elif op not in self._station_outcomes:
+            stamp = scan.get("submitted_at") or time.monotonic()
+            self._station_pending[op] = stamp
+            if stamp <= self._station_reset_at:
+                self._station_outcome((op, False, self._station_reset_at, "RESET"))
+
+    def _expire_station_routes(self, now, reset=False):
+        if reset:
+            self._station_reset_at = now
+        cutoff = now if reset else now - resolve_app_route_ttl_s(self)
+        for op, stamp in list(self._station_pending.items()):
+            if stamp <= cutoff:
+                self._station_outcome((op, False, now, "RESET" if reset else "TIMEOUT"))
+
+    def _station_outcome(self, payload):
+        op, ok, ended = payload[:3]
+        reason = payload[3] if len(payload) > 3 else ""
+        if op in self._station_outcomes:
+            return
+        with self.scans_lock:
+            scan = next((x for x in reversed(self.history) if x.get("op_id") == op), None)
+        if self._station_pending.pop(op, None) is None and scan is None:
+            # A very fast reply can arrive before the AI thread appends history.
+            self._station_early.setdefault(op, payload)
+            if len(self._station_early) > 100:
+                del self._station_early[next(iter(self._station_early))]
+            return
+        start = scan.get("trigger_at") if scan else None
+        elapsed = round((ended-start)*1000) if start and ended >= start else None
+        self._station_outcomes[op] = ("done" if ok else "failed", elapsed)
+        if len(self._station_outcomes) > 500:
+            expired = next(iter(self._station_outcomes))
+            del self._station_outcomes[expired]
+            getattr(self, "_station_reasons", {}).pop(expired, None)
+        if not ok:
+            reasons = self.__dict__.setdefault("_station_reasons", {})
+            reasons[op] = ("send" if reason in ("SERIAL_WRITE_FAIL", "SEND_FAILED") else
+                           "esp" if reason == "OP_FAIL" or reason.startswith("DONE_") else "unknown")
+        self._station_revision += 1
+        self._record_station_event(("Xong " if ok else self._route_error(op) + " ") + ("#" + str(scan["id"]) if scan else op[:6]))
+        if self._displayed_scan and self._displayed_scan.get("op_id") == op:
+            self._displayed_scan["_final_ack"] = "ESP đã xác nhận" if ok else self._route_error(op)
+            self._display_result(self._displayed_scan)
+
+    def _inventory_exceptions(self):
+        with self.scans_lock:
+            return [s for s in reversed(self.history)
+                    if s.get("mode_key") == "mode4" and s.get("bin") in ("1R", "2R", "PASS")
+                    and (s.get("queued") is False or
+                         self._station_outcomes.get(s.get("op_id"), (None,))[0] == "failed")]
+
+    def _show_inventory_exceptions(self):
+        rows = self._inventory_exceptions()
+        panel = ctk.CTkToplevel(self.root)
+        panel.title("Kiểm kê · Lượt chưa xác nhận")
+        panel.geometry("640x380")
+        panel.transient(self.root)
+        ctk.CTkLabel(panel, text="Đối chiếu ngăn thực tế trước khi quét lại · Trong lịch sử phiên",
+                     text_color=C_AMBER).pack(padx=12, pady=10)
+        box = ctk.CTkTextbox(panel)
+        box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        for scan in rows:
+            reason = "Chưa xếp lệnh" if not scan.get("queued") else self._route_error(scan.get("op_id"))
+            box.insert("end", f"#{scan['id']}   {scan['bin']}   {reason}   {scan.get('text') or 'Chưa rõ tên'}\n")
+        box.configure(state="disabled")
 
     def _render_refined_inventory_cards(self, total_all: int = 0):
         box = getattr(self, "inv_refined_cards", None)
@@ -4302,6 +4873,8 @@ class ModernBookSortApp(
         self._on_web_ui_mode_change("Đầy đủ (Số liệu)")
 
     def _apply_app_ui_mode(self):
+        if getattr(self, "_review_pinned", False):
+            self._resume_live_result()
         is_classic = (getattr(self, "app_ui_mode", "refined") == "classic")
         if is_classic:
             if hasattr(self, "refined_header"):
@@ -4515,7 +5088,7 @@ class ModernBookSortApp(
         lbl.configure(text=txt)
         if hasattr(self, "ref_rule_lbl"):
             try:
-                self.ref_rule_lbl.configure(text=txt)
+                self.ref_rule_lbl.configure(text=txt.replace("Đang chạy:", "Quy tắc:"))
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:4185)", __name__, exc_info=True)
         if btn is not None:
@@ -4596,11 +5169,12 @@ class ModernBookSortApp(
         self.log_ai(f"[Mode 5] Đã lưu: 1R={sr['bin1_subject']} | 2R={sr['bin2_subject']} | PASS={sr['bin3_subject']} | Khác=Đi lùi")
 
     def _refresh_mode6_ui(self):
-        cr = (
-            core.normalize_class_quota_rules(getattr(self, "class_rules", None))
-            if hasattr(core, "normalize_class_quota_rules")
-            else copy.deepcopy(getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
-        )
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr = (
+                core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+                if hasattr(core, "normalize_class_quota_rules")
+                else copy.deepcopy(getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
+            )
         ac = cr.get("active_class", "10/1")
         cls_map = cr.get("classes", {})
         cls_names = list(cls_map.keys()) or ["10/1"]
@@ -4701,11 +5275,12 @@ class ModernBookSortApp(
             self._refresh_mode_rule_bar()
 
     def _on_m6_class_changed(self, class_name: str):
-        cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
-        cname = str(class_name or "").strip().rstrip(" *")
-        if cname in cr["classes"]:
-            cr["active_class"] = cname
-        self._apply_class_rules(cr)
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+            cname = str(class_name or "").strip().rstrip(" *")
+            if cname in cr["classes"]:
+                cr["active_class"] = cname
+            self._apply_class_rules(cr)
         self._save_config()
         self._update_bin_button_labels()
         self._refresh_mode6_ui()
@@ -4725,31 +5300,32 @@ class ModernBookSortApp(
             self._on_m6_class_changed(sel[0])
 
     def _save_mode6_rules(self):
-        cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
-        ac = self.m6_ai_cls.get().strip() if hasattr(self, "m6_ai_cls") else cr["active_class"]
-        if ac not in cr["classes"]:
-            ac = cr["active_class"]
-        b1 = self.m6_ai_b1.get().strip() if hasattr(self, "m6_ai_b1") else "Vật Lí"
-        b2 = self.m6_ai_b2.get().strip() if hasattr(self, "m6_ai_b2") else "Hóa Học"
-        b3 = self.m6_ai_b3.get().strip() if hasattr(self, "m6_ai_b3") else "Toán"
         def _parse_qty(ent, fb):
             try:
                 return max(0, min(9999, int(float(ent.get().strip()))))
             except Exception:
                 return fb
-        t1 = _parse_qty(getattr(self, "m6_ai_t1", None), cr["classes"][ac]["bin1_target"])
-        t2 = _parse_qty(getattr(self, "m6_ai_t2", None), cr["classes"][ac]["bin2_target"])
-        t3 = _parse_qty(getattr(self, "m6_ai_t3", None), cr["classes"][ac]["bin3_target"])
-        cr["active_class"] = ac
-        cr["strict_grade"] = bool(self.m6_strict_grade_sw.get()) if hasattr(self, "m6_strict_grade_sw") else True
-        cr["is_sample_template"] = False
-        cr["classes"][ac] = {
-            "grade": core.parse_class_grade(ac) or cr["classes"][ac].get("grade", ""),
-            "bin1_subject": b1, "bin1_target": t1,
-            "bin2_subject": b2, "bin2_target": t2,
-            "bin3_subject": b3, "bin3_target": t3,
-        }
-        norm_cr = self._apply_class_rules(cr)
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+            ac = self.m6_ai_cls.get().strip() if hasattr(self, "m6_ai_cls") else cr["active_class"]
+            if ac not in cr["classes"]:
+                ac = cr["active_class"]
+            b1 = self.m6_ai_b1.get().strip() if hasattr(self, "m6_ai_b1") else "Vật Lí"
+            b2 = self.m6_ai_b2.get().strip() if hasattr(self, "m6_ai_b2") else "Hóa Học"
+            b3 = self.m6_ai_b3.get().strip() if hasattr(self, "m6_ai_b3") else "Toán"
+            t1 = _parse_qty(getattr(self, "m6_ai_t1", None), cr["classes"][ac]["bin1_target"])
+            t2 = _parse_qty(getattr(self, "m6_ai_t2", None), cr["classes"][ac]["bin2_target"])
+            t3 = _parse_qty(getattr(self, "m6_ai_t3", None), cr["classes"][ac]["bin3_target"])
+            cr["active_class"] = ac
+            cr["strict_grade"] = bool(self.m6_strict_grade_sw.get()) if hasattr(self, "m6_strict_grade_sw") else True
+            cr["is_sample_template"] = False
+            cr["classes"][ac] = {
+                "grade": core.parse_class_grade(ac) or cr["classes"][ac].get("grade", ""),
+                "bin1_subject": b1, "bin1_target": t1,
+                "bin2_subject": b2, "bin2_target": t2,
+                "bin3_subject": b3, "bin3_target": t3,
+            }
+            norm_cr = self._apply_class_rules(cr)
         self._save_config()
         self._update_bin_button_labels()
         self._refresh_mode6_ui()
@@ -4766,51 +5342,54 @@ class ModernBookSortApp(
         if not cname:
             self.log_ai("[Mode 6] Vui lòng nhập tên lớp mới (VD: 10/4, 11/1...)")
             return
-        cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
-        cur_cc = cr["classes"].get(cr["active_class"], {})
-        if cname not in cr["classes"]:
-            cr["classes"][cname] = {
-                "grade": core.parse_class_grade(cname),
-                "bin1_subject": cur_cc.get("bin1_subject", "Vật Lí"), "bin1_target": int(cur_cc.get("bin1_target", 3)),
-                "bin2_subject": cur_cc.get("bin2_subject", "Hóa Học"), "bin2_target": int(cur_cc.get("bin2_target", 4)),
-                "bin3_subject": cur_cc.get("bin3_subject", "Toán"), "bin3_target": int(cur_cc.get("bin3_target", 6)),
-            }
-            cr["done"][cname] = {}
-        cr["active_class"] = cname
-        cr["is_sample_template"] = False
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+            cur_cc = cr["classes"].get(cr["active_class"], {})
+            if cname not in cr["classes"]:
+                cr["classes"][cname] = {
+                    "grade": core.parse_class_grade(cname),
+                    "bin1_subject": cur_cc.get("bin1_subject", "Vật Lí"), "bin1_target": int(cur_cc.get("bin1_target", 3)),
+                    "bin2_subject": cur_cc.get("bin2_subject", "Hóa Học"), "bin2_target": int(cur_cc.get("bin2_target", 4)),
+                    "bin3_subject": cur_cc.get("bin3_subject", "Toán"), "bin3_target": int(cur_cc.get("bin3_target", 6)),
+                }
+                cr["done"][cname] = {}
+            cr["active_class"] = cname
+            cr["is_sample_template"] = False
+            self._apply_class_rules(cr)
         if ent is not None:
             ent.delete(0, "end")
-        self._apply_class_rules(cr)
         self._save_config()
         self._update_bin_button_labels()
         self._refresh_mode6_ui()
         self.log_ai(f"[Mode 6] Đã thêm & chuyển sang lớp {cname}")
 
     def _delete_m6_class(self):
-        cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
-        if len(cr["classes"]) <= 1:
-            self.log_ai("[Mode 6] Cần giữ lại ít nhất 1 lớp trong bảng định mức")
-            return
-        ac = cr["active_class"]
-        cr["classes"].pop(ac, None)
-        cr["done"].pop(ac, None)
-        cr["active_class"] = next(iter(cr["classes"]))
-        cr["is_sample_template"] = False
-        self._apply_class_rules(cr)
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+            if len(cr["classes"]) <= 1:
+                self.log_ai("[Mode 6] Cần giữ lại ít nhất 1 lớp trong bảng định mức")
+                return
+            ac = cr["active_class"]
+            cr["classes"].pop(ac, None)
+            cr["done"].pop(ac, None)
+            cr["active_class"] = next(iter(cr["classes"]))
+            cr["is_sample_template"] = False
+            norm_cr = self._apply_class_rules(cr)
         self._save_config()
         self._update_bin_button_labels()
         self._refresh_mode6_ui()
-        self.log_ai(f"[Mode 6] Đã xóa lớp {ac}, chuyển sang lớp {self.class_rules['active_class']}")
+        self.log_ai(f"[Mode 6] Đã xóa lớp {ac}, chuyển sang lớp {norm_cr['active_class']}")
 
     def _reset_m6_active_done(self):
-        cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
-        for cname, cc in cr["classes"].items():
-            cr["done"][cname] = {
-                cc["bin1_subject"]: 0,
-                cc["bin2_subject"]: 0,
-                cc["bin3_subject"]: 0,
-            }
-        self._apply_class_rules(cr)
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+            for cname, cc in cr["classes"].items():
+                cr["done"][cname] = {
+                    cc["bin1_subject"]: 0,
+                    cc["bin2_subject"]: 0,
+                    cc["bin3_subject"]: 0,
+                }
+            self._apply_class_rules(cr)
         self._save_config()
         self._update_bin_button_labels()
         self._refresh_mode6_ui()
@@ -4820,7 +5399,9 @@ class ModernBookSortApp(
         path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")], initialfile="dinh_muc_chia_lop_mode6.csv")
         if not path:
             return
-        core.export_class_rules_csv(getattr(self, "class_rules", None), path)
+        with getattr(self, "_quota_lock", nullcontext()):
+            cr_snap = copy.deepcopy(getattr(self, "class_rules", None))
+        core.export_class_rules_csv(cr_snap, path)
         messagebox.showinfo("Xuất CSV Mode 6", f"Đã xuất bảng định mức theo lớp tại:\n{path}")
 
     def _import_m6_csv(self):
@@ -4828,8 +5409,9 @@ class ModernBookSortApp(
         if not path:
             return
         try:
-            imp = core.import_class_rules_csv(path, existing_rules=getattr(self, "class_rules", None))
-            self._apply_class_rules(imp)
+            with getattr(self, "_quota_lock", nullcontext()):
+                imp = core.import_class_rules_csv(path, existing_rules=getattr(self, "class_rules", None))
+                self._apply_class_rules(imp)
             self._save_config()
             self._update_bin_button_labels()
             self._refresh_mode6_ui()
@@ -4895,7 +5477,7 @@ class ModernBookSortApp(
             try:
                 target_db.upsert_learned(clean_t, code, source="user", mode_key=mk)
                 subj, gr = core.detect_subject_and_grade(clean_t)
-                target_db.create_book({
+                target_db.ensure_seed_book({
                     "title": clean_t,
                     "subject": subj,
                     "grade": gr,
@@ -5245,12 +5827,53 @@ class ModernBookSortApp(
         if getattr(self, "_closing", False):
             return
         need_log_render = False
+        dirty_result = dirty_stats = dirty_inventory = False
+        # Drain telemetry in order. Only repaint the final visible snapshot in this batch.
+        def paint_latest():
+            nonlocal dirty_result
+            if dirty_result:
+                dirty_result = False
+                if self._review_pinned:
+                    self._render_refined_recent_list()
+                    self._follow_latest.configure(text="Về #" + str(self._latest_result["id"]))
+                else:
+                    self._display_result(self._latest_result)
+
+        paint_deadline = time.perf_counter() + .012
         try:
-            while True:
+            for _ in range(128):
                 if getattr(self, "_closing", False):
                     break
+                if time.perf_counter() > paint_deadline:
+                    break
                 kind, payload = self.ui_q.get_nowait()
-                if kind == "log":
+                if dirty_result and kind in ("call", "badge"):
+                    paint_latest()
+                if kind == "route_outcome":
+                    self._station_outcome(payload)
+                elif kind == "station_reset":
+                    self._expire_station_routes(payload, reset=True)
+                elif kind == "station_motion":
+                    motion, stamp, full_status, session = payload
+                    if self._station_connected and session == getattr(self, "_serial_connect_seq", 0):
+                        with self._operator_lock():
+                            was_fault = self._operator_fault
+                            if full_status or motion == "FAULT":
+                                self._operator_fault = motion == "FAULT"
+                            if motion not in ("PAUSED",) and not getattr(self, "_micro_stop_active", False):
+                                self._accept_conveyor_status(motion not in ("STOPPED", "FAULT"), stamp, session)
+                            fault_changed = self._operator_fault != was_fault
+                        if fault_changed:
+                            self._refresh_operator_controls()
+                        if full_status:
+                            self._station_status_at = stamp
+                        status = {"PAUSED": "Tạm dừng chụp", "REVERSE": "Đang đảo chiều",
+                                  "FORWARD": "Đang chạy tiến", "STOPPED": "Đã dừng",
+                                  "FAULT": "Lỗi · đã dừng"}.get(motion, "Chưa rõ chiều chạy")
+                        if status != self._station_motion:
+                            self._record_station_event(status)
+                        self._station_motion = status
+                elif kind == "log":
                     tab, line = payload
                     buf = getattr(self, "_log_buf", None)
                     if not isinstance(buf, dict):
@@ -5282,12 +5905,25 @@ class ModernBookSortApp(
                     txt, col, connected = payload
                     self.pill_esp.configure(text=txt, text_color=col)
                     if hasattr(self, "ref_esp_pill"):
-                        self.ref_esp_pill.configure(
-                            text="Sẵn sàng" if connected else "Chưa nối",
-                            text_color=C_EMERALD if connected else C_MUTED,
-                        )
+                        if not connected or not getattr(self, "_station_connected", False):
+                            self._monitor_queues = [None, None]
+                            self._q1 = self._q2 = "—"
+                            self.pill_fifo.configure(text="FIFO   1R: —  |  2R: —")
+                            self._monitor_running = None
+                            with self._operator_lock():
+                                self._operator_pending = None
+                                self._operator_uncertain = bool(connected)
+                                self._operator_fault = False
+                            self._station_motion = ""
+                            self._station_status_at = 0.0
+                            self._record_station_event("Đã nối ESP32" if connected else "Chưa nối ESP32")
+                            self.sensor_flash_until = dict.fromkeys(self.sensor_flash_until, 0.0)
+                        self._station_connected = connected
+                        self._update_station_conveyor(connected, self.conveyor_running)
                     self.btn_connect.configure(text="Ngắt kết nối" if connected else "Kết nối",
                                                fg_color=C_ROSE if connected else C_INDIGO)
+                elif kind == "ocr_device":
+                    self._ocr_device.configure(text=payload[0], text_color=payload[1])
                 elif kind == "ai_pill":
                     self.pill_ai.configure(text=payload[0], text_color=payload[1])
                 elif kind == "gemini_detail":
@@ -5317,27 +5953,26 @@ class ModernBookSortApp(
                         self.gemini_detail_lbl.configure(text=f"Lỗi quét: {err[:65]}", text_color=C_ROSE)
                         self.log_ai(f"[LỖI] Quét model thất bại: {err}")
                 elif kind == "fifo":
+                    if getattr(self, "_station_connected", False):
+                        for index, value in enumerate(payload[:2]):
+                            if value is not None:
+                                self._monitor_queues[index] = value
+                    else:
+                        continue
                     if payload[0] is not None: self._q1 = payload[0]
                     if payload[1] is not None: self._q2 = payload[1]
                     self.pill_fifo.configure(text=f"FIFO   1R: {self._q1}  |  2R: {self._q2}")
                 elif kind == "conv":
                     running = bool(payload)
-                    self.btn_conv_top.configure(
-                        text="Dừng băng tải" if running else "Chạy băng tải",
-                        fg_color=C_ROSE if running else C_EMERALD,
-                        hover_color=C_ROSE_H if running else C_EMERALD_H,
-                    )
-                    if hasattr(self, "ref_btn_conv"):
-                        self.ref_btn_conv.configure(
-                            text="Dừng" if running else "Bắt đầu",
-                            fg_color=C_ROSE if running else C_EMERALD,
-                            hover_color=C_ROSE_H if running else C_EMERALD_H,
-                        )
+                    if not self._station_connected or self._monitor_running is running:
+                        continue
+                    self._monitor_running = running
+                    self._update_station_conveyor(True, running)
                     if hasattr(self, "btn_hw_conv_on") and hasattr(self, "btn_hw_conv_off"):
                         self.btn_hw_conv_on.configure(border_width=2 if running else 0, border_color="#FFFFFF")
                         self.btn_hw_conv_off.configure(border_width=0 if running else 2, border_color="#FFFFFF")
                 elif kind == "hw_status":
-                    info = payload if isinstance(payload, dict) else {}
+                    info = self._filter_hardware_report(payload)
                     pol = info.get("pol")
                     if pol in ("HIGH", "LOW") and hasattr(self, "btn_pol_high") and hasattr(self, "btn_pol_low"):
                         self.btn_pol_high.configure(fg_color=C_INDIGO if pol == "HIGH" else C_SURFACE)
@@ -5454,48 +6089,17 @@ class ModernBookSortApp(
                 elif kind == "badge":
                     self.bin_badge.configure(text=payload[0], fg_color=payload[1], text_color="#FFFFFF")
                 elif kind == "result":
-                    s = payload
-                    if s["bin"] == "REJECT":
-                        b_txt = "NGOÀI QUY TẮC [ĐI LÙI]" if s.get("is_book_rule") else "VẬT LẠ [ĐI LÙI]"
-                        self.bin_badge.configure(text=b_txt, fg_color=C_ROSE, text_color="#FFFFFF")
-                    elif s["bin"] == "STOP":
-                        self.bin_badge.configure(text="DỪNG BĂNG TẢI [STOP]", fg_color=C_ROSE, text_color="#FFFFFF")
-                    elif s["bin"] == "EMPTY":
-                        self.bin_badge.configure(text="Băng tải trống [BỎ QUA]", fg_color=C_SURFACE, text_color="#FFFFFF")
-                    else:
-                        b_col = C_SKY if s["bin"] == "1R" else (C_AMBER if s["bin"] == "2R" else C_EMERALD)
-                        b_name = self.current_bins.get(s["bin"], (s["bin"], ""))[0]
-                        self.bin_badge.configure(text=f"{b_name} [{s['bin']}]", fg_color=b_col, text_color="#FFFFFF")
-                    clean_title = core.canonicalize_ocr_title(s["text"]) if s.get("text") else ""
-                    self.res_title_lbl.configure(text=clean_title or "(Không đọc thấy chữ)")
-                    note_lbl = getattr(self, "res_note_lbl", None)
-                    note_s = str(s.get("note") or "").strip()
-                    if note_lbl is not None:
-                        note_lbl.configure(text=note_s)
-                    if hasattr(self, "ref_title_lbl"):
-                        self.ref_title_lbl.configure(text=clean_title or "(Không đọc thấy chữ)")
-                    if hasattr(self, "ref_note_lbl"):
-                        self.ref_note_lbl.configure(text=note_s)
-                    if hasattr(self, "ref_bin_banner"):
-                        if s["bin"] == "REJECT":
-                            self.ref_bin_banner.configure(text="Trả lại (Đi lùi)", fg_color=C_ROSE, text_color="#FFFFFF")
-                        elif s["bin"] == "STOP":
-                            self.ref_bin_banner.configure(text="Dừng băng tải", fg_color=C_ROSE, text_color="#FFFFFF")
-                        elif s["bin"] == "EMPTY":
-                            self.ref_bin_banner.configure(text="Băng tải trống", fg_color=C_SURFACE, text_color=C_MUTED)
-                        else:
-                            b_col = C_SKY if s["bin"] == "1R" else (C_AMBER if s["bin"] == "2R" else C_EMERALD)
-                            b_name = self.current_bins.get(s["bin"], (s["bin"], ""))[0]
-                            self.ref_bin_banner.configure(text=str(b_name or s["bin"]), fg_color=b_col, text_color="#FFFFFF")
-                    self.conf_bar.set(max(0.0, min(1.0, s["conf"])))
-                    self.conf_bar.configure(progress_color=C_EMERALD if s["conf"] >= 0.7 else (C_AMBER if s["conf"] >= 0.4 else C_ROSE))
-                    via_vn = _friendly_via_label(s.get("via", ""))
-                    self.res_meta_lbl.configure(text=f"Tin cậy: {s['conf']:.0%}  •  {s['t_cmd']} ms  •  {via_vn}")
-                    self._push_refined_recent(s)
+                    if self._latest_result and payload["id"] <= self._latest_result["id"]:
+                        continue  # Ignore a replay, including feedback already counted.
+                    self._track_station_scan(payload)
+                    self._latest_result = payload
+                    self._push_refined_recent(payload)
+                    self._record_station_event("Quét #" + str(payload["id"]))
+                    dirty_result = True
                 elif kind == "stats":
-                    self._refresh_stats()
+                    dirty_stats = True
                 elif kind == "refresh_inv":
-                    self._refresh_inventory()
+                    dirty_inventory = True
                 elif kind == "refresh_mode6":
                     if hasattr(self, "_update_bin_button_labels"):
                         self._update_bin_button_labels()
@@ -5526,7 +6130,16 @@ class ModernBookSortApp(
                     if self.ser is payload:
                         self.disconnect_serial()
         except queue.Empty:
-            _LOG.debug("Bỏ qua lỗi (%s:5113)", __name__, exc_info=True)
+            pass
+        except Exception:
+            _LOG.exception("Không cập nhật được sự kiện UI")
+        if getattr(self, "_closing", False):
+            return
+        paint_latest()
+        if dirty_stats:
+            self._refresh_stats()
+        if dirty_inventory:
+            self._refresh_inventory()
         if need_log_render:
             self._render_log_box()
 
@@ -5539,10 +6152,38 @@ class ModernBookSortApp(
             pill.configure(fg_color=C_EMERALD if active else C_SURFACE,
                            text_color="#FFFFFF" if active else C_MUTED)
 
-        self._poll_job = self.root.after(45, self._poll_ui)
+        self._expire_operator_request(now)
+        if now >= self._next_station_expiry:
+            self._next_station_expiry = now + 1
+            if self._station_pending:
+                self._expire_station_routes(now)
+        if hasattr(self, "_camera_hint"):
+            self._update_station_camera(now)
+        if self._active_page == "monitor":
+            self.pages["monitor"].refresh(self, now)
+        elif self._active_page == "inventory":
+            tracker = get_route_tracker(self)
+            with tracker.lock:
+                n = len(tracker.inventory_pending)
+            inv_version = (self._station_revision, self._total_scans_count)
+            if inv_version != getattr(self, "_inv_review_version", None):
+                self._inv_review_version = inv_version
+                failed = len(self._inventory_exceptions())
+                self._inv_review_button.configure(text=f"Cần kiểm tra · {failed}", state="normal" if failed else "disabled")
+            if n != getattr(self, "_last_inv_pending", None):
+                self._pending_inv_label.configure(text=f"Chờ ESP32: {n}")
+                self._last_inv_pending = n
+        self._poll_job = self.root.after(45 if self.ui_q.empty() else 5, self._poll_ui)
 
     def on_close(self):
+        if getattr(self, "_closing", False):
+            return
         self._closing = True
+        self._conveyor_user_stopped = True
+        if getattr(self, "ser", None) is not None:
+            if not self._write_serial_cmd_sync("CONV_OFF"):
+                _LOG.error("Không gửi được lệnh dừng băng tải khi thoát")
+        self._invalidate_pending_captures()
         for job_attr in ("_poll_job", "_preview_job"):
             jid = getattr(self, job_attr, None)
             if jid is not None:
@@ -5560,6 +6201,9 @@ class ModernBookSortApp(
         timers = getattr(self, "_pending_timers", None)
         if lock is not None and timers is not None:
             with lock:
+                preload = getattr(self, "_preload_timer", None)
+                if preload is not None:
+                    preload.cancel()
                 for tm in list(timers):
                     try:
                         tm.cancel()
@@ -5579,15 +6223,10 @@ class ModernBookSortApp(
                 cp.shutdown(wait=False, cancel_futures=True)
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:5165)", __name__, exc_info=True)
-        try:
-            from booksort.vision.slims_bg_worker import get_slims_bg_pool
-            get_slims_bg_pool().shutdown(wait=False)
-        except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:5170)", __name__, exc_info=True)
         du = getattr(self, "drive_uploader", None)
         if du is not None:
             du.stop()
-        for q_name in ("trigger_q", "_io_q", "_serial_tx_q"):
+        for q_name in ("trigger_q", "_serial_tx_q", "_capture_q"):
             q = getattr(self, q_name, None)
             if q is not None:
                 try:
@@ -5605,11 +6244,37 @@ class ModernBookSortApp(
             phone_cam.stop_phone_cam_servers()
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:5191)", __name__, exc_info=True)
-        try:
-            ldb.close_shared_db()
-        except Exception:
-            _LOG.debug("Bỏ qua lỗi (%s:5195)", __name__, exc_info=True)
-        self.root.destroy()
+        # Tiếp tục xử lý sự kiện Tk trong lúc đợi lượt quét cuối ghi xong.
+        def drain_workers():
+            for attr in ("_serial_close_thread", "_cam_release_thread", "_tx_thread",
+                         "_capture_thread", "_ai_thread"):
+                worker = getattr(self, attr, None)
+                if worker is not None:
+                    worker.join(timeout=None if attr == "_ai_thread" else 1.5)
+            if getattr(self, "_io_thread", None) is not None:
+                self._io_q.put(None)
+                self._io_thread.join()
+            from booksort.vision.slims_bg_worker import get_slims_bg_pool
+            if hasattr(self, "_slims_jobs"):
+                self._slims_jobs.shutdown(wait=True)
+            get_slims_bg_pool().shutdown(wait=True)
+            while getattr(self, "_slims_inflight", 0):
+                time.sleep(0.05)
+
+        self.root.withdraw()
+        drain = threading.Thread(target=drain_workers, name="BookSortShutdown")
+        drain.start()
+
+        def finish():
+            if drain.is_alive():
+                self.root.after(50, finish)
+                return
+            try:
+                ldb.close_shared_db()
+            finally:
+                self.root.destroy()
+
+        finish()
 
 
 def run_modern_app():

@@ -7,6 +7,7 @@ Uses mocked Gemini Vision API responses and temporary config/inventory files.
 import base64
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -390,8 +391,16 @@ class TestGeminiVisionCore(unittest.TestCase):
         self.assertNotIn("models/models/", seen_urls[0])
 
     def test_local_core_pipeline_no_regression_and_no_easyocr_import(self):
-        self.assertNotIn("easyocr", sys.modules)
-        self.assertNotIn("torch", sys.modules)
+        # CNN tests may have imported torch already. Measure the actual cold import.
+        check = subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import sys, app_gui_ocr as core, gemini_vision; "
+             "core.fast_rule('Toan 10', 'mode1'); "
+             "sys.exit(int(any(m in sys.modules for m in ('easyocr', 'torch'))))"],
+            cwd=os.path.dirname(os.path.abspath(core.__file__)),
+            capture_output=True, timeout=30,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr or b"Heavy model imported on startup")
         self.assertEqual(core.fast_rule("Sách giáo khoa Toán 10", "mode1")[0], "1R")
         self.assertEqual(core.fast_rule("Ngữ văn 11", "mode1")[0], "2R")
         self.assertEqual(core.fast_rule("Vật lí 12", "mode1")[0], "PASS")
@@ -993,9 +1002,12 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
             trigger_q = queue.Queue()
 
             def send_cmd(self, cmd):
-                sent_cmds.append(cmd)
+                sent_cmds.append(cmd.split(":")[0])
+                if cmd.startswith("CONV_PAUSE:"):
+                    ui_modern.ModernBookSortApp._on_esp_line(self, "PAUSED:" + cmd.split(":")[1])
 
             def _get_frame(self):
+                self.latest_frame_ts = time.monotonic()
                 return dummy_frame, 1
 
         app = _StubApp()
@@ -1062,7 +1074,8 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
             return _DummyResp({"choices": [{"message": {"content": '{"is_book": true, "title": "Toán 10", "subject": "Toán", "grade": "10", "category": "SGK Toán 10", "bin": "1R", "confidence": 0.95}'}}]})
 
         frame = np.full((240, 320, 3), 230, dtype=np.uint8)
-        with patch.object(gv._GEMINI_SESSION, "post", side_effect=_fake_post):
+        with patch.object(gv._GEMINI_SESSION, "head", return_value=_DummyResp({})), \
+                patch.object(gv._GEMINI_SESSION, "post", side_effect=_fake_post):
             res_m3 = gv.classify_image_with_openrouter(
                 frame,
                 api_key="or-test-key",

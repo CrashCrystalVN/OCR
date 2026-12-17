@@ -174,6 +174,71 @@ class TestPhoneCamServer(unittest.TestCase):
                     with open(adb_path, "rb") as fh:
                         self.assertEqual(fh.read(), b"MZ-fake-adb")
 
+    def test_phone_cam_token_rejects_query_upload_and_supports_fragment_header_and_cookie(self):
+        relay = pcs.FrameRelayBuffer()
+        app = pcs.create_phone_cam_app(relay, auth_token="cam-tok-123")
+        client = app.test_client()
+        lan_env = {"REMOTE_ADDR": "192.168.1.25"}
+
+        img = np.zeros((160, 200, 3), dtype=np.uint8)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        self.assertTrue(ok)
+        jpg_bytes = buf.tobytes()
+
+        # 1. HTML trang phone đọc fragment #t= và xóa ngay qua history.replaceState, gửi X-Cam-Token
+        r_page = client.get("/", environ_base=lan_env)
+        self.assertEqual(r_page.status_code, 200)
+        html = r_page.get_data(as_text=True)
+        self.assertIn("window.location.hash", html)
+        self.assertIn("history.replaceState", html)
+        self.assertIn("X-Cam-Token", html)
+
+        # 2. Từ chối ?t= trên POST /upload (cả loopback lẫn LAN)
+        self.assertEqual(
+            client.post("/upload?t=cam-tok-123", data=jpg_bytes, environ_base={"REMOTE_ADDR": "127.0.0.1"}).status_code,
+            401,
+        )
+        self.assertEqual(
+            client.post("/upload?t=cam-tok-123", data=jpg_bytes, environ_base=lan_env).status_code,
+            401,
+        )
+
+        # 3. Chấp nhận header X-Cam-Token
+        self.assertEqual(
+            client.post(
+                "/upload",
+                data=jpg_bytes,
+                headers={"X-Cam-Token": "cam-tok-123"},
+                environ_base=lan_env,
+            ).status_code,
+            200,
+        )
+
+        # 4. POST /auth cấp cookie HttpOnly; SameSite=Strict và cho phép POST /upload bằng cookie
+        cookie_client = app.test_client()
+        self.assertEqual(
+            cookie_client.post("/auth", headers={"X-Cam-Token": "wrong"}, environ_base=lan_env).status_code,
+            401,
+        )
+        r_auth = cookie_client.post("/auth", headers={"X-Cam-Token": "cam-tok-123"}, environ_base=lan_env)
+        self.assertEqual(r_auth.status_code, 200)
+        set_cookie = r_auth.headers.get("Set-Cookie", "")
+        self.assertIn("bs_cam_token=cam-tok-123", set_cookie)
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Strict", set_cookie)
+        self.assertEqual(
+            cookie_client.post("/upload", data=jpg_bytes, environ_base=lan_env).status_code,
+            200,
+        )
+
+        # 5. GET /?t= sai bị từ chối 401; đúng chuyển hướng 302 + cookie
+        bad_q = app.test_client().get("/?t=wrong", environ_base=lan_env)
+        self.assertEqual(bad_q.status_code, 401)
+        good_q = app.test_client().get("/?t=cam-tok-123", environ_base=lan_env)
+        self.assertEqual(good_q.status_code, 302)
+        self.assertEqual(good_q.headers.get("Location"), "/")
+        self.assertIn("bs_cam_token=cam-tok-123", good_q.headers.get("Set-Cookie", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

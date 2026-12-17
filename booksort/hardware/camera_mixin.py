@@ -32,6 +32,7 @@ from booksort.ui.theme import (
     PREVIEW_H,
     PREVIEW_STALE_SEC,
     PREVIEW_W,
+    STALE_FRAME_SEC,
 )
 import logging
 
@@ -201,6 +202,8 @@ class CameraPreviewMixin:
         _poll_status()
 
     def open_camera(self):
+        if getattr(self, "_closing", False):
+            return
         raw_src = self.cam_entry.get().strip() if hasattr(self, "cam_entry") else ""
         src = cam_utils.parse_camera_source(raw_src, default=0)
         self._save_config()
@@ -253,26 +256,23 @@ class CameraPreviewMixin:
                     self.log_ai(f"Không mở được Camera {src}: {e}")
                 return
 
-            if getattr(self, "_closing", False) or seq != getattr(self, "_cam_open_seq", seq):
-                if cap is not None:
-                    try:
-                        cap.release()
-                    except Exception:
-                        _LOG.debug("Bỏ qua lỗi (%s:258)", __name__, exc_info=True)
-                return
-
-            if cap is None or not cap.isOpened():
-                self._opening_cam_idx = None
-                self.log_ai(f"Không mở được Camera {src}")
-                return
-
-            self.cap = cap
-            self.current_cam_idx = src
-            self._opening_cam_idx = None
-            self._last_preview_fid = -1
+            opened = cap is not None and cap.isOpened()
             with self.cam_lock:
-                self.latest_frame_ts = 0.0
-            self.cam_run = True
+                stale = getattr(self, "_closing", False) or seq != self._cam_open_seq
+                if not stale:
+                    self._opening_cam_idx = None
+                    if opened:
+                        self.cap = cap
+                        self.current_cam_idx = src
+                        self._last_preview_fid = -1
+                        self.latest_frame_ts = 0.0
+                        self.cam_run = True
+            if stale or not opened:
+                if cap is not None:
+                    cap.release()
+                if not stale:
+                    self.log_ai(f"Không mở được Camera {src}")
+                return
             threading.Thread(target=self._cam_loop, args=(cap,), daemon=True).start()
             cam_name = next((c["label"] for c in cams_snap if c["index"] == src), f"Camera {src}")
             self.log_ai(f"[Camera] Đã mở {cam_name}")
@@ -280,15 +280,17 @@ class CameraPreviewMixin:
         threading.Thread(target=_open_cam_worker, daemon=True).start()
 
     def close_camera(self):
-        self._cam_open_seq = int(getattr(self, "_cam_open_seq", 0)) + 1
-        self._opening_cam_idx = None
-        self.cam_run = False
-        self.current_cam_idx = None
         with self.cam_lock:
+            self._cam_open_seq = int(getattr(self, "_cam_open_seq", 0)) + 1
+            self._opening_cam_idx = None
+            self.cam_run = False
+            self.current_cam_idx = None
             self.latest_frame = None
             self.latest_frame_ts = 0.0
-        old_cap = self.cap
-        self.cap = None
+            old_cap = self.cap
+            self.cap = None
+            if getattr(self, "_frame_ready", None) is not None:
+                self._frame_ready.notify_all()
         if old_cap is not None:
             def _release_bg(c):
                 try:
@@ -311,34 +313,76 @@ class CameraPreviewMixin:
             if ok and frame is not None:
                 fail_streak = 0
                 with self.cam_lock:
+                    if not self.cam_run or self.cap is not cap:
+                        return
                     self.latest_frame = frame
                     self.latest_frame_ts = time.monotonic()
                     self.frame_id += 1
+                    if getattr(self, "_frame_ready", None) is not None:
+                        self._frame_ready.notify_all()
             else:
+                if isinstance(cap, phone_cam.PhoneRelayCapture):
+                    time.sleep(0.03)
+                    continue
                 fail_streak += 1
                 if fail_streak >= 65 and self.cam_run and self.cap is cap:
                     self.log_ai("[Camera] Mất tín hiệu, đang tự kết nối lại...")
                     dbglog.log_debug_error("ERR_HW_CAM_STALL", "Camera mất tín hiệu liên tiếp, thử mở lại")
                     if getattr(self, "root", None) is not None:
                         try:
-                            self.root.after(600, self.open_camera)
+                            def reopen():
+                                if self.cap is cap and self.cam_run and not self._closing:
+                                    self.open_camera()
+                            self.ui_q.put(("call", lambda: self.root.after(600, reopen)))
                         except Exception:
                             _LOG.debug("Bỏ qua lỗi (%s:323)", __name__, exc_info=True)
                     break
                 time.sleep(0.03)
 
-    def _get_frame(self):
+    def _camera_is_live(self, now):
+        stamp = getattr(self, "latest_frame_ts", 0.0) or 0.0
+        return bool(getattr(self, "cam_run", False) and self.latest_frame is not None
+                    and stamp > 0 and 0 <= now - stamp <= STALE_FRAME_SEC)
+
+    def _fresh_slims_frame(self):
         with self.cam_lock:
-            return (self.latest_frame.copy(), self.frame_id) if self.latest_frame is not None else (None, 0)
+            if not self._camera_is_live(time.monotonic()) or not getattr(self.latest_frame, "size", 0):
+                return None, "Camera chưa có hình mới. Kiểm tra kết nối hoặc chọn ảnh từ tệp."
+            key = (self.frame_id, self.latest_frame_ts)
+            if key == getattr(self, "_last_slims_frame_key", None):
+                return None, "Khung hình này đã được gửi. Chờ hình mới trước khi quét tiếp."
+            frame = self.latest_frame.copy()
+            self._last_slims_frame_key = key
+            return frame, ""
+
+    def _camera_sample(self, after_id=None, timeout=0.0, not_before=0.0, *, timestamp_only=False):
+        """Snapshot pixels, sequence and timestamp under the same camera lock."""
+        with self.cam_lock:
+            if getattr(self, "_frame_ready", None) is None:
+                self._frame_ready = threading.Condition(self.cam_lock)
+            session = getattr(self, "_cam_open_seq", 0)
+
+            def changed():
+                return session != getattr(self, "_cam_open_seq", 0)
+
+            def ready():
+                return (self.latest_frame is not None
+                        and (after_id is None or self.frame_id > after_id)
+                        and float(getattr(self, "latest_frame_ts", 0.0) or 0.0) >= not_before)
+
+            if timeout > 0 and not ready():
+                self._frame_ready.wait_for(
+                    lambda: changed() or not self.cam_run or ready(), timeout=timeout)
+            if changed() or not ready():
+                return None, after_id or 0, 0.0
+            pixels = None if timestamp_only else self.latest_frame.copy()
+            return pixels, self.frame_id, float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+
+    def _get_frame(self):
+        return self._camera_sample()[:2]
 
     def _get_frame_after(self, old_id, timeout=0.3):
-        dl = time.monotonic() + timeout
-        while time.monotonic() < dl:
-            with self.cam_lock:
-                if self.latest_frame is not None and self.frame_id > old_id:
-                    return self.latest_frame.copy(), self.frame_id
-            time.sleep(0.015)
-        return self._get_frame()
+        return self._camera_sample(after_id=old_id, timeout=timeout)[:2]
 
     def _update_preview(self):
         if getattr(self, "_closing", False):
@@ -375,7 +419,7 @@ class CameraPreviewMixin:
                     text=f"ROI: {roi_lbl}{z_part} • {self.capture_delay_ms}ms • {self.live_fps} FPS{stale_part}"
                 )
                 if hasattr(self, "slims_cam_meta_lbl"):
-                    self.slims_cam_meta_lbl.configure(text=f"ROI: {roi_lbl}{z_part} • {self.live_fps} FPS{stale_part}")
+                    self.slims_cam_meta_lbl.configure(text=f"{self.live_fps} FPS" if self._camera_is_live(now) else "Mất hình")
 
             sz = getattr(self, "scan_zone", "full")
             zf = float(getattr(self, "scan_zone_frac", 0.52))
@@ -383,6 +427,8 @@ class CameraPreviewMixin:
             need_draw = (
                 has_frame
                 and self._active_page in ("operate", "slims")
+                and (self._active_page != "slims" or (getattr(self, "_slims_cam_visible", True)
+                     and self._camera_is_live(now)))
                 and (cur_fid != getattr(self, "_last_preview_fid", -1) or zone_sig != getattr(self, "_last_preview_zone_sig", None))
             )
             if need_draw:
@@ -463,12 +509,12 @@ class CameraPreviewMixin:
                 rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
                 pil_rgb = Image.fromarray(rgb)
                 if self._active_page == "slims" and hasattr(self, "slims_cam_label"):
-                    s_img = ctk.CTkImage(pil_rgb, size=(440, 248))
+                    s_img = ctk.CTkImage(pil_rgb, size=getattr(self, "_slims_preview_size", (240, 135)))
                     self.slims_cam_label.configure(image=s_img)
                     self._cur_slims_cam_img = s_img
                 else:
                     if getattr(self, "app_ui_mode", "refined") == "refined" and hasattr(self, "refined_cam_label"):
-                        r_img = ctk.CTkImage(pil_rgb, size=(680, 382))
+                        r_img = ctk.CTkImage(pil_rgb, size=getattr(self, "_station_image_size", (680, 382)))
                         self.refined_cam_label.configure(image=r_img)
                         self._cur_ref_cam_img = r_img
                     else:
