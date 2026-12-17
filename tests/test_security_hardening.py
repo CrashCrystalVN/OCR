@@ -3,6 +3,7 @@
 
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -155,14 +156,18 @@ class TestDashboardSecurity(unittest.TestCase):
             "http://0x7f000001/x.jpg", "http://169.254.169.254/latest/meta-data", "file:///etc/passwd",
         ):
             self.assertEqual(dash._safe_cover_url(bad), "", bad)
-        self.assertEqual(
-            dash._safe_cover_url("http://books.google.com/books/content?id=1"),
-            "https://books.google.com/books/content?id=1",
-        )
-        self.assertEqual(
-            dash._safe_cover_url("https://salt.tikicdn.com/cache/w1200/x.jpg"),
-            "https://salt.tikicdn.com/cache/w1200/x.jpg",
-        )
+        fake_public = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("142.250.190.46", 0))]
+        with patch("socket.getaddrinfo", return_value=fake_public):
+            self.assertEqual(
+                dash._safe_cover_url("http://books.google.com/books/content?id=1"),
+                "https://books.google.com/books/content?id=1",
+            )
+            self.assertEqual(
+                dash._safe_cover_url("https://salt.tikicdn.com/cache/w1200/x.jpg"),
+                "https://salt.tikicdn.com/cache/w1200/x.jpg",
+            )
+        with patch("socket.getaddrinfo", side_effect=socket.gaierror("DNS fail")):
+            self.assertEqual(dash._safe_cover_url("https://books.google.com/books/content?id=1"), "")
 
     def test_web_templates_escape_dynamic_html_and_offline_chart(self):
         web_root = os.path.join(ROOT, "web_templates")
@@ -295,7 +300,7 @@ class TestDataIntegrity(unittest.TestCase):
                 "items": [{"uid": "u1", "title": "Toán 10", "cover_image": "scans/cover.jpg"}],
             },
             list_books=lambda per_page=200, page=1: {"items": ([{"id": 7, "title": "Toán 10"}] if page == 1 else [])},
-            list_loans=lambda: [{
+            list_loans=lambda *, limit: [{
                 "id": 9, "book_id": 7, "borrower_name": "Nguyễn Văn An",
                 "borrower_rfid_uid": "RFID123", "notes": "Ghi chú", "borrow_image": "scans/borrow.jpg",
             }],

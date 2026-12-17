@@ -15,7 +15,7 @@ ICO_PATH = os.path.join(BASE_DIR, "booksort_app.ico")
 EXE_PATH = os.path.join(BASE_DIR, "dist", "BookSortAI", "BookSortAI.exe")
 
 
-def build_exe():
+def build_exe(output_root=None):
     if not os.path.isfile(ICO_PATH):
         subprocess.run([sys.executable, os.path.join(BASE_DIR, "generate_app_icon.py")], check=True)
 
@@ -31,11 +31,24 @@ def build_exe():
         if os.path.isfile(mdl_path):
             extra_datas.extend(["--add-data", f"{mdl_path};training_easyocr"])
 
+    from booksort.vision.local_models import easyocr_dir, EASYOCR_FILES
+    base_weights = easyocr_dir(BASE_DIR)
+    if base_weights:
+        for name in EASYOCR_FILES:
+            extra_datas.extend(["--add-data", f"{base_weights / name};training_easyocr/base"])
+    else:
+        print("EasyOCR base models missing. First run will need the model cache or a download.")
+
     extra_pkgs = []
     if importlib.util.find_spec("rapidocr_onnxruntime") is not None:
-        extra_pkgs.extend(["--collect-data", "rapidocr_onnxruntime", "--hidden-import", "rapidocr_onnxruntime"])
+        extra_pkgs.extend(["--collect-data", "rapidocr_onnxruntime", "--hidden-import", "rapidocr_onnxruntime",
+                           "--collect-binaries", "onnxruntime", "--hidden-import", "shapely.geometry"])
     for opt_pkg in ("pygrabber", "comtypes", "comtypes.stream"):
-        if importlib.util.find_spec(opt_pkg) is not None:
+        try:
+            available = importlib.util.find_spec(opt_pkg) is not None
+        except ModuleNotFoundError:
+            available = False  # Optional parent package (e.g. comtypes) is absent.
+        if available:
             extra_pkgs.extend(["--hidden-import", opt_pkg])
 
     cmd = [
@@ -79,12 +92,20 @@ def build_exe():
         *extra_pkgs,
         *[x for m in (
             "imageio_ffmpeg", "pyarrow", "transformers", "datasets", "accelerate",
-            "torchaudio", "pandas", "matplotlib", "trimesh", "shapely", "manifold3d",
+            "torchaudio", "pandas", "matplotlib", "trimesh", "manifold3d",
             "lxml", "huggingface_hub", "tokenizers", "safetensors", "hf_xet",
             "aiohttp", "pytest", "IPython", "jupyter",
         ) for x in ("--exclude-module", m)],
         os.path.join(BASE_DIR, "booksort_launcher.py"),
     ]
+    if output_root:
+        output_root = os.path.abspath(output_root)
+        os.makedirs(output_root, exist_ok=False)
+        cmd[3:3] = [
+            "--specpath", output_root,
+            "--workpath", os.path.join(output_root, "work"),
+            "--distpath", os.path.join(output_root, "dist"),
+        ]
     print("Dang dong goi BookSortAI.exe bang PyInstaller...")
     subprocess.run(cmd, cwd=BASE_DIR, check=True)
 

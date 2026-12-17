@@ -154,6 +154,10 @@ class BookMetadataCache:
         self._lock = threading.Lock()
         self._dirty = False
         self._save_timer = None
+        self._write_failures = 0
+        self._max_auto_retries = 3
+        parent_dir = os.path.dirname(os.path.abspath(str(self.path)))
+        self._parent_existed_at_init = bool(parent_dir and os.path.isdir(parent_dir))
         self.data = {}
         self._load()
 
@@ -177,25 +181,52 @@ class BookMetadataCache:
             except Exception:
                 self.data = {}
 
-    def _write_disk_locked(self, from_timer: bool = False):
-        self._dirty = False
+    def _write_disk_locked(self, from_timer: bool = False) -> bool:
         self._save_timer = None
+        parent_dir = os.path.dirname(os.path.abspath(str(self.path)))
+        # Chỉ bỏ qua tạo thư mục cha khi timer chạy sau lúc thư mục tồn tại ban đầu đã bị xóa (vd dọn temp test).
+        allow_create = (not from_timer) or (not self._parent_existed_at_init) or os.path.isdir(parent_dir)
+        ok = False
+        err = None
         try:
-            atomic_write_json(
+            ok = bool(atomic_write_json(
                 self.path,
                 self.data,
                 separators=(",", ":"),
                 ensure_ascii=False,
-                create_parent=not from_timer,
-            )
+                create_parent=allow_create,
+            ))
         except Exception as e:
-            dbglog.log_debug_error("ERR_BOOK_CACHE_WRITE", "Không ghi được tệp cache sách", level="WARNING", err=e)
+            err = e
+            ok = False
+
+        if ok:
+            self._dirty = False
+            self._write_failures = 0
+            return True
+
+        # Giữ nguyên _dirty = True để retry hoặc flush() lúc đóng app ghi lại, tránh mất cache.
+        self._dirty = True
+        self._write_failures += 1
+        _LOG.warning(
+            "Không ghi được tệp cache sách %s (lần %d)%s",
+            self.path,
+            self._write_failures,
+            f": {err}" if err else "",
+        )
+        if err is not None:
+            dbglog.log_debug_error("ERR_BOOK_CACHE_WRITE", "Không ghi được tệp cache sách", level="WARNING", err=err)
+        else:
+            dbglog.log_debug_error("ERR_BOOK_CACHE_WRITE", "Không ghi được tệp cache sách", level="WARNING")
+        if from_timer and allow_create and self._write_failures <= self._max_auto_retries:
+            delay = min(10.0, 0.5 * (2 ** (self._write_failures - 1)))
+            self._schedule_retry_locked(delay)
+        return False
 
     def _save(self):
         self._write_disk_locked(from_timer=False)
 
-    def _schedule_save(self):
-        self._dirty = True
+    def _schedule_retry_locked(self, delay: float = 0.25):
         if self._save_timer is not None:
             return
 
@@ -206,10 +237,15 @@ class BookMetadataCache:
                 else:
                     self._save_timer = None
 
-        tm = threading.Timer(0.25, _bg)
+        tm = threading.Timer(max(0.05, float(delay)), _bg)
         tm.daemon = True
         self._save_timer = tm
         tm.start()
+
+    def _schedule_save(self):
+        self._dirty = True
+        self._write_failures = 0
+        self._schedule_retry_locked(0.25)
 
     def flush(self):
         """Ghi ngay cache bẩn ra đĩa (dùng khi tắt app hoặc kiểm thử)."""
@@ -221,7 +257,7 @@ class BookMetadataCache:
                     _LOG.debug("Bỏ qua lỗi (%s:218)", __name__, exc_info=True)
                 self._save_timer = None
             if self._dirty:
-                self._write_disk_locked()
+                self._write_disk_locked(from_timer=False)
 
     def _prune_locked(self, now: float):
         expired = []
@@ -1135,34 +1171,181 @@ def _title_matches_short_query(q: str, cand_title: str) -> bool:
     return cn == qn or cn.startswith(qn + " ")
 
 
-def _is_safe_external_url(url: str) -> bool:
-    """Chặn SSRF cơ bản khi tải ảnh/URL bên ngoài: chỉ http(s), host công khai, không IP nội bộ."""
+def _is_public_ip(ip) -> bool:
+    """Chỉ cho phép IP công khai hợp lệ (chặn loopback, private, link-local, CGNAT 100.64.0.0/10, multicast...)."""
     import ipaddress
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return False
+    return bool(getattr(ip, "is_global", False))
+
+
+def _validate_url_base(url: str) -> tuple[bool, str, int, str | None]:
+    """Kiểm tra cú pháp URL ngoài (scheme, host, literal IP) không phân giải DNS."""
+    import ipaddress
+    import socket
     import urllib.parse
     try:
         u = urllib.parse.urlsplit(str(url or "").strip())
-        if u.scheme not in ("http", "https") or not u.hostname:
-            return False
+        scheme = (u.scheme or "").lower()
+        if scheme not in ("http", "https") or not u.hostname:
+            return False, "", 0, None
+        if u.username or u.password or "\\" in (u.netloc or ""):
+            return False, "", 0, None
         host = u.hostname.strip().lower().rstrip(".")
-        if host in ("localhost",) or host.endswith(".localhost"):
-            return False
+        if not host or "%" in host:
+            return False, "", 0, None
+        if host in ("localhost", "nip.io", "sslip.io", "xip.io", "localtest.me", "lvh.me") or host.endswith(
+            (".localhost", ".local", ".localdomain", ".internal", ".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me")
+        ):
+            return False, "", 0, None
+        try:
+            port = u.port
+        except ValueError:
+            return False, "", 0, None
+        eff_port = int(port) if port is not None else (443 if scheme == "https" else 80)
         try:
             ip = ipaddress.ip_address(host)
         except ValueError:
             try:
                 # Chặn dạng IP rút gọn/thập phân/hex mà trình duyệt vẫn phân giải (vd 2130706433, 127.1)
-                import socket
                 ip = ipaddress.IPv4Address(socket.inet_aton(host))
             except (OSError, ValueError):
                 ip = None
         if ip is not None:
-            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-                ip = ip.ipv4_mapped
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
-                return False
-        return True
+            if not _is_public_ip(ip):
+                return False, "", 0, None
+            norm_ip = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped else ip
+            return True, host, eff_port, str(norm_ip)
+        return True, host, eff_port, None
     except Exception:
-        return False
+        return False, "", 0, None
+
+
+def _resolve_and_validate_url(url: str) -> tuple[bool, list[str]]:
+    """Kiểm tra SSRF fail-closed và trả về danh sách IP công khai đã phân giải cho host."""
+    import ipaddress
+    import socket
+    ok, host, eff_port, literal_ip = _validate_url_base(url)
+    if not ok:
+        return False, []
+    if literal_ip is not None:
+        return True, [literal_ip]
+    try:
+        infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, OSError):
+        return False, []
+    if not infos:
+        return False, []
+    resolved_ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4] if len(info) > 4 else ()
+        addr = str(sockaddr[0]).split("%", 1)[0] if sockaddr else ""
+        if not addr:
+            continue
+        try:
+            resolved_ip = ipaddress.ip_address(addr)
+        except ValueError:
+            return False, []
+        if not _is_public_ip(resolved_ip):
+            return False, []
+        norm_ip = (
+            resolved_ip.ipv4_mapped
+            if isinstance(resolved_ip, ipaddress.IPv6Address) and resolved_ip.ipv4_mapped
+            else resolved_ip
+        )
+        ip_str = str(norm_ip)
+        if ip_str not in resolved_ips:
+            resolved_ips.append(ip_str)
+    if not resolved_ips:
+        return False, []
+    return True, resolved_ips
+
+
+def _is_safe_external_url(url: str, *, resolve_dns: bool = True) -> bool:
+    """Chặn SSRF khi tải ảnh/URL bên ngoài: chỉ http(s), host công khai, fail-closed khi lỗi DNS."""
+    if resolve_dns:
+        ok, _ = _resolve_and_validate_url(url)
+        return ok
+    ok, _, _, _ = _validate_url_base(url)
+    return ok
+
+
+class _PinnedIPHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter ghim kết nối TCP tới IP đã kiểm chứng để chống DNS Rebinding TOCTOU."""
+
+    def __init__(self, pinned_ip: str, orig_host: str, **kwargs):
+        self.pinned_ip = pinned_ip
+        self.orig_host = orig_host
+        super().__init__(**kwargs)
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        host_params["host"] = self.pinned_ip
+        if host_params.get("scheme") == "https":
+            pool_kwargs["assert_hostname"] = self.orig_host
+            pool_kwargs["server_hostname"] = self.orig_host
+        return host_params, pool_kwargs
+
+
+def _is_real_requests_getter(getter) -> bool:
+    if getter is requests.get:
+        return True
+    return getattr(getter, "__self__", None) is _HTTP_SESSION and getattr(getter, "__func__", None) is requests.Session.get
+
+
+def _pinned_requests_get(url: str, ips: list[str], headers=None, timeout: float = 0.7):
+    import urllib.parse
+    orig_host = (urllib.parse.urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    ordered_ips = [ip for ip in ips if ":" not in ip] + [ip for ip in ips if ":" in ip]
+    last_exc = None
+    for idx, pinned_ip in enumerate(ordered_ips):
+        with requests.Session() as sess:
+            sess.trust_env = False
+            adapter = _PinnedIPHTTPAdapter(pinned_ip, orig_host)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            try:
+                return sess.get(url, headers=headers, timeout=timeout, allow_redirects=False)
+            except requests.exceptions.ConnectionError as exc:
+                last_exc = exc
+                if idx + 1 < len(ordered_ips):
+                    continue
+                raise
+    if last_exc is not None:
+        raise last_exc
+    return None
+
+
+def _safe_http_get(getter, url: str, headers=None, timeout: float = 0.7, max_redirects: int = 3):
+    """Tải HTTP GET an toàn chống SSRF & DNS rebinding TOCTOU: tắt auto-redirect, ghim IP đã kiểm chứng."""
+    import urllib.parse
+    cur = str(url or "").strip()
+    use_pinned = _is_real_requests_getter(getter)
+    for _ in range(max(0, int(max_redirects)) + 1):
+        ok, ips = _resolve_and_validate_url(cur)
+        if not ok or not ips:
+            return None
+        if use_pinned:
+            resp = _pinned_requests_get(cur, ips, headers=headers, timeout=timeout)
+        else:
+            try:
+                resp = getter(cur, headers=headers, timeout=timeout, allow_redirects=False)
+            except TypeError:
+                resp = getter(cur, headers=headers, timeout=timeout)
+        if resp is None:
+            return None
+        code = int(getattr(resp, "status_code", 0) or 0)
+        if code in (301, 302, 303, 307, 308):
+            hdr_map = getattr(resp, "headers", None) or {}
+            loc = hdr_map.get("Location") or hdr_map.get("location") or ""
+            if not loc:
+                return None
+            cur = urllib.parse.urljoin(cur, str(loc).strip())
+            continue
+        return resp
+    return None
 
 
 def _tiki_api_search_raw(
@@ -1755,11 +1938,9 @@ def lookup_slims_web_match(
         thumb_urls = [c["thumbnail_url"] for c in top_cands if c.get("thumbnail_url")]
         if thumb_urls:
             def _dl_thumb(u: str) -> tuple[str, bytes]:
-                if get_fn is None and not _is_safe_external_url(u):
-                    return u, b""
                 try:
-                    r = getter(u, headers=hdrs, timeout=0.7)
-                    if int(getattr(r, "status_code", 0) or 0) == 200:
+                    r = _safe_http_get(getter, u, headers=hdrs, timeout=0.7, max_redirects=3)
+                    if r is not None and int(getattr(r, "status_code", 0) or 0) == 200:
                         content = getattr(r, "content", b"") or b""
                         # Giới hạn kích thước thumbnail tránh tốn RAM/DoS từ URL lạ
                         return u, content[:2_500_000]

@@ -1,6 +1,6 @@
 /*
  * =========================================================================================
- * BĂNG TẢI PHÂN LOẠI SÁCH 2-SERVO • ESP32-S3 FIRMWARE V2.8.0 (ORDER-FIFO S1->S2 + NVS)
+ * BĂNG TẢI PHÂN LOẠI SÁCH 2-SERVO • ESP32-S3 FIRMWARE V2.8.1 (ORDER-FIFO S1->S2 + NVS)
  * Sơ đồ chân chuẩn xác:
  * =========================================================================================
  * - Servo 1 (Ngăn 1 [1R]):          GPIO 11 (PWM LEDC)
@@ -16,7 +16,7 @@
  * Nâng cấp V2.2:
  *   1. Hàng đợi FIFO bảo toàn thứ tự qua từng trạm (station1Queue -> station2Queue) -> Mọi cuốn
  *      sách (1R/2R/PASS) đều giữ đúng thứ tự vật lý qua Cảm biến 17 trước khi chuyển sang
- *      Cảm biến 16, triệt tiêu hoàn toàn tình trạng sách đi thẳng cướp lệnh gạt của sách sau.
+ *      Cảm biến 15, triệt tiêu hoàn toàn tình trạng sách đi thẳng cướp lệnh gạt của sách sau.
  *   2. Bộ lọc chống nhiễu (Debounce 25ms) + bắt sườn lên (Rising Edge) + khóa mù sau gạt/qua trạm,
  *      chống nhiễu EMI từ động cơ BTS7960, tay gạt Servo và bìa bóng.
  *   3. Lưu cấu hình vĩnh viễn vào bộ nhớ Flash (Preferences NVS): góc Servo, cực tính
@@ -70,22 +70,36 @@ int conveyorSpeed           = 68;
 bool autoRelaxServos        = false;
 unsigned long relaxDelayMs  = 400;
 unsigned long fifoTimeout1Ms = 30000; // Quá hạn bảo vệ hàng đợi Ngăn 1 (30s cho tốc độ chậm PWM 55)
-unsigned long fifoTimeout2Ms = 35000; // Quá hạn bảo vệ hàng đợi Ngăn 2 (35s qua trạm CB17 -> CB16)
+unsigned long fifoTimeout2Ms = 35000; // Quá hạn bảo vệ hàng đợi Ngăn 2 (35s qua trạm CB17 -> CB15)
 unsigned long rejectRevMs    = 3000;  // Thời gian đảo ngược băng tải loại bỏ vật không phải sách (ms)
 unsigned long s1DelayMs      = 0;     // Độ trễ từ lúc CB17 phát hiện sách tới khi Servo 1 gạt (ms)
-unsigned long s2DelayMs      = 0;     // Độ trễ từ lúc CB16 phát hiện sách tới khi Servo 2 gạt (ms)
+unsigned long s2DelayMs      = 0;     // Độ trễ từ lúc CB15 phát hiện sách tới khi Servo 2 gạt (ms)
 
 const unsigned long SENSOR_JAM_MS          = 6500;  // Cảnh báo kẹt sách nếu cảm biến bị che liên tục > 6.5s (tránh báo giả khi sách PASS chậm)
 const unsigned long JAM_WARN_COOL_MS       = 3000;  // Chống spam cảnh báo kẹt cảm biến
-const unsigned long TR1_REARM_CLEAR_MS     = 180;   // Trạm 1 phải trống liên tục 180ms (bám sườn xuống) mới nạp cuốn kế tiếp
-const unsigned long TR1_MIN_GAP_MS         = 350;   // Khoảng cách tối thiểu giữa 2 lần kích S
+const unsigned long TR1_REARM_CLEAR_MS     = 90;    // Trạm 1 phải trống liên tục 90ms (bám sườn xuống) mới nạp cuốn kế tiếp (~5cm khe hở)
+const unsigned long TR1_MIN_GAP_MS         = 220;   // Khoảng cách tối thiểu giữa 2 lần kích S (chống dội bìa tối nhưng bắt kịp sách đi sát)
 const unsigned long SWEEP_REARM_COOL_MS    = 300;   // Thời gian khóa mù cảm biến sau khi tay gạt thu về
 const unsigned long PASS_REARM_COOL_MS     = 550;   // Khóa mù sau khi sách đi thẳng qua cảm biến để tránh bìa bóng kích đúp nhưng không nuốt cuốn kế tiếp
+const unsigned long S_REARM_MIN_EDGE_MS    = 80UL;  // Ngưỡng chống dội cơ khí tối thiểu ngay sau gạt/PASS để vẫn bắt kịp sách đi sát ~80-150ms
+const unsigned long S_LATCH_TIMEOUT_MS     = 1600UL; // Thời hạn giữ mỗi sườn lên đã chốt (>= 1500ms) cho tới khi trạm sẵn sàng
 const unsigned long REJECT_REARM_COOL_MS   = 2500;  // Khóa mù sau khi đảo ngược xong để vật rơi khỏi Trạm 1 không kích lại "S"
 const unsigned long REJECT_CLEAR_DEBOUNCE_MS = 1500; // Chờ cảm biến Trạm 1 trống liên tục 1.5s mới cho phép quét tiếp
 const unsigned long REJECT_POST_CLEAR_MS     = 950;   // Chạy lùi thêm 950ms sau khi vật lạ thoát ngược qua CB18 để rơi hẳn khỏi đầu băng tải
 const unsigned long REJECT_MAX_SAFETY_MS     = 7500;  // Trần tối đa bảo vệ khi đảo ngược đóng vòng
 unsigned long sensorFilterMs             = 25;    // Lọc nhiễu xung điện có thể cấu hình (5..200ms)
+
+unsigned long getEffectiveTr1RearmClearMs() {
+  return max(TR1_REARM_CLEAR_MS, (unsigned long)sensorFilterMs * 2UL);
+}
+
+unsigned long getEffectiveTr1MinGapMs() {
+  return max(TR1_MIN_GAP_MS, (unsigned long)sensorFilterMs * 3UL + 80UL);
+}
+
+unsigned long getEffectiveEdgeMinGuardMs() {
+  return max(S_REARM_MIN_EDGE_MS, (unsigned long)sensorFilterMs + 55UL);
+}
 
 // ---------- 2. BỘ LỌC CHỐNG NHIỄU CẢM BIẾN (DEBOUNCE + RISING EDGE + CHỐNG KẸT) ----------
 struct SensorFilter {
@@ -157,20 +171,31 @@ enum BookTarget : uint8_t {
   TGT_2R   = 2
 };
 
+// Keep the routing id with the physical book until the sweep ends.
+String sweep1Op, sweep2Op;
+void reportRoute(const String &op, bool completed) {
+  if (!op.length()) return;
+  Serial.print(completed ? "OP_DONE:" : "OP_FAIL:");
+  Serial.println(op);
+}
+
 struct StationQueue {
+  String ops[MAX_QUEUE];
   BookTarget targets[MAX_QUEUE];
   unsigned long activeAgeMs[MAX_QUEUE];
   int head = 0;
   int tail = 0;
   int count = 0;
 
-  bool push(BookTarget t) {
+  bool push(BookTarget t, const String &op = "") {
     if (count >= MAX_QUEUE) {
       // Từ chối lệnh mới khi FIFO đầy thay vì âm thầm bỏ cuốn cũ đang ở trên băng tải
       Serial.println("WARN:QUEUE_OVERFLOW");
       Serial.println("ERR:QUEUE_FULL");
+      reportRoute(op, false);
       return false;
     }
+    ops[tail] = op;
     targets[tail] = t;
     activeAgeMs[tail] = 0;
     tail = (tail + 1) % MAX_QUEUE;
@@ -240,14 +265,18 @@ unsigned long s2LastPassMs = 0;
 bool s2DelayPending = false;
 unsigned long s2DelayStart = 0;
 
-// Chốt sườn lên khi cảm biến kích đúng lúc tay gạt đang bận/khóa mù & bù trễ AI khi sách đã vượt CB17
-bool s1EdgeLatched = false;
-unsigned long s1EdgeLatchedAt = 0;
-bool s2EdgeLatched = false;
-unsigned long s2EdgeLatchedAt = 0;
+// Chốt sườn lên dạng đếm hàng đợi khi cảm biến kích đúng lúc tay gạt đang bận/khóa mù & bù trễ AI khi sách đã vượt CB17
+uint8_t s1LatchedCount = 0;
+unsigned long s1LatchedQueueMs[MAX_QUEUE] = {0};
+unsigned long s1LastTriggerEdgeMs = 0;
+uint8_t s2LatchedCount = 0;
+unsigned long s2LatchedQueueMs[MAX_QUEUE] = {0};
+unsigned long s2LastTriggerEdgeMs = 0;
 int s1UnmatchedPasses = 0;
-unsigned long s1EarlyPassMs = 0;
+// Prefix of pending books seen at BOTH sensors, in PC decision order.
+int s2UnmatchedPasses = 0;
 unsigned long s2EarlyPassMs = 0;
+bool hasS2EarlyPass = false;
 bool tr1ArmedForNext = true;
 unsigned long tr1ClearSinceMs = 0;
 int aiPendingCount = 0;
@@ -255,6 +284,65 @@ unsigned long aiPendingLastMs = 0;
 unsigned long emaPushToS1Ms = 0;
 unsigned long emaS1ToS2Ms = 0;
 int emaMeasuredSpeed = 0;
+
+void pushEdgeLatch(uint8_t &count, unsigned long queueMs[], int maxCap, unsigned long now) {
+  if (maxCap <= 0) return;
+  int cap = min((int)MAX_QUEUE, maxCap);
+  if ((int)count >= cap) return;
+  queueMs[count] = now;
+  count++;
+}
+
+void popEdgeLatch(uint8_t &count, unsigned long queueMs[]) {
+  if (count == 0) return;
+  for (uint8_t i = 1; i < count; i++) {
+    queueMs[i - 1] = queueMs[i];
+  }
+  count--;
+  queueMs[count] = 0;
+}
+
+void clampEdgeLatches(uint8_t &count, unsigned long queueMs[], uint8_t maxCap) {
+  uint8_t cap = (maxCap > (uint8_t)MAX_QUEUE) ? (uint8_t)MAX_QUEUE : maxCap;
+  while (count > cap) {
+    popEdgeLatch(count, queueMs);
+  }
+}
+
+void expireEdgeLatches(uint8_t &count, unsigned long queueMs[], unsigned long now) {
+  while (count > 0 && (now - queueMs[0]) >= S_LATCH_TIMEOUT_MS) {
+    popEdgeLatch(count, queueMs);
+  }
+}
+
+void shiftEdgeLatchesOnResume(uint8_t count, unsigned long queueMs[], unsigned long pausedFor, unsigned long now) {
+  if (count == 0) return;
+  for (uint8_t i = 0; i < count; i++) {
+    queueMs[i] += pausedFor;
+    if ((long)(queueMs[i] - now) > 0) queueMs[i] = now;
+  }
+}
+
+uint8_t getS2LatchCap() {
+  if (station2Queue.count > 0) {
+    return (uint8_t)min(station2Queue.count, MAX_QUEUE);
+  }
+  if (station1Queue.count > 0 && station1Queue.targets[station1Queue.head] == TGT_2R) {
+    return 1;
+  }
+  return 0;
+}
+
+void clearStationEdgeLatches() {
+  s1LatchedCount = 0;
+  s2LatchedCount = 0;
+  s1LastTriggerEdgeMs = 0;
+  s2LastTriggerEdgeMs = 0;
+  for (int i = 0; i < MAX_QUEUE; i++) {
+    s1LatchedQueueMs[i] = 0;
+    s2LatchedQueueMs[i] = 0;
+  }
+}
 
 void updateTransitEma(unsigned long &emaVar, unsigned long sampleMs) {
   if (sampleMs < 300UL || sampleMs > 15000UL) return;
@@ -281,13 +369,11 @@ void computeRescueWindowMs(unsigned long &minMs, unsigned long &maxMs) {
 }
 
 void resetSensorLatches(bool clearAiPending = true) {
-  s1EdgeLatched = false;
-  s1EdgeLatchedAt = 0;
-  s2EdgeLatched = false;
-  s2EdgeLatchedAt = 0;
+  clearStationEdgeLatches();
   s1UnmatchedPasses = 0;
-  s1EarlyPassMs = 0;
+  s2UnmatchedPasses = 0;
   s2EarlyPassMs = 0;
+  hasS2EarlyPass = false;
   tr1ArmedForNext = true;
   tr1ClearSinceMs = 0;
   if (clearAiPending) {
@@ -300,10 +386,9 @@ bool conveyorRunning = false;
 bool conveyorForward = true;
 bool conveyorPaused = false;
 unsigned long conveyorPausedAt = 0;
-String lastTurnCmd = "";
-unsigned long lastTurnCmdAt = 0;
 int currentDriveDir = 0; // 0=dừng, 1=thuận, -1=nghịch
 unsigned long lastTr1TriggerTime = 0;
+bool hasTr1TriggerTime = false;
 unsigned long lastLoopMs = 0;
 
 bool rejectReversing = false;
@@ -331,6 +416,7 @@ unsigned long nextBeepTime = 0;
 
 char inputBuf[128];
 size_t inputLen = 0;
+bool inputOverflow = false;
 
 // ---------- AN TOÀN: E-STOP CỨNG + WATCHDOG MẤT KẾT NỐI HOST + CHECKSUM ----------
 bool safetyStopLatched = false;
@@ -547,10 +633,10 @@ void setBtsOutputs(int lpwmVal, int rpwmVal) {
 }
 
 void stopConveyor() {
+  if (s1DelayPending) { reportRoute(sweep1Op, false); sweep1Op = ""; }
+  if (s2DelayPending) { reportRoute(sweep2Op, false); sweep2Op = ""; }
   conveyorPaused = false;
   conveyorPausedAt = 0;
-  lastTurnCmd = "";
-  lastTurnCmdAt = 0;
   convPendingApply = false;
   rejectReversing = false;
   rejectWaitTr1Clear = false;
@@ -659,23 +745,25 @@ void setConveyor(bool enable, int speedVal = -1, bool forward = true) {
 
 void startRejectReverse(unsigned long reqMs, unsigned long now) {
   unsigned long dur = constrain(reqMs, 800UL, 10000UL);
-  bool hasQueued = (station1Queue.count > 0 || station2Queue.count > 0);
+  bool hasQueued = (station1Queue.count > 0 || station2Queue.count > 0
+                    || s1DelayPending || s2DelayPending || s1Sweeping || s2Sweeping);
   bool hasPendingBehind = (aiPendingCount >= 2);
-  bool tooFarNearEnd = (s2EarlyPassMs > 0 && lastTr1TriggerTime > 0 && s2EarlyPassMs >= lastTr1TriggerTime && (now - s2EarlyPassMs) <= 4500UL)
+  bool tooFarNearEnd = (hasS2EarlyPass && hasTr1TriggerTime
+                        && ((unsigned long)(s2EarlyPassMs - lastTr1TriggerTime) <= (unsigned long)(now - lastTr1TriggerTime))
+                        && ((unsigned long)(now - s2EarlyPassMs) <= 4500UL))
                     || (!hasQueued && !hasPendingBehind && sensor2R.stableState);
 
   if (hasQueued || hasPendingBehind || tooFarNearEnd) {
-    // Phương án 1A: TUYỆT ĐỐI KHÔNG ĐẢO NGƯỢC khi có sách phía trước, sách đang chờ AI phía sau, hoặc vật lạ đã tới sát cuối (CB16)
+    // Phương án 1A: TUYỆT ĐỐI KHÔNG ĐẢO NGƯỢC khi có sách phía trước, sách đang chờ AI phía sau, hoặc vật lạ đã tới sát cuối (CB15)
     if (aiPendingCount > 0) aiPendingCount--;
     if (aiPendingCount == 0) aiPendingLastMs = 0;
     s1UnmatchedPasses = 0;
-    s1EarlyPassMs = 0;
+    s2UnmatchedPasses = 0;
     s2EarlyPassMs = 0;
-    s1EdgeLatched = false;
-    s2EdgeLatched = false;
-    s1DelayPending = false;
-    s2DelayPending = false;
-    stopConveyor();
+    hasS2EarlyPass = false;
+    clearStationEdgeLatches();
+    if (s1DelayPending || s2DelayPending) pauseConveyor();
+    else stopConveyor();
     startBeep(160, 4);
     if (hasQueued) {
       Serial.println("WARN:REJECT_WITH_QUEUE");
@@ -702,8 +790,9 @@ void startRejectReverse(unsigned long reqMs, unsigned long now) {
 
   rejectPrevRunning = conveyorRunning;
   rejectPrevForward = conveyorForward;
-  unsigned long fwdMs = (lastTr1TriggerTime > 0 && now >= lastTr1TriggerTime && (now - lastTr1TriggerTime) <= 10000UL)
-                        ? (now - lastTr1TriggerTime) : 1500UL;
+  unsigned long tr1ElapsedMs = hasTr1TriggerTime ? (unsigned long)(now - lastTr1TriggerTime) : 0UL;
+  unsigned long fwdMs = (hasTr1TriggerTime && tr1ElapsedMs <= 10000UL)
+                        ? tr1ElapsedMs : 1500UL;
   unsigned long dynCap = max(dur, fwdMs + 2200UL);
   if (s1UnmatchedPasses > 0) {
     dynCap = max(dynCap, 5500UL);
@@ -720,6 +809,8 @@ void startRejectReverse(unsigned long reqMs, unsigned long now) {
   s2DelayPending = false;
   rejectReversing = true;
   rejectStartMs = now;
+  conveyorPaused = false;
+  conveyorPausedAt = 0;
   driveConveyorRaw(true, revSpd, false);
   startBeep(100, 3);
   Serial.print("ACK: REJECT_REV (");
@@ -775,22 +866,48 @@ void updateRfid(unsigned long now) {
 }
 
 // ---------- 7. XỬ LÝ LỆNH TỪ PC ----------
+const int MAX_SEEN_ROUTING_OP_IDS = 32;
+String seenRoutingOpIds[MAX_SEEN_ROUTING_OP_IDS];
+int seenRoutingOpCount = 0;
+int seenRoutingOpNext = 0;
+
+bool hasSeenRoutingOpId(const String &opId) {
+  if (opId.length() == 0) return false;
+  for (int i = 0; i < seenRoutingOpCount; i++) {
+    if (seenRoutingOpIds[i] == opId) return true;
+  }
+  return false;
+}
+
+void rememberRoutingOpId(const String &opId) {
+  if (opId.length() == 0 || hasSeenRoutingOpId(opId)) return;
+  seenRoutingOpIds[seenRoutingOpNext] = opId;
+  seenRoutingOpNext = (seenRoutingOpNext + 1) % MAX_SEEN_ROUTING_OP_IDS;
+  if (seenRoutingOpCount < MAX_SEEN_ROUTING_OP_IDS) seenRoutingOpCount++;
+}
+
 void triggerSafetyStop(const char* reason) {
   if (safetyStopLatched) return;
   safetyStopLatched = true;
   safetyStopReason = String(reason);
   stopConveyor();
+  sweep1Op = sweep2Op = "";
   station1Queue.clear();
   station2Queue.clear();
   resetSensorLatches();
+  s1LatchedCount = 0;
+  s2LatchedCount = 0;
   s1DelayPending = false;
   s2DelayPending = false;
   s1Sweeping = false;
   s2Sweeping = false;
   aiPendingCount = 0;
   s1UnmatchedPasses = 0;
+  s2UnmatchedPasses = 0;
   s1LastPassMs = 0;
   s2LastPassMs = 0;
+  lastTr1TriggerTime = 0;
+  hasTr1TriggerTime = false;
   setServo1Angle(SERVO1_CLOSE_ANGLE);
   setServo2Angle(SERVO2_CLOSE_ANGLE);
   doorIsOpen = false;
@@ -852,116 +969,155 @@ void handleCommand(String cmd) {
   }
 
 
-  if (s1UnmatchedPasses > 0 && (now - s1EarlyPassMs) > 6000UL) {
-    s1UnmatchedPasses = 0;
+  String routingOpId = "";
+  int opSep = cmd.indexOf('@');
+  if (opSep > 0) {
+    String baseCmd = cmd.substring(0, opSep);
+    String candId = cmd.substring(opSep + 1);
+    candId.trim();
+    if (candId.length() > 0 &&
+        (baseCmd == "1R" || baseCmd == "2R" || baseCmd == "PASS" ||
+         baseCmd == "M1R" || baseCmd == "M2R" || baseCmd == "MPASS")) {
+      routingOpId = candId;
+      cmd = baseCmd;
+    }
+  }
+  if (routingOpId.length() > 0 && hasSeenRoutingOpId(routingOpId)) {
+    // Bản ghi đã nhận cùng ID thao tác (PC gửi lại do timeout) -> không đẩy lặp vào FIFO.
+    Serial.print("ACK: DUP ");
+    Serial.println(cmd);
+    return;
   }
 
-  // Chống lệnh phân loại bị gửi lặp khi PC retry sau timeout ACK
-  if (cmd == "1R" || cmd == "2R" || cmd == "PASS" || cmd == "M1R" || cmd == "M2R" || cmd == "MPASS") {
-    if (cmd == lastTurnCmd && (now - lastTurnCmdAt) < 600UL) {
-      Serial.print("ACK: DUP ");
-      Serial.println(cmd);
-      return;
-    }
-    lastTurnCmd = cmd;
-    lastTurnCmdAt = now;
+
+  // An automatic decision for a book already past CB15 cannot be confirmed.
+  // Consume it once, never leave it queued for the next book.
+  if (s2UnmatchedPasses > 0 && (cmd == "1R" || cmd == "2R" || cmd == "PASS")) {
+    rememberRoutingOpId(routingOpId);
+    s2UnmatchedPasses--;
+    s1UnmatchedPasses--;
+    aiPendingCount--;
+    reportRoute(routingOpId, false);
+    Serial.println("WARN:LATE_ROUTE_MISSED_S2");
+    return;
   }
 
   // 1. Lệnh Phân Loại 1R -> Đẩy vào hàng đợi Trạm 1 (giữ đúng thứ tự vật lý trên băng tải)
   if (cmd == "1R") {
-    if (aiPendingCount > 0) aiPendingCount--;
     if (s1UnmatchedPasses > 0) {
+      rememberRoutingOpId(routingOpId);
+      if (aiPendingCount > 0) aiPendingCount--;
       s1UnmatchedPasses--;
       startBeep(90, 2);
+      reportRoute(routingOpId, false);
       Serial.println("WARN:LATE_1R_MISSED_S1");
     } else {
-      station1Queue.push(TGT_1R);
-      if (!s1Sweeping) {
-        setServo1Angle(SERVO1_CLOSE_ANGLE);
+      if (station1Queue.push(TGT_1R, routingOpId)) {
+        rememberRoutingOpId(routingOpId);
+        if (aiPendingCount > 0) aiPendingCount--;
+        if (!s1Sweeping) {
+          setServo1Angle(SERVO1_CLOSE_ANGLE);
+        }
+        startBeep(50, 1);
+        Serial.print("ACK: 1R (Hàng đợi 1R=");
+        Serial.print(pendingCount1R());
+        Serial.print(" | S1Q=");
+        Serial.print(station1Queue.count);
+        Serial.println(" | Chờ sách chạm Cảm biến 17 -> Gạt)");
       }
-      startBeep(50, 1);
-      Serial.print("ACK: 1R (Hàng đợi 1R=");
-      Serial.print(pendingCount1R());
-      Serial.print(" | S1Q=");
-      Serial.print(station1Queue.count);
-      Serial.println(" | Chờ sách chạm Cảm biến 17 -> Gạt)");
     }
   }
   // 2. Lệnh Phân Loại 2R -> Đẩy vào hàng đợi Trạm 1 (hoặc chuyển thẳng S2Q nếu sách đã vượt CB17 khi AI trễ)
   else if (cmd == "2R") {
-    if (aiPendingCount > 0) aiPendingCount--;
     if (s1UnmatchedPasses > 0) {
-      s1UnmatchedPasses--;
-      station2Queue.push(TGT_2R);
-      if (!s2Sweeping) {
-        setServo2Angle(SERVO2_CLOSE_ANGLE);
+      if (station2Queue.push(TGT_2R, routingOpId)) {
+        rememberRoutingOpId(routingOpId);
+        if (aiPendingCount > 0) aiPendingCount--;
+        s1UnmatchedPasses--;
+        if (!s2Sweeping) {
+          setServo2Angle(SERVO2_CLOSE_ANGLE);
+        }
+        startBeep(50, 1);
+        Serial.print("ACK: 2R (Bù trễ AI -> chuyển thẳng S2Q=");
+        Serial.print(station2Queue.count);
+        Serial.println(")");
       }
-      startBeep(50, 1);
-      Serial.print("ACK: 2R (Bù trễ AI -> chuyển thẳng S2Q=");
-      Serial.print(station2Queue.count);
-      Serial.println(")");
     } else {
-      station1Queue.push(TGT_2R);
-      if (!s2Sweeping) {
-        setServo2Angle(SERVO2_CLOSE_ANGLE);
+      if (station1Queue.push(TGT_2R, routingOpId)) {
+        rememberRoutingOpId(routingOpId);
+        if (aiPendingCount > 0) aiPendingCount--;
+        if (!s2Sweeping) {
+          setServo2Angle(SERVO2_CLOSE_ANGLE);
+        }
+        startBeep(50, 1);
+        Serial.print("ACK: 2R (Hàng đợi 2R=");
+        Serial.print(pendingCount2R());
+        Serial.print(" | S1Q=");
+        Serial.print(station1Queue.count);
+        Serial.println(" | Chờ qua CB17 -> Gạt CB15)");
       }
-      startBeep(50, 1);
-      Serial.print("ACK: 2R (Hàng đợi 2R=");
-      Serial.print(pendingCount2R());
-      Serial.print(" | S1Q=");
-      Serial.print(station1Queue.count);
-      Serial.println(" | Chờ qua CB17 -> Gạt CB16)");
     }
   }
-  // 3. Lệnh Phân Loại PASS -> Bảo toàn thứ tự qua CB17 & CB16 (hoặc chuyển thẳng S2Q nếu đã vượt CB17)
+  // 3. Lệnh Phân Loại PASS -> Bảo toàn thứ tự qua CB17 & CB15 (hoặc chuyển thẳng S2Q nếu đã vượt CB17)
   else if (cmd == "PASS") {
-    if (aiPendingCount > 0) aiPendingCount--;
     if (s1UnmatchedPasses > 0) {
-      s1UnmatchedPasses--;
-      station2Queue.push(TGT_PASS);
-      startBeep(40, 1);
-      Serial.print("ACK: PASS (Bù trễ AI -> chuyển thẳng S2Q=");
-      Serial.print(station2Queue.count);
-      Serial.println(")");
+      if (station2Queue.push(TGT_PASS, routingOpId)) {
+        rememberRoutingOpId(routingOpId);
+        if (aiPendingCount > 0) aiPendingCount--;
+        s1UnmatchedPasses--;
+        startBeep(40, 1);
+        Serial.print("ACK: PASS (Bù trễ AI -> chuyển thẳng S2Q=");
+        Serial.print(station2Queue.count);
+        Serial.println(")");
+      }
     } else {
-      station1Queue.push(TGT_PASS);
-      startBeep(40, 1);
-      Serial.print("ACK: PASS (Đi thẳng Ngăn 3 | S1Q=");
-      Serial.print(station1Queue.count);
-      Serial.println(")");
+      if (station1Queue.push(TGT_PASS, routingOpId)) {
+        rememberRoutingOpId(routingOpId);
+        if (aiPendingCount > 0) aiPendingCount--;
+        startBeep(40, 1);
+        Serial.print("ACK: PASS (Đi thẳng Ngăn 3 | S1Q=");
+        Serial.print(station1Queue.count);
+        Serial.println(")");
+      }
     }
   }
   // 3b. Lệnh GẠT TAY từ nút/phím PC (KHÔNG trừ aiPendingCount / s1UnmatchedPasses của sách tự động)
   else if (cmd == "M1R") {
-    station1Queue.push(TGT_1R);
-    if (!s1Sweeping) {
-      setServo1Angle(SERVO1_CLOSE_ANGLE);
+    if (station1Queue.push(TGT_1R)) {
+      rememberRoutingOpId(routingOpId);
+      if (!s1Sweeping) {
+        setServo1Angle(SERVO1_CLOSE_ANGLE);
+      }
+      startBeep(50, 1);
+      Serial.print("ACK: M1R (Hàng đợi 1R=");
+      Serial.print(pendingCount1R());
+      Serial.print(" | S1Q=");
+      Serial.print(station1Queue.count);
+      Serial.println(")");
     }
-    startBeep(50, 1);
-    Serial.print("ACK: M1R (Hàng đợi 1R=");
-    Serial.print(pendingCount1R());
-    Serial.print(" | S1Q=");
-    Serial.print(station1Queue.count);
-    Serial.println(")");
   }
   else if (cmd == "M2R") {
-    station1Queue.push(TGT_2R);
-    if (!s2Sweeping) {
-      setServo2Angle(SERVO2_CLOSE_ANGLE);
+    if (station1Queue.push(TGT_2R)) {
+      rememberRoutingOpId(routingOpId);
+      if (!s2Sweeping) {
+        setServo2Angle(SERVO2_CLOSE_ANGLE);
+      }
+      startBeep(50, 1);
+      Serial.print("ACK: M2R (Hàng đợi 2R=");
+      Serial.print(pendingCount2R());
+      Serial.print(" | S1Q=");
+      Serial.print(station1Queue.count);
+      Serial.println(")");
     }
-    startBeep(50, 1);
-    Serial.print("ACK: M2R (Hàng đợi 2R=");
-    Serial.print(pendingCount2R());
-    Serial.print(" | S1Q=");
-    Serial.print(station1Queue.count);
-    Serial.println(")");
   }
   else if (cmd == "MPASS") {
-    station1Queue.push(TGT_PASS);
-    startBeep(40, 1);
-    Serial.print("ACK: MPASS (Đi thẳng Ngăn 3 | S1Q=");
-    Serial.print(station1Queue.count);
-    Serial.println(")");
+    if (station1Queue.push(TGT_PASS)) {
+      rememberRoutingOpId(routingOpId);
+      startBeep(40, 1);
+      Serial.print("ACK: MPASS (Đi thẳng Ngăn 3 | S1Q=");
+      Serial.print(station1Queue.count);
+      Serial.println(")");
+    }
   }
   else if (cmd == "PENDING") {
     if (aiPendingCount < 8) aiPendingCount++;
@@ -970,20 +1126,33 @@ void handleCommand(String cmd) {
   }
   else if (cmd == "CANCEL") {
     if (aiPendingCount > 0) aiPendingCount--;
-    if (aiPendingCount == 0) {
-      s1UnmatchedPasses = 0;
-      s1EarlyPassMs = 0;
-    }
+    // CANCEL may drop a newer capture. Preserve the observed FIFO prefix.
+    s1UnmatchedPasses = min(s1UnmatchedPasses, aiPendingCount);
+    s2UnmatchedPasses = min(s2UnmatchedPasses, s1UnmatchedPasses);
     Serial.println("ACK: CANCEL");
   }
   // 4. Bật / Tắt / Đảo chiều / Đảo loại vật lạ Băng Tải
   else if (cmd == "CONV_ON") {
+    if (rejectReversing) {
+      Serial.println("ERR:CONV_ON_BLOCKED_REJECT");
+      return;
+    }
     if (conveyorPaused) {
       unsigned long pausedFor = now - conveyorPausedAt;
       if (s1DelayPending) s1DelayStart += pausedFor;
       if (s2DelayPending) s2DelayStart += pausedFor;
       if (s1Sweeping) s1SweepStart += pausedFor;
       if (s2Sweeping) s2SweepStart += pausedFor;
+      if (s1LastTriggerEdgeMs > 0) {
+        unsigned long ageBeforePause = conveyorPausedAt - s1LastTriggerEdgeMs;
+        s1LastTriggerEdgeMs = (ageBeforePause < 60000UL) ? (now - ageBeforePause) : 0;
+      }
+      if (s2LastTriggerEdgeMs > 0) {
+        unsigned long ageBeforePause = conveyorPausedAt - s2LastTriggerEdgeMs;
+        s2LastTriggerEdgeMs = (ageBeforePause < 60000UL) ? (now - ageBeforePause) : 0;
+      }
+      shiftEdgeLatchesOnResume(s1LatchedCount, s1LatchedQueueMs, pausedFor, now);
+      shiftEdgeLatchesOnResume(s2LatchedCount, s2LatchedQueueMs, pausedFor, now);
       conveyorPaused = false;
       conveyorPausedAt = 0;
     }
@@ -1003,8 +1172,21 @@ void handleCommand(String cmd) {
     rejectTr1GoneSince = 0;
     aiPendingCount = 0;
     s1UnmatchedPasses = 0;
-    s1EarlyPassMs = 0;
-    setConveyor(false);
+    s2UnmatchedPasses = 0;
+    // Preserve a book already assigned to a delayed sweep until explicit resume.
+    if (s1DelayPending || s2DelayPending) {
+      if (conveyorPaused) Serial.println("CONV:OFF");
+      else pauseConveyor();
+    } else {
+      setConveyor(false);
+    }
+  }
+  else if (cmd.startsWith("CONV_PAUSE:")) {
+    if (!rejectReversing && conveyorForward && (conveyorRunning || conveyorPaused)) {
+      pauseConveyor();
+      Serial.print("PAUSED:");
+      Serial.println(cmd.substring(11));
+    }
   }
   else if (cmd == "CONV_PAUSE") {
     // Tạm dừng ngắn để chụp ảnh Stop & Go: KHÔNG xóa aiPendingCount / s1UnmatchedPasses / lệnh gạt đang chờ
@@ -1013,11 +1195,16 @@ void handleCommand(String cmd) {
     }
   }
   else if (cmd == "CONV_REV") {
-    rejectReversing = false;
+    if (rejectReversing) return;
     rejectWaitTr1Clear = false;
     rejectTr1ClearSince = 0;
     rejectSawTr1Return = false;
     rejectTr1GoneSince = 0;
+    if (s1DelayPending || s2DelayPending || s1Sweeping || s2Sweeping || conveyorPaused) {
+      Serial.println("ERR:STATION_BUSY");
+      return;
+    }
+    clearStationEdgeLatches();
     conveyorForward = !conveyorForward;
     setConveyor(conveyorRunning, conveyorSpeed, conveyorForward);
     Serial.print("ACK: CONV_REV (Forward=");
@@ -1058,17 +1245,22 @@ void handleCommand(String cmd) {
     Serial.println("ACK: SERVO1_OPEN (Chân 11)");
   }
   else if (cmd == "SERVO1_CLOSE") {
+    reportRoute(sweep1Op, false);
+    sweep1Op = "";
     s1DelayPending = false;
     s1Sweeping = false;
     setServo1Angle(SERVO1_CLOSE_ANGLE);
     Serial.println("ACK: SERVO1_CLOSE (Chân 11)");
   }
   else if (cmd == "TEST_1R") {
-    station1Queue.push(TGT_1R);
-    if (!s1Sweeping) setServo1Angle(SERVO1_CLOSE_ANGLE);
-    Serial.println("ACK: TEST_1R (Chờ kích cảm biến 17)");
+    if (station1Queue.push(TGT_1R)) {
+      if (!s1Sweeping) setServo1Angle(SERVO1_CLOSE_ANGLE);
+      Serial.println("ACK: TEST_1R (Chờ kích cảm biến 17)");
+    }
   }
   else if (cmd == "SWEEP1") {
+    reportRoute(sweep1Op, false);
+    sweep1Op = "";
     s1DelayPending = false;
     setServo1Angle(SERVO1_OPEN_ANGLE);
     s1Sweeping = true;
@@ -1082,17 +1274,22 @@ void handleCommand(String cmd) {
     Serial.println("ACK: SERVO2_OPEN (Chân 9)");
   }
   else if (cmd == "SERVO2_CLOSE") {
+    reportRoute(sweep2Op, false);
+    sweep2Op = "";
     s2DelayPending = false;
     s2Sweeping = false;
     setServo2Angle(SERVO2_CLOSE_ANGLE);
     Serial.println("ACK: SERVO2_CLOSE (Chân 9)");
   }
   else if (cmd == "TEST_2R") {
-    station2Queue.push(TGT_2R);
-    if (!s2Sweeping) setServo2Angle(SERVO2_CLOSE_ANGLE);
-    Serial.println("ACK: TEST_2R (Chờ kích cảm biến 16)");
+    if (station2Queue.push(TGT_2R)) {
+      if (!s2Sweeping) setServo2Angle(SERVO2_CLOSE_ANGLE);
+      Serial.println("ACK: TEST_2R (Chờ kích cảm biến 15)");
+    }
   }
   else if (cmd == "SWEEP2") {
+    reportRoute(sweep2Op, false);
+    sweep2Op = "";
     s2DelayPending = false;
     setServo2Angle(SERVO2_OPEN_ANGLE);
     s2Sweeping = true;
@@ -1375,6 +1572,7 @@ void handleCommand(String cmd) {
     Serial.println(relaxDelayMs);
   }
   else if (cmd == "CLEAR_QUEUE") {
+    sweep1Op = sweep2Op = "";
     station1Queue.clear();
     station2Queue.clear();
     resetSensorLatches();
@@ -1420,6 +1618,13 @@ void handleCommand(String cmd) {
     Serial.print(conveyorActiveLow ? "LOW" : "HIGH");
     Serial.print("|CONV:");
     Serial.print(conveyorRunning ? "ON" : "OFF");
+    // Optional status extension. CONV and Q remain compatible with older clients.
+    Serial.print("|MOTION:");
+    if (safetyStopLatched) Serial.print("FAULT");
+    else if (conveyorPaused) Serial.print("PAUSED");
+    else if (!conveyorRunning) Serial.print("STOPPED");
+    else if (rejectReversing || !conveyorForward) Serial.print("REVERSE");
+    else Serial.print("FORWARD");
     Serial.print("|SPD:");
     Serial.print(conveyorSpeed);
     Serial.print("|SWEEP:");
@@ -1453,6 +1658,7 @@ void handleCommand(String cmd) {
     Serial.println(DOOR_OPEN_ANGLE);
   }
   else if (cmd == "RESET") {
+    sweep1Op = sweep2Op = "";
     station1Queue.clear();
     station2Queue.clear();
     resetSensorLatches();
@@ -1465,11 +1671,15 @@ void handleCommand(String cmd) {
     s2Sweeping = false;
     s1LastPassMs = 0;
     s2LastPassMs = 0;
+    lastTr1TriggerTime = 0;
+    hasTr1TriggerTime = false;
     setServo1Angle(SERVO1_CLOSE_ANGLE);
     setServo2Angle(SERVO2_CLOSE_ANGLE);
     doorIsOpen = false;
     doorAutoCloseAt = 0;
     setDoorServoAngle(DOOR_CLOSE_ANGLE);
+    conveyorForward = true;
+    sensorTr1.blockedAccumMs = sensor1R.blockedAccumMs = sensor2R.blockedAccumMs = 0;
     stopConveyor();
     startBeep(100, 1);
     Serial.println("ACK: RESET (Xóa hàng đợi, Servos về góc nghỉ, Băng tải dừng)");
@@ -1526,7 +1736,7 @@ void setup() {
 
   lastLoopMs = millis();
   Serial.println("=================================================");
-  Serial.println("ESP32-S3 BOOK SORTING V2.8.0 READY (SAFETY-LOCK + ESTOP-GPIO13 + HEARTBEAT-5S + CHECKSUM)");
+  Serial.println("ESP32-S3 BOOK SORTING V2.8.1 READY (SAFETY-LOCK + ESTOP-GPIO13 + HEARTBEAT-5S + CHECKSUM)");
   Serial.print("Limits: S1("); Serial.print(SERVO1_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO1_OPEN_ANGLE);
   Serial.print(") S2("); Serial.print(SERVO2_CLOSE_ANGLE); Serial.print(","); Serial.print(SERVO2_OPEN_ANGLE); Serial.println(")");
 #if ENABLE_RFID_MFRC522
@@ -1555,13 +1765,21 @@ void loop() {
   while (Serial.available() > 0) {
     char c = Serial.read();
     if (c == '\n' || c == '\r') {
-      if (inputLen > 0) {
+      if (inputOverflow) {
+        Serial.println("ERR:CMD_TOO_LONG");
+      } else if (inputLen > 0) {
         inputBuf[inputLen] = '\0';
         handleCommand(String(inputBuf));
+      }
+      inputLen = 0;
+      inputOverflow = false;
+    } else if (!inputOverflow) {
+      if (inputLen < sizeof(inputBuf) - 1) {
+        inputBuf[inputLen++] = c;
+      } else {
+        inputOverflow = true;
         inputLen = 0;
       }
-    } else if (inputLen < sizeof(inputBuf) - 1) {
-      inputBuf[inputLen++] = c;
     }
   }
 
@@ -1597,6 +1815,7 @@ void loop() {
       rejectTr1GoneSince = 0;
       rejectLastDoneMs = now;
       lastTr1TriggerTime = now;
+      hasTr1TriggerTime = true;
       rejectWaitTr1Clear = true;
       rejectTr1ClearSince = 0;
       resetSensorLatches(false);
@@ -1622,7 +1841,7 @@ void loop() {
     }
   }
 
-  bool forwardRunning = conveyorRunning && conveyorForward && !rejectReversing;
+  bool forwardRunning = conveyorRunning && conveyorForward && !rejectReversing && !convPendingApply;
   bool rejectLocked = rejectReversing || (rejectLastDoneMs > 0 && (now - rejectLastDoneMs) < REJECT_REARM_COOL_MS);
 
   if (sensorTr1.checkJam(now, dtMs, forwardRunning)) {
@@ -1646,12 +1865,15 @@ void loop() {
   station1Queue.tick(dtMs, forwardRunning);
   station2Queue.tick(dtMs, forwardRunning);
 
-  // 3. Trạm 1 (GPIO 18): Nạp lại theo sườn xuống khi CB18 trống liên tục >= 180ms (không khóa cứng 1.2s)
+  // 3. Trạm 1 (GPIO 18): Nạp lại theo sườn xuống khi CB18 trống liên tục >= getEffectiveTr1RearmClearMs()
+  unsigned long effectiveTr1RearmClearMs = getEffectiveTr1RearmClearMs();
+  unsigned long effectiveTr1MinGapMs = getEffectiveTr1MinGapMs();
+  unsigned long effectiveEdgeGuardMs = getEffectiveEdgeMinGuardMs();
   if (!sensorTr1.stableState) {
     if (!tr1ArmedForNext) {
       if (tr1ClearSinceMs == 0) {
         tr1ClearSinceMs = now;
-      } else if ((now - tr1ClearSinceMs) >= TR1_REARM_CLEAR_MS) {
+      } else if ((now - tr1ClearSinceMs) >= effectiveTr1RearmClearMs) {
         tr1ArmedForNext = true;
         tr1ClearSinceMs = 0;
       }
@@ -1661,10 +1883,13 @@ void loop() {
   }
   if (aiPendingCount > 0 && (now - aiPendingLastMs) > 12000UL) {
     aiPendingCount = 0;
+    s1UnmatchedPasses = 0;
+    s2UnmatchedPasses = 0;
   }
-  if (tr1Rising && tr1ArmedForNext && !rejectLocked && !rejectWaitTr1Clear) {
-    if (lastTr1TriggerTime == 0 || (now - lastTr1TriggerTime) >= TR1_MIN_GAP_MS) {
+  if (tr1Rising && tr1ArmedForNext && !rejectLocked && !rejectWaitTr1Clear && forwardRunning) {
+    if (!hasTr1TriggerTime || (unsigned long)(now - lastTr1TriggerTime) >= effectiveTr1MinGapMs) {
       lastTr1TriggerTime = now;
+      hasTr1TriggerTime = true;
       tr1ArmedForNext = false;
       tr1ClearSinceMs = 0;
       if (aiPendingCount < 8) aiPendingCount++;
@@ -1674,20 +1899,22 @@ void loop() {
     }
   }
 
-  // 4. Trạm Cảm biến 17 (Ngăn 1 - 1R): Bảo toàn đúng thứ tự vật lý qua trạm + chốt sườn lên & bù trễ AI
-  if (s1EdgeLatched && (!sensor1R.stableState || (now - s1EdgeLatchedAt) >= 1200UL)) {
-    s1EdgeLatched = false;
-  }
-  if (s1UnmatchedPasses > 0 && (now - s1EarlyPassMs) > 6000UL) {
-    s1UnmatchedPasses = 0;
+  // 4. Trạm Cảm biến 17 (Ngăn 1 - 1R): Bảo toàn đúng thứ tự vật lý qua trạm + chốt sườn lên dạng bộ đếm & bù trễ AI
+  if (!conveyorPaused) {
+    expireEdgeLatches(s1LatchedCount, s1LatchedQueueMs, now);
   }
   bool s1Armed = (!rejectLocked)
               && ((s1LastDoneMs == 0) || ((now - s1LastDoneMs) >= SWEEP_REARM_COOL_MS))
               && ((s1LastPassMs == 0) || ((now - s1LastPassMs) >= PASS_REARM_COOL_MS));
-  if (s1Rising && !rejectLocked && !rejectWaitTr1Clear && (s1Sweeping || s1DelayPending || !s1Armed)) {
-    if ((s1LastDoneMs == 0 || (now - s1LastDoneMs) >= 150UL) && (s1LastPassMs == 0 || (now - s1LastPassMs) >= 200UL)) {
-      s1EdgeLatched = true;
-      s1EdgeLatchedAt = now;
+  if (s1Rising && !rejectLocked && !rejectWaitTr1Clear
+      && (forwardRunning || conveyorPaused) && (station1Queue.count > 0)
+      && (conveyorPaused || s1Sweeping || s1DelayPending || !s1Armed)) {
+    if ((s1LastDoneMs == 0 || (now - s1LastDoneMs) >= effectiveEdgeGuardMs)
+        && (s1LastPassMs == 0 || (now - s1LastPassMs) >= effectiveEdgeGuardMs)
+        && (s1LastTriggerEdgeMs == 0 || (now - s1LastTriggerEdgeMs) >= effectiveEdgeGuardMs)
+        && (s1LatchedCount < station1Queue.count)) {
+      pushEdgeLatch(s1LatchedCount, s1LatchedQueueMs, station1Queue.count, now);
+      s1LastTriggerEdgeMs = now;
     }
   }
 
@@ -1701,16 +1928,39 @@ void loop() {
       setServo1Angle(SERVO1_CLOSE_ANGLE);
       s1Sweeping = false;
       s1LastDoneMs = now;
+      reportRoute(sweep1Op, true);
+      sweep1Op = "";
       Serial.println("DONE_1R");
     }
-  } else if (!conveyorPaused && station1Queue.count > 0) {
-    if (s1Armed && (s1Rising || (s1EdgeLatched && sensor1R.stableState))) {
-      s1EdgeLatched = false;
+  } else if (forwardRunning && station1Queue.count > 0) {
+    if (s1Armed && (s1Rising || s1LatchedCount > 0)) {
+      BookTarget headTarget = station1Queue.targets[station1Queue.head];
+      if (headTarget != TGT_1R && station2Queue.count >= MAX_QUEUE) {
+        Serial.println("ERR:FIFO_S2_FULL");
+        startBeep(160, 4);
+        triggerSafetyStop("FIFO_S2_FULL");
+        return;
+      }
+      bool hadS1Latch = (s1LatchedCount > 0);
+      if (hadS1Latch) {
+        popEdgeLatch(s1LatchedCount, s1LatchedQueueMs);
+      }
       unsigned long s1Age = station1Queue.peekAge();
       updateTransitEma(emaPushToS1Ms, s1Age);
       BookTarget t = TGT_PASS;
+      String op = station1Queue.ops[station1Queue.head];
       station1Queue.pop(t);
+      if (hadS1Latch && s1Rising && (s1LatchedCount < station1Queue.count)
+          && (s1LastDoneMs == 0 || (now - s1LastDoneMs) >= effectiveEdgeGuardMs)
+          && (s1LastPassMs == 0 || (now - s1LastPassMs) >= effectiveEdgeGuardMs)
+          && (s1LastTriggerEdgeMs == 0 || (now - s1LastTriggerEdgeMs) >= effectiveEdgeGuardMs)) {
+        pushEdgeLatch(s1LatchedCount, s1LatchedQueueMs, station1Queue.count, now);
+        s1LastTriggerEdgeMs = now;
+      } else if (!hadS1Latch && s1Rising) {
+        s1LastTriggerEdgeMs = now;
+      }
       if (t == TGT_1R) {
+        sweep1Op = op;
         if (s1DelayMs > 0) {
           s1DelayPending = true;
           s1DelayStart = now;
@@ -1718,14 +1968,21 @@ void loop() {
           startServo1SweepNow(now);
         }
       } else {
-        // Sách 2R hoặc PASS đi qua CB17 không bị gạt -> chuyển tiếp đúng thứ tự sang Trạm 2 (CB16)
+        // Sách 2R hoặc PASS đi qua CB17 không bị gạt -> chuyển tiếp đúng thứ tự sang Trạm 2 (CB15)
         s1LastPassMs = now;
-        station2Queue.push(t);
+        if (!station2Queue.push(t, op)) {
+          Serial.println("ERR:FIFO_S2_FULL");
+          triggerSafetyStop("FIFO_S2_FULL");
+          return;
+        }
         Serial.println(t == TGT_2R ? "PASS_S1:2R" : "PASS_S1:PASS");
       }
     } else if (station1Queue.peekAge() > fifoTimeout1Ms) {
       BookTarget t = TGT_PASS;
+      reportRoute(station1Queue.ops[station1Queue.head], false);
       station1Queue.pop(t);
+      clampEdgeLatches(s1LatchedCount, s1LatchedQueueMs, (uint8_t)max(0, station1Queue.count));
+      clampEdgeLatches(s2LatchedCount, s2LatchedQueueMs, getS2LatchCap());
       if (t == TGT_1R) {
         startBeep(140, 3);
         Serial.println("WARN:FIFO_TIMEOUT_1R");
@@ -1738,11 +1995,16 @@ void loop() {
         Serial.println("WARN:FIFO_TIMEOUT_PASS");
       }
     }
-  } else if (s1Rising && s1Armed) {
+  } else if (forwardRunning && (s1Rising || s1LatchedCount > 0) && s1Armed) {
+    if (s1LatchedCount > 0) {
+      popEdgeLatch(s1LatchedCount, s1LatchedQueueMs);
+    }
+    if (s1Rising) {
+      s1LastTriggerEdgeMs = now;
+    }
     if (aiPendingCount > 0) {
       // Sách vượt qua CB17 đúng lúc PC/AI còn đang xử lý -> ghi nhận để bù thẳng sang S2Q khi lệnh AI về tới
-      if (s1UnmatchedPasses < 4) s1UnmatchedPasses++;
-      s1EarlyPassMs = now;
+      if (s1UnmatchedPasses < aiPendingCount) s1UnmatchedPasses++;
       s1LastPassMs = now;
       Serial.println("WARN:S1_EARLY_PASS");
     } else {
@@ -1752,17 +2014,24 @@ void loop() {
     }
   }
 
-  // 5. Trạm Cảm biến 16 (Ngăn 2 - 2R): Chỉ gạt sách 2R, còn PASS cho đi thẳng Ngăn 3 (kèm cứu hộ 2R nếu CB17 trượt)
-  if (s2EdgeLatched && (!sensor2R.stableState || (now - s2EdgeLatchedAt) >= 1200UL)) {
-    s2EdgeLatched = false;
+  // 5. Trạm Cảm biến 15 (Ngăn 2 - 2R): Chỉ gạt sách 2R, còn PASS cho đi thẳng Ngăn 3 (kèm cứu hộ 2R nếu CB17 trượt)
+  if (!conveyorPaused) {
+    expireEdgeLatches(s2LatchedCount, s2LatchedQueueMs, now);
   }
   bool s2Armed = (!rejectLocked)
               && ((s2LastDoneMs == 0) || ((now - s2LastDoneMs) >= SWEEP_REARM_COOL_MS))
               && ((s2LastPassMs == 0) || ((now - s2LastPassMs) >= PASS_REARM_COOL_MS));
-  if (s2Rising && !rejectLocked && !rejectWaitTr1Clear && (s2Sweeping || s2DelayPending || !s2Armed)) {
-    if ((s2LastDoneMs == 0 || (now - s2LastDoneMs) >= 150UL) && (s2LastPassMs == 0 || (now - s2LastPassMs) >= 200UL)) {
-      s2EdgeLatched = true;
-      s2EdgeLatchedAt = now;
+  uint8_t s2LatchCap = getS2LatchCap();
+  if (s2Rising && !rejectLocked && !rejectWaitTr1Clear
+      && (forwardRunning || conveyorPaused)
+      && (s2LatchCap > 0)
+      && (conveyorPaused || s2Sweeping || s2DelayPending || !s2Armed)) {
+    if ((s2LastDoneMs == 0 || (now - s2LastDoneMs) >= effectiveEdgeGuardMs)
+        && (s2LastPassMs == 0 || (now - s2LastPassMs) >= effectiveEdgeGuardMs)
+        && (s2LastTriggerEdgeMs == 0 || (now - s2LastTriggerEdgeMs) >= effectiveEdgeGuardMs)
+        && (s2LatchedCount < s2LatchCap)) {
+      pushEdgeLatch(s2LatchedCount, s2LatchedQueueMs, s2LatchCap, now);
+      s2LastTriggerEdgeMs = now;
     }
   }
 
@@ -1776,16 +2045,35 @@ void loop() {
       setServo2Angle(SERVO2_CLOSE_ANGLE);
       s2Sweeping = false;
       s2LastDoneMs = now;
+      reportRoute(sweep2Op, true);
+      sweep2Op = "";
       Serial.println("DONE_2R");
     }
-  } else if (!conveyorPaused && station2Queue.count > 0) {
-    if (s2Armed && (s2Rising || (s2EdgeLatched && sensor2R.stableState))) {
-      s2EdgeLatched = false;
+  } else if (forwardRunning && station2Queue.count > 0) {
+    if (s2Armed && (s2Rising || s2LatchedCount > 0)) {
+      bool hadS2Latch = (s2LatchedCount > 0);
+      if (hadS2Latch) {
+        popEdgeLatch(s2LatchedCount, s2LatchedQueueMs);
+      }
       unsigned long s2Age = station2Queue.peekAge();
       updateTransitEma(emaS1ToS2Ms, s2Age);
       BookTarget t = TGT_PASS;
+      String op = station2Queue.ops[station2Queue.head];
       station2Queue.pop(t);
+      if (hadS2Latch && s2Rising) {
+        uint8_t nextS2Cap = getS2LatchCap();
+        if ((s2LatchedCount < nextS2Cap)
+            && (s2LastDoneMs == 0 || (now - s2LastDoneMs) >= effectiveEdgeGuardMs)
+            && (s2LastPassMs == 0 || (now - s2LastPassMs) >= effectiveEdgeGuardMs)
+            && (s2LastTriggerEdgeMs == 0 || (now - s2LastTriggerEdgeMs) >= effectiveEdgeGuardMs)) {
+          pushEdgeLatch(s2LatchedCount, s2LatchedQueueMs, nextS2Cap, now);
+          s2LastTriggerEdgeMs = now;
+        }
+      } else if (!hadS2Latch && s2Rising) {
+        s2LastTriggerEdgeMs = now;
+      }
       if (t == TGT_2R) {
+        sweep2Op = op;
         if (s2DelayMs > 0) {
           s2DelayPending = true;
           s2DelayStart = now;
@@ -1794,11 +2082,14 @@ void loop() {
         }
       } else {
         s2LastPassMs = now;
+        reportRoute(op, true);
         Serial.println("DONE_PASS");
       }
     } else if (station2Queue.peekAge() > fifoTimeout2Ms) {
       BookTarget t = TGT_PASS;
+      reportRoute(station2Queue.ops[station2Queue.head], false);
       station2Queue.pop(t);
+      clampEdgeLatches(s2LatchedCount, s2LatchedQueueMs, getS2LatchCap());
       if (t == TGT_2R) {
         startBeep(140, 3);
         Serial.println("WARN:FIFO_TIMEOUT_2R");
@@ -1807,15 +2098,31 @@ void loop() {
         Serial.println("WARN:FIFO_TIMEOUT_PASS");
       }
     }
-  } else if (station1Queue.count > 0 && s2Armed && (s2Rising || (s2EdgeLatched && sensor2R.stableState))) {
-    // Trường hợp sách 2R bị trượt cảm biến CB17 (bìa tối/nghiêng) nên vẫn nằm ở đầu S1Q khi đã tới CB16 -> Cứu gạt Ngăn 2 trong cửa sổ thời gian động!
+  } else if (forwardRunning && !conveyorPaused && station2Queue.count == 0 && station1Queue.count > 0 && s2Armed && (s2Rising || s2LatchedCount > 0)) {
+    // Trường hợp sách 2R bị trượt cảm biến CB17 (bìa tối/nghiêng) nên vẫn nằm ở đầu S1Q khi đã tới CB15 -> Cứu gạt Ngăn 2 trong cửa sổ thời gian động!
     unsigned long ageS1 = station1Queue.peekAge();
     unsigned long rescueMinMs = 0, rescueMaxMs = 0;
     computeRescueWindowMs(rescueMinMs, rescueMaxMs);
     if (station1Queue.targets[station1Queue.head] == TGT_2R && ageS1 >= rescueMinMs && ageS1 <= rescueMaxMs) {
-      s2EdgeLatched = false;
+      bool hadS2Latch = (s2LatchedCount > 0);
+      if (hadS2Latch) {
+        popEdgeLatch(s2LatchedCount, s2LatchedQueueMs);
+      }
       BookTarget t = TGT_PASS;
+      sweep2Op = station1Queue.ops[station1Queue.head];
       station1Queue.pop(t);
+      if (hadS2Latch && s2Rising) {
+        uint8_t nextS2Cap = getS2LatchCap();
+        if ((s2LatchedCount < nextS2Cap)
+            && (s2LastDoneMs == 0 || (now - s2LastDoneMs) >= effectiveEdgeGuardMs)
+            && (s2LastPassMs == 0 || (now - s2LastPassMs) >= effectiveEdgeGuardMs)
+            && (s2LastTriggerEdgeMs == 0 || (now - s2LastTriggerEdgeMs) >= effectiveEdgeGuardMs)) {
+          pushEdgeLatch(s2LatchedCount, s2LatchedQueueMs, nextS2Cap, now);
+          s2LastTriggerEdgeMs = now;
+        }
+      } else if (!hadS2Latch && s2Rising) {
+        s2LastTriggerEdgeMs = now;
+      }
       Serial.println("RESCUE_S2_FROM_S1");
       if (s2DelayMs > 0) {
         s2DelayPending = true;
@@ -1823,9 +2130,17 @@ void loop() {
       } else {
         startServo2SweepNow(now);
       }
+    } else if (s2LatchedCount > 0) {
+      // Cạnh đến quá sớm (ageS1 < rescueMinMs) hoặc không đủ điều kiện cứu hộ -> xả latch, tránh treo oan kích cứu hộ muộn
+      clampEdgeLatches(s2LatchedCount, s2LatchedQueueMs, 0);
     }
-  } else if (station1Queue.count == 0 && station2Queue.count == 0 && s2Rising && s2Armed) {
+  } else if (forwardRunning && station1Queue.count == 0 && station2Queue.count == 0 && s2Rising && s2Armed) {
+    if (s2UnmatchedPasses < s1UnmatchedPasses) {
+      s2UnmatchedPasses++;
+    }
     s2EarlyPassMs = now;
+    hasS2EarlyPass = true;
+    s2LastTriggerEdgeMs = now;
   }
 
   delay(2);

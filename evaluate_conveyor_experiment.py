@@ -46,6 +46,7 @@ def evaluate_rows(rows: list) -> dict:
     mech_known = 0
     mech_ok = 0
     e2e_ok = 0
+    expected_count = {c: 0 for c in CLASSES}
     latencies = []
     reject_labels = ("REJECT", "STOP", "EMPTY", "REJECT_REV", "CANCEL", "NONE")
 
@@ -56,6 +57,7 @@ def evaluate_rows(rows: list) -> dict:
             invalid += 1
             continue
         total += 1
+        expected_count[exp] += 1
         if pred in CLASSES:
             classified += 1
             cm[exp][pred] += 1
@@ -82,18 +84,20 @@ def evaluate_rows(rows: list) -> dict:
     for c in CLASSES:
         tp = cm[c][c]
         fp = sum(cm[t][c] for t in CLASSES if t != c)
-        fn = sum(cm[c][p] for p in CLASSES if p != c)
+        support = expected_count[c]
+        # Mọi lượt có nhãn c nhưng bị dự đoán sang ngăn khác hoặc bị từ chối đều là FN
+        fn = max(0, support - tp)
         prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-        rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        rec = tp / support if support > 0 else 0.0
         f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
         per_class[c] = {
             "tp": tp, "fp": fp, "fn": fn,
             "precision": round(prec * 100, 1),
             "recall": round(rec * 100, 1),
             "f1": round(f1 * 100, 1),
-            "support": tp + fn,
+            "support": support,
         }
-        if (tp + fn) > 0:
+        if support > 0:
             precs.append(prec)
             recs.append(rec)
             f1s.append(f1)
@@ -112,7 +116,8 @@ def evaluate_rows(rows: list) -> dict:
         "mech_unverified": total - mech_known,
         "mech_success_rate": round(mech_ok / mech_known * 100, 1) if mech_known else None,
         "mech_error_rate": round((mech_known - mech_ok) / mech_known * 100, 1) if mech_known else None,
-        "e2e_accuracy": round(e2e_ok / total * 100, 1) if total else 0.0,
+        "e2e_accuracy": round(e2e_ok / mech_known * 100, 1) if mech_known > 0 else None,
+        "e2e_verified": mech_known,
         "macro_precision": round(statistics.mean(precs) * 100, 1) if precs else 0.0,
         "macro_recall": round(statistics.mean(recs) * 100, 1) if recs else 0.0,
         "macro_f1": round(statistics.mean(f1s) * 100, 1) if f1s else 0.0,
@@ -123,13 +128,17 @@ def evaluate_rows(rows: list) -> dict:
     }
 
 
+def format_optional_percent(value) -> str:
+    return "chưa xác minh" if value is None else f"{value}%"
+
+
 def evaluate_realtime_constraint(
     speed_trials_s: list,
     distance_cm: float = 100.0,
     d_s1_cm: float = 20.0,
     d_s2_cm: float = 50.5,
-    capture_delay_ms: int = 180,
-    settle_delay_ms: int = 140,
+    capture_delay_ms: int = 0,
+    settle_delay_ms: int = 0,
     lat_p95_ms: int = 0,
 ) -> dict:
     """Tính vận tốc băng tải thực đo từ các lần bấm giờ và kiểm tra điều kiện t_total < d / v."""
@@ -195,8 +204,8 @@ def main():
     ap.add_argument("--csv", default="real_conveyor_template.csv", help="File CSV kết quả chạy thật đã điền cột expected_bin")
     ap.add_argument("--speed-trials", nargs="*", type=float, default=[], help="Các lần bấm giờ (giây) cho đoạn băng distance-cm")
     ap.add_argument("--distance-cm", type=float, default=100.0, help="Đoạn đường đo vận tốc (cm, mặc định 100)")
-    ap.add_argument("--capture-delay-ms", type=int, default=180)
-    ap.add_argument("--settle-delay-ms", type=int, default=140)
+    ap.add_argument("--capture-delay-ms", type=int, default=0)
+    ap.add_argument("--settle-delay-ms", type=int, default=0)
     ap.add_argument("--out-img", default=os.path.join(BASE_DIR, "diagrams", "confusion_matrix_thuc_nghiem.png"))
     args = ap.parse_args()
 
@@ -220,7 +229,7 @@ def main():
     mech_txt = "chưa xác minh" if res["mech_success_rate"] is None else f"{res['mech_success_rate']}% (Lỗi cơ khí: {res['mech_error_rate']}%)"
     print(f"- Độ tin cậy cơ khí/cảm biến:           {mech_txt} (đã xác minh {res['mech_verified']}/{res['total']})")
     print(f"- Tỷ lệ từ chối/không phân ngăn:          {res['reject_rate']}% ({res['rejected']} lượt)")
-    print(f"- Tỷ lệ phân loại đúng đầu-cuối (E2E):  {res['e2e_accuracy']}%")
+    print(f"- Tỷ lệ phân loại đúng đầu-cuối (E2E):  {format_optional_percent(res['e2e_accuracy'])} (đã xác minh cơ khí {res['e2e_verified']}/{res['total']})")
     print(f"- Macro Precision / Recall / F1:        {res['macro_precision']}% / {res['macro_recall']}% / {res['macro_f1']}%")
     print(f"- Độ trễ TB / P50 / P95:                {res['lat_avg_ms']}ms / {res['lat_p50_ms']}ms / {res['lat_p95_ms']}ms")
     print("\n| Thực tế \\ Dự đoán | 1R | 2R | PASS | Precision | Recall | F1 |")

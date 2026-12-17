@@ -5,11 +5,13 @@ import copy
 import math
 import os
 import queue
+from contextlib import nullcontext
 import re
 import statistics
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -21,6 +23,13 @@ import book_lookup as blookup
 import debug_logger as dbglog
 import gemini_vision as gv
 import library_db as ldb
+from booksort.vision.local_models import reader_for_mode
+from booksort.hardware.route_tracker import (
+    commit_mode4_inventory,
+    get_route_tracker,
+    prune_app_route_pending,
+    resolve_app_route_ttl_s,
+)
 from booksort.ui.theme import (
     C_AMBER,
     C_EMERALD,
@@ -35,6 +44,200 @@ from booksort.ui.theme import (
 import logging
 
 _LOG = logging.getLogger(__name__)
+_JOB_MODE_LOCAL = threading.local()
+
+
+class _ModeSnapshot:
+    """Bản sao bất biến theo lượt quét của chế độ và bộ quy tắc phân loại."""
+
+    __slots__ = ("active_mode", "custom_rules", "subject_rules", "class_rules", "bins")
+
+    def __init__(self, active_mode: str, custom_rules: dict, subject_rules: dict, class_rules: dict):
+        self.active_mode = str(active_mode or "mode1")
+        self.custom_rules = copy.deepcopy(custom_rules) if isinstance(custom_rules, dict) else {}
+        self.subject_rules = copy.deepcopy(subject_rules) if isinstance(subject_rules, dict) else {}
+        self.class_rules = copy.deepcopy(class_rules) if isinstance(class_rules, dict) else {}
+        bins = core.MODES.get(self.active_mode, {}).get("bins", {})
+        if self.active_mode == "mode5":
+            bins = core.build_mode5_bins(self.subject_rules)
+        elif self.active_mode == "mode6":
+            bins = core.build_mode6_bins(self.class_rules)
+        self.bins = copy.deepcopy(bins)
+
+
+def _capture_mode_snapshot(app, mode: str = None) -> _ModeSnapshot:
+    mk = mode if mode is not None else getattr(app, "active_mode", "mode1")
+    rules = getattr(app, "custom_rules", None)
+    if rules is None:
+        rules = dict(getattr(core, "DEFAULT_CUSTOM_RULES", {}))
+    subj_rules = getattr(app, "subject_rules", None)
+    if subj_rules is None:
+        subj_rules = dict(getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"}))
+    cls_rules = getattr(app, "class_rules", None)
+    if cls_rules is None:
+        cls_rules = dict(getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
+    return _ModeSnapshot(mk, rules, subj_rules, cls_rules)
+
+
+def _push_job_ctx(app, snap: _ModeSnapshot, book_deadline: float = None) -> list:
+    stack = getattr(_JOB_MODE_LOCAL, "stack", None)
+    if stack is None:
+        stack = []
+        _JOB_MODE_LOCAL.stack = stack
+    entry = [id(app), snap, book_deadline, False, 0.0]
+    stack.append(entry)
+    return entry
+
+
+def _pop_job_ctx(entry: list):
+    stack = getattr(_JOB_MODE_LOCAL, "stack", None)
+    if not stack:
+        return
+    if stack[-1] is entry:
+        stack.pop()
+    else:
+        for i in range(len(stack) - 1, -1, -1):
+            if stack[i] is entry:
+                stack.pop(i)
+                break
+
+
+def _get_active_job_entry(app):
+    stack = getattr(_JOB_MODE_LOCAL, "stack", None)
+    if not stack:
+        return None
+    app_id = id(app)
+    for entry in reversed(stack):
+        if entry[0] == app_id:
+            return entry
+    return None
+
+
+def _get_active_job_snap(app):
+    entry = _get_active_job_entry(app)
+    return entry[1] if entry is not None else None
+
+
+def _get_active_job_deadline(app):
+    entry = _get_active_job_entry(app)
+    return entry[2] if entry is not None else None
+
+
+def _resolve_job_ctx(app, mode: str = None):
+    snap = _get_active_job_snap(app)
+    if mode is not None:
+        mk = mode
+    elif snap is not None:
+        mk = snap.active_mode
+    else:
+        mk = getattr(app, "active_mode", "mode1")
+
+    if snap is not None and (mode is None or mode == snap.active_mode):
+        rules = snap.custom_rules
+        subj_rules = snap.subject_rules
+        cls_rules_base = snap.class_rules
+    else:
+        rules = getattr(app, "custom_rules", None) or {}
+        subj_rules = getattr(app, "subject_rules", None) or dict(
+            getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"})
+        )
+        cls_rules_base = getattr(app, "class_rules", None) or dict(getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
+    return mk, rules, subj_rules, cls_rules_base
+
+
+def _merge_live_quota_done(app, base_rules: dict) -> dict:
+    rules = copy.deepcopy(base_rules or getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
+    live = getattr(app, "class_rules", None)
+    if isinstance(live, dict) and isinstance(live.get("done"), dict):
+        classes = rules.get("classes") or {}
+        live_done = live.get("done") or {}
+        done_out = rules.setdefault("done", {})
+        for cname in classes:
+            if cname in live_done and isinstance(live_done[cname], dict):
+                done_out[cname] = dict(live_done[cname])
+    return rules
+
+
+def _effective_class_rules(app, base_rules: dict = None):
+    prune_app_route_pending(app)
+    tracker = get_route_tracker(app)
+    with tracker.lock:
+        if base_rules is None:
+            snap = _get_active_job_snap(app)
+            base_rules = snap.class_rules if snap is not None else None
+        if base_rules is not None:
+            rules = _merge_live_quota_done(app, base_rules)
+        else:
+            rules = copy.deepcopy(getattr(app, "class_rules", getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {})))
+        pending_counts = tracker.active_quota_counts(ttl_s=resolve_app_route_ttl_s(app))
+        for name, subj_counts in pending_counts.items():
+            counts = rules.setdefault("done", {}).setdefault(name, {})
+            for subject, cnt in subj_counts.items():
+                counts[subject] = counts.get(subject, 0) + cnt
+        return rules
+
+
+def _reserve_quota(app, route, subject):
+    prune_app_route_pending(app)
+    tracker = get_route_tracker(app)
+    with tracker.lock:
+        current = core.normalize_class_quota_rules(_effective_class_rules(app))
+        updated = core.increment_mode6_done(copy.deepcopy(current), route, subject=subject)
+        for name, counts in updated["done"].items():
+            for key, count in counts.items():
+                if count > current["done"].get(name, {}).get(key, 0):
+                    return tracker.reserve_quota(name, key, route)
+    return None
+
+
+def _reserve_inventory(app, route, subj, gr):
+    prune_app_route_pending(app)
+    return get_route_tracker(app).reserve_inventory(subj, gr, route)
+
+
+def _capture_worker(app):
+    while True:
+        job = app._capture_q.get()
+        try:
+            if job is None:
+                return
+            cancel, deadline, capture, from_esp = job
+            if not cancel.wait(max(0.0, deadline - time.monotonic())):
+                try:
+                    capture()
+                except Exception:
+                    _LOG.exception("Lỗi chụp ảnh")
+                    if from_esp and not cancel.is_set():
+                        app.send_cmd("CANCEL")
+        finally:
+            if job is not None:
+                with app._pending_timers_lock:
+                    app._pending_captures.pop(cancel, None)
+            app._capture_q.task_done()
+            job = capture = None
+
+
+def _timed_read(app, reader_fn, *args, **kwargs):
+    entry = _get_active_job_entry(app)
+    started = time.perf_counter()
+    try:
+        return reader_fn(*args, **kwargs)
+    finally:
+        if entry is not None:
+            entry[4] += (time.perf_counter() - started) * 1000
+
+
+def _publish_scan(app, scan, crop):
+    # Images travel only with their own UI event. Never put them in the 500-row history.
+    preview = None
+    if scan["bin"] != "EMPTY" and crop is not None and getattr(crop, "size", 0):
+        try:
+            h, w = crop.shape[:2]
+            ratio = min(1.0, 720 / max(w, h))
+            preview = cv2.resize(crop, (max(1, round(w * ratio)), max(1, round(h * ratio))), interpolation=cv2.INTER_AREA)
+        except (ValueError, TypeError, cv2.error):
+            _LOG.warning("Không tạo được ảnh lượt quét %s", scan.get("id"), exc_info=True)
+    app.ui_q.put(("result", dict(scan, review_crop=preview)))
 
 
 class ClassificationPipelineMixin:
@@ -42,7 +245,11 @@ class ClassificationPipelineMixin:
 
     def _effective_openrouter_model(self, mode_key: str = None) -> str:
         """Trả về model OpenRouter thực tế theo chế độ: Mode 3 luôn tránh decision-1 và dùng Gemma 4 A4B."""
-        mk = mode_key if mode_key is not None else getattr(self, "active_mode", "mode1")
+        if mode_key is not None:
+            mk = mode_key
+        else:
+            snap = _get_active_job_snap(self)
+            mk = snap.active_mode if snap is not None else getattr(self, "active_mode", "mode1")
         raw_m = str(getattr(self, "openrouter_model", gv.DEFAULT_OPENROUTER_MODEL) or gv.DEFAULT_OPENROUTER_MODEL).strip()
         if mk == "mode3" and "gemini-decision-1" in raw_m.lower():
             return str(getattr(gv, "DEFAULT_MODE3_OPENROUTER_MODEL", "google/gemma-4-26b-a4b-it"))
@@ -107,7 +314,10 @@ class ClassificationPipelineMixin:
 
                 tm = threading.Timer(2.5, _bg_preload)
                 tm.daemon = True
-                tm.start()
+                with self._pending_timers_lock:
+                    if not self._closing:
+                        self._preload_timer = tm
+                        tm.start()
             return
         self._load_ocr_models_sync()
 
@@ -136,22 +346,9 @@ class ClassificationPipelineMixin:
             except Exception:
                 self.gpu_active = False
             self.log_ai(f"Đang nạp EasyOCR ({'GPU CUDA' if self.gpu_active else 'CPU'})...")
-            import easyocr
-            self.reader = easyocr.Reader(["vi", "en"], gpu=self.gpu_active, quantize=False)
-            _ft_cands = [
-                os.path.join(getattr(core, "BASE_DIR", ""), "training_easyocr", "latin_g2_finetuned.pth"),
-                os.path.join(getattr(sys, "_MEIPASS", "") or "", "training_easyocr", "latin_g2_finetuned.pth"),
-                os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "training_easyocr", "latin_g2_finetuned.pth"),
-            ]
-            _ft_path = next((p for p in _ft_cands if p and os.path.exists(p)), "")
-            if _ft_path:
-                try:
-                    import torch
-                    _rec = self.reader.recognizer.module if hasattr(self.reader.recognizer, "module") else self.reader.recognizer
-                    _rec.load_state_dict(torch.load(_ft_path, map_location=("cuda" if self.gpu_active else "cpu"), weights_only=True))
-                    self.log_ai("[OK] Đã nạp weight EasyOCR fine-tuned (latin_g2_finetuned.pth)")
-                except Exception as _ft_err:
-                    self.log_ai(f"[CẢNH BÁO] Không nạp được weight fine-tuned, dùng mặc định: {_ft_err}")
+            self.ui_q.put(("ocr_device", ("EasyOCR · Đang nạp mô hình", C_AMBER)))
+            from booksort.vision.local_models import load_reader
+            self.reader, weights = load_reader(core.BASE_DIR, self.gpu_active, self.log_ai)
             try:
                 _warm = np.zeros((128, 128, 3), dtype=np.uint8)
                 self.reader.readtext(_warm, detail=0, paragraph=False, canvas_size=448)
@@ -174,8 +371,10 @@ class ClassificationPipelineMixin:
                 self.ui_q.put(("ai_pill", (f"Cloud: {short_lbl}", C_SKY if has_ck else C_AMBER)))
             else:
                 self.ui_q.put(("ai_pill", (f"AI: Sẵn sàng ({eng})", C_EMERALD)))
+            self.ui_q.put(("ocr_device", (f"EasyOCR · {eng} · Trọng số {weights}", C_EMERALD)))
             self.log_ai(f"[OK] EasyOCR sẵn sàng ({eng})")
         except Exception as e:
+            self.ui_q.put(("ocr_device", ("EasyOCR · Nạp lỗi, xem nhật ký AI", C_AMBER)))
             self.log_ai(f"[CẢNH BÁO] Lỗi nạp EasyOCR: {e}")
         finally:
             self._ocr_loading = False
@@ -215,14 +414,14 @@ class ClassificationPipelineMixin:
 
     def _capture_sharpest_frame_with_ts(self, max_frames: int = 3, step_wait_s: float = 0.035):
         """Lấy cụm nhanh tối đa 3 khung hình kèm cổng kiểm tra sách vào trọn vùng Trạm 1 (gia hạn tối đa 3 khung nếu mới nhô mép)."""
-        best_f, best_id = self._get_frame()
-        lock = getattr(self, "cam_lock", None)
-        if lock is not None:
-            with lock:
-                best_ts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
-        else:
-            best_ts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+        def sample(previous=None):
+            if getattr(self, "cam_lock", None) is not None and hasattr(self, "latest_frame"):
+                return self._camera_sample(previous, 0.0 if previous is None else step_wait_s)
+            frame, fid = self._get_frame() if previous is None else self._get_frame_after(previous, step_wait_s)
+            return frame, fid, float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
 
+        session = getattr(self, "_cam_open_seq", 0)
+        best_f, best_id, best_ts = sample()
         if best_f is None or not getattr(self, "cam_run", False) or max_frames <= 1:
             return best_f, best_id, best_ts
 
@@ -243,38 +442,20 @@ class ClassificationPipelineMixin:
             return sc >= best_s
 
         cur_id = best_id
-        for _ in range(max_frames - 1):
-            nf, nid = self._get_frame_after(cur_id, step_wait_s)
-            if nf is None or nid == cur_id:
+        # Allow extra frames only until a complete book enters the selected zone.
+        for index in range(max_frames - 1 + (3 if zoned else 0)):
+            if index >= max_frames - 1 and best_comp:
                 break
-            if lock is not None:
-                with lock:
-                    nts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
-            else:
-                nts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+            nf, nid, nts = sample(cur_id)
+            if session != getattr(self, "_cam_open_seq", 0):
+                return None, 0, 0.0
+            if nf is None or nid <= cur_id:
+                break
             cur_id = nid
             sc = self._frame_sharpness_score(nf)
             comp, prog = core.check_entry_completeness(nf, sz, zf) if (zoned and hasattr(core, "check_entry_completeness")) else (True, 1.0)
             if _is_better(sc, comp, prog):
                 best_f, best_id, best_ts, best_s, best_comp, best_prog = nf, nid, nts, sc, comp, prog
-
-        if zoned and not best_comp and hasattr(core, "check_entry_completeness"):
-            for _ in range(3):
-                nf, nid = self._get_frame_after(cur_id, step_wait_s)
-                if nf is None or nid == cur_id:
-                    break
-                if lock is not None:
-                    with lock:
-                        nts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
-                else:
-                    nts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
-                cur_id = nid
-                sc = self._frame_sharpness_score(nf)
-                comp, prog = core.check_entry_completeness(nf, sz, zf)
-                if _is_better(sc, comp, prog):
-                    best_f, best_id, best_ts, best_s, best_comp, best_prog = nf, nid, nts, sc, comp, prog
-                if best_comp:
-                    break
         return best_f, best_id, best_ts
 
     def _capture_sharpest_frame(self, max_frames: int = 3, step_wait_s: float = 0.035):
@@ -304,7 +485,7 @@ class ClassificationPipelineMixin:
         )
         self.log_ai(rep["formatted"])
 
-    def _maybe_submit_parallel_cloud(self, frame, frame_ts: float, captured_at: float = 0.0):
+    def _maybe_submit_parallel_cloud(self, frame, frame_ts: float, captured_at: float = 0.0, mode_snap: _ModeSnapshot = None):
         """Gửi trước request Cloud Vision trên ThreadPool (tối đa 6 song song) nhưng vẫn xả lệnh FIFO đúng thứ tự."""
         pool = getattr(self, "_cloud_pool", None)
         if pool is None or frame is None:
@@ -313,10 +494,16 @@ class ClassificationPipelineMixin:
             return None
         if ClassificationPipelineMixin._is_gemini_circuit_open(self):
             return None
+        full_snap = mode_snap if isinstance(mode_snap, _ModeSnapshot) else _capture_mode_snapshot(self)
+        mode_k = full_snap.active_mode
         if getattr(self, "enable_phash_cache", False) and hasattr(self, "_lookup_vision_cache"):
             try:
-                if self._lookup_vision_cache(frame) is not None:
-                    return None
+                _p_entry = _push_job_ctx(self, full_snap)
+                try:
+                    if self._lookup_vision_cache(frame) is not None:
+                        return None
+                finally:
+                    _pop_job_ctx(_p_entry)
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:317)", __name__, exc_info=True)
         ref_ts = float(captured_at) if float(captured_at or 0.0) > 0.0 else time.monotonic()
@@ -324,15 +511,14 @@ class ClassificationPipelineMixin:
             return None
         if not (hasattr(self, "_classify_cloud_vision") and hasattr(self, "active_mode") and hasattr(self, "custom_rules")):
             return None
-        mode_snap = self.active_mode
-        if mode_snap == "mode5":
-            rules_snap = dict(getattr(self, "subject_rules", getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"})))
-        elif mode_snap == "mode6":
-            rules_snap = copy.deepcopy(getattr(self, "class_rules", getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {})))
+        if mode_k == "mode5":
+            rules_snap = dict(full_snap.subject_rules)
+        elif mode_k == "mode6":
+            rules_snap = copy.deepcopy(_effective_class_rules(self, base_rules=full_snap.class_rules))
         else:
-            rules_snap = dict(self.custom_rules)
-        subj_rules_snap = dict(getattr(self, "subject_rules", getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"})))
-        cls_rules_snap = copy.deepcopy(getattr(self, "class_rules", getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {})))
+            rules_snap = dict(full_snap.custom_rules)
+        subj_rules_snap = dict(full_snap.subject_rules)
+        cls_rules_snap = copy.deepcopy(_effective_class_rules(self, base_rules=full_snap.class_rules))
         sz = getattr(self, "scan_zone", "full")
         zf = float(getattr(self, "scan_zone_frac", 0.52))
         to_cap = min(float(getattr(self, "gemini_timeout", 10.0) or 10.0), 4.5)
@@ -340,35 +526,21 @@ class ClassificationPipelineMixin:
         t_sub = time.monotonic()
 
         def _call_cloud():
-            provider = str(getattr(self, "cloud_provider", "gemini") or "gemini").strip().lower()
-            or_key = str(getattr(self, "openrouter_api_key", "") or "").strip()
-            gem_key = str(getattr(self, "gemini_api_key", "") or "").strip()
-            or_model = ClassificationPipelineMixin._effective_openrouter_model(self, mode_snap)
-            if provider == "openrouter" and or_key:
-                or_timeout = min(float(getattr(self, "gemini_timeout", 10.0)), max(float(to_cap), 6.5))
-                res = gv.classify_image_with_openrouter(
-                    frame_copy,
-                    api_key=or_key,
-                    mode_key=mode_snap,
-                    custom_rules=rules_snap,
-                    model_name=or_model,
-                    timeout=or_timeout,
-                    roi_mode="full",
-                    custom_roi=None,
-                    default_bin=self.default_bin,
-                    scan_zone=sz,
-                    zone_frac=zf,
-                    subject_rules=subj_rules_snap,
-                    class_rules=cls_rules_snap,
-                )
-                if not res.get("ok") and gem_key:
-                    res = gv.classify_image_with_gemini(
+            _c_entry = _push_job_ctx(self, full_snap)
+            try:
+                provider = str(getattr(self, "cloud_provider", "gemini") or "gemini").strip().lower()
+                or_key = str(getattr(self, "openrouter_api_key", "") or "").strip()
+                gem_key = str(getattr(self, "gemini_api_key", "") or "").strip()
+                or_model = ClassificationPipelineMixin._effective_openrouter_model(self, mode_k)
+                if provider == "openrouter" and or_key:
+                    or_timeout = min(float(getattr(self, "gemini_timeout", 10.0)), max(float(to_cap), 6.5))
+                    res = gv.classify_image_with_openrouter(
                         frame_copy,
-                        api_key=gem_key,
-                        mode_key=mode_snap,
+                        api_key=or_key,
+                        mode_key=mode_k,
                         custom_rules=rules_snap,
-                        model_name=self.gemini_model,
-                        timeout=min(float(to_cap), 4.5),
+                        model_name=or_model,
+                        timeout=or_timeout,
                         roi_mode="full",
                         custom_roi=None,
                         default_bin=self.default_bin,
@@ -377,19 +549,51 @@ class ClassificationPipelineMixin:
                         subject_rules=subj_rules_snap,
                         class_rules=cls_rules_snap,
                     )
-                return res
-            return self._classify_cloud_vision(
-                frame_copy,
-                timeout=to_cap,
-                roi_mode="full",
-                custom_roi=None,
-                scan_zone=sz,
-                zone_frac=zf,
-            )
+                    if not res.get("ok") and gem_key:
+                        res = gv.classify_image_with_gemini(
+                            frame_copy,
+                            api_key=gem_key,
+                            mode_key=mode_k,
+                            custom_rules=rules_snap,
+                            model_name=self.gemini_model,
+                            timeout=min(float(to_cap), 4.5),
+                            roi_mode="full",
+                            custom_roi=None,
+                            default_bin=self.default_bin,
+                            scan_zone=sz,
+                            zone_frac=zf,
+                            subject_rules=subj_rules_snap,
+                            class_rules=cls_rules_snap,
+                        )
+                    return res
+                try:
+                    return self._classify_cloud_vision(
+                        frame_copy,
+                        timeout=to_cap,
+                        roi_mode="full",
+                        custom_roi=None,
+                        scan_zone=sz,
+                        zone_frac=zf,
+                        mode=mode_k,
+                        rules_snap=rules_snap,
+                        subj_rules_snap=subj_rules_snap,
+                        cls_rules_snap=cls_rules_snap,
+                    )
+                except TypeError:
+                    return self._classify_cloud_vision(
+                        frame_copy,
+                        timeout=to_cap,
+                        roi_mode="full",
+                        custom_roi=None,
+                        scan_zone=sz,
+                        zone_frac=zf,
+                    )
+            finally:
+                _pop_job_ctx(_c_entry)
 
         try:
             fut = pool.submit(_call_cloud)
-            return (fut, mode_snap, rules_snap, t_sub)
+            return (fut, mode_k, rules_snap, t_sub, full_snap)
         except Exception:
             return None
 
@@ -408,98 +612,142 @@ class ClassificationPipelineMixin:
             and bool(from_esp)
             and bool(getattr(self, "conveyor_running", False))
         )
-        if delay_ms <= 0 and not do_stop_capture:
-            if hasattr(self, "_capture_sharpest_frame_with_ts"):
-                frame, fid, fts = self._capture_sharpest_frame_with_ts()
-            else:
-                frame, fid = self._get_frame()
-                fts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
-            t_cap = time.monotonic()
-            cb = ClassificationPipelineMixin._maybe_submit_parallel_cloud(self, frame, fts, captured_at=t_cap)
-            self.trigger_q.put((now, frame, fid, fts, from_esp, cb, t_cap))
-            return
+        if not hasattr(self, "_pending_timers_lock"):
+            self._pending_timers_lock = threading.Lock()
+            self._pending_timers = set()
+        lock = self._pending_timers_lock
+        cancel = threading.Event()
+        deadline = time.monotonic() + max(0, delay_ms) / 1000.0
 
-        timer_ref = [None]
+        def valid():
+            return (not cancel.is_set()
+                    and session_id == getattr(self, "_capture_session_id", 0)
+                    and not getattr(self, "_closing", False)
+                    and not (from_esp and getattr(self, "_conveyor_user_stopped", False))
+                    and time.monotonic() >= getattr(self, "_reject_block_until", 0.0))
+
+        camera_session = getattr(self, "_cam_open_seq", 0)
+        # Keep rules paired with the sensor event even during capture delay.
+        cap_snap = _capture_mode_snapshot(self)
 
         def _capture_and_push():
-            lock = getattr(self, "_pending_timers_lock", None)
-            timers = getattr(self, "_pending_timers", None)
-            if lock is not None and timers is not None and timer_ref[0] is not None:
-                with lock:
-                    if timer_ref[0] not in timers:
-                        return
-                    timers.discard(timer_ref[0])
-            if session_id != int(getattr(self, "_capture_session_id", 0) or 0):
+            if not valid():
                 return
-            if getattr(self, "_conveyor_user_stopped", False):
-                return
-            if getattr(self, "_closing", False):
-                return
-            if time.monotonic() < float(getattr(self, "_reject_block_until", 0.0) or 0.0):
-                if from_esp:
-                    self.send_cmd("CANCEL")
-                return
-
             if do_stop_capture:
                 m_lock = getattr(self, "_micro_stop_lock", None)
                 ctx = m_lock if m_lock is not None else None
                 if ctx is not None:
                     ctx.acquire()
-                self._micro_stop_active = True
+                resume = False
+                resume_failed = False
                 try:
-                    self.send_cmd("CONV_PAUSE")
+                    self._micro_stop_active = True
+                    pause_id = uuid.uuid4().hex
+                    paused = threading.Event()
+                    with lock:
+                        if not valid():
+                            return
+                        self._pause_wait = (pause_id, paused)
+                        sent = self.send_cmd("CONV_PAUSE:" + pause_id)
+                    if sent is False or not paused.wait(timeout=0.8):
+                        if valid():
+                            self._ui_conv_off()
+                            self.ui_q.put(("badge", ("ESP32 chưa xác nhận dừng chụp", C_ROSE)))
+                            self.log_ai("Không nhận được xác nhận dừng. Kiểm tra firmware, đặt lại sách trước khi chạy.")
+                        return
+                    if not valid():
+                        return
                     t_stop = time.monotonic()
                     settle_s = max(0.04, min(0.80, int(getattr(self, "stop_settle_ms", 140) or 140) / 1000.0))
-                    time.sleep(settle_s)
-                    # Đợi tối đa 80ms để nhận khung hình mới sau khi băng tải đã dừng hẳn (tránh rolling shutter)
-                    if float(getattr(self, "latest_frame_ts", 0.0) or 0.0) > 0:
-                        dl = time.monotonic() + 0.08
-                        while time.monotonic() < dl:
-                            if float(getattr(self, "latest_frame_ts", 0.0) or 0.0) >= (t_stop + settle_s * 0.5):
-                                break
-                            time.sleep(0.01)
+                    if cancel.wait(settle_s):
+                        return
+                    fresh_after = t_stop + settle_s * 0.5
+                    if getattr(self, "cam_lock", None) is not None and hasattr(self, "latest_frame"):
+                        _, _, stamp = self._camera_sample(timeout=0.08, not_before=fresh_after, timestamp_only=True)
+                        if stamp < fresh_after:
+                            if valid():
+                                self._ui_conv_off()
+                                self.ui_q.put(("badge", ("Không có ảnh mới sau khi dừng", C_ROSE)))
+                            return
                     if hasattr(self, "_capture_sharpest_frame_with_ts"):
                         frame, fid, fts = self._capture_sharpest_frame_with_ts()
                     else:
                         frame, fid = self._get_frame()
                         fts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+                    if not valid():
+                        return
+                    if (frame is None or not (fresh_after <= fts <= time.monotonic())
+                            or camera_session != getattr(self, "_cam_open_seq", 0)):
+                        self._ui_conv_off()
+                        self.ui_q.put(("badge", ("Ảnh chụp không hợp lệ, kiểm tra camera", C_ROSE)))
+                        return
+                    resume = True
+                except Exception:
+                    _LOG.exception("Lỗi chụp ảnh")
+                    if valid():
+                        self._ui_conv_off()
+                        self.ui_q.put(("badge", ("Lỗi chụp ảnh, kiểm tra camera", C_ROSE)))
+                    return
                 finally:
                     try:
-                        if (
-                            session_id == int(getattr(self, "_capture_session_id", 0) or 0)
-                            and not getattr(self, "_conveyor_user_stopped", False)
-                            and not getattr(self, "_closing", False)
-                            and time.monotonic() >= float(getattr(self, "_reject_block_until", 0.0) or 0.0)
-                        ):
-                            self.send_cmd("CONV_ON")
+                        with lock:
+                            self._pause_wait = None
+                            if resume and valid():
+                                try:
+                                    resume_failed = self.send_cmd("CONV_ON") is False
+                                except Exception:
+                                    _LOG.exception("Lỗi gửi lệnh chạy lại")
+                                    resume_failed = True
                     finally:
                         self._micro_stop_active = False
                         if ctx is not None:
                             ctx.release()
+                if resume_failed:
+                    if valid():
+                        self._ui_conv_off()
+                        self.ui_q.put(("badge", ("Không gửi được lệnh chạy lại, kiểm tra ESP32", C_ROSE)))
+                    return
             else:
-                if hasattr(self, "_capture_sharpest_frame_with_ts"):
-                    frame, fid, fts = self._capture_sharpest_frame_with_ts()
-                else:
-                    frame, fid = self._get_frame()
-                    fts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
-            if session_id != int(getattr(self, "_capture_session_id", 0) or 0):
-                return
-            if getattr(self, "_conveyor_user_stopped", False):
-                return
+                try:
+                    if hasattr(self, "_capture_sharpest_frame_with_ts"):
+                        frame, fid, fts = self._capture_sharpest_frame_with_ts()
+                    else:
+                        frame, fid = self._get_frame()
+                        fts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+                except Exception:
+                    _LOG.exception("Lỗi chụp ảnh")
+                    if from_esp and valid():
+                        self._ui_conv_off()
+                        self.ui_q.put(("badge", ("Lỗi chụp ảnh, kiểm tra camera", C_ROSE)))
+                    return
             t_cap = time.monotonic()
-            cb = ClassificationPipelineMixin._maybe_submit_parallel_cloud(self, frame, fts, captured_at=t_cap)
-            self.trigger_q.put((now, frame, fid, fts, from_esp, cb, t_cap))
-
-        tm = threading.Timer(max(0.0, delay_ms / 1000.0), _capture_and_push)
-        tm.daemon = True
-        tm._from_esp = bool(from_esp)
-        timer_ref[0] = tm
-        lock = getattr(self, "_pending_timers_lock", None)
-        timers = getattr(self, "_pending_timers", None)
-        if lock is not None and timers is not None:
+            if valid() and from_esp and (frame is None or camera_session != getattr(self, "_cam_open_seq", 0)):
+                self._ui_conv_off()
+                self.ui_q.put(("badge", ("Camera đã ngắt hoặc đổi nguồn, đặt lại sách", C_ROSE)))
+                return
             with lock:
-                timers.add(tm)
-        tm.start()
+                if not valid():
+                    return
+                cb = ClassificationPipelineMixin._maybe_submit_parallel_cloud(self, frame, fts, captured_at=t_cap, mode_snap=cap_snap)
+                snaps_map = self.__dict__.setdefault("_trigger_mode_snaps", {})
+                snaps_map[(float(now or 0.0), float(t_cap or 0.0), int(fid or 0))] = cap_snap
+                if len(snaps_map) > 64:
+                    oldest_k = next(iter(snaps_map))
+                    snaps_map.pop(oldest_k, None)
+                self.trigger_q.put((now, frame, fid, fts, from_esp, cb, t_cap))
+                self._pending_captures.pop(cancel, None)
+
+        with lock:
+            if not valid():
+                return
+            if not hasattr(self, "_capture_q"):
+                self._capture_q = queue.Queue()
+                self._pending_captures = {}
+                self._capture_thread = threading.Thread(target=_capture_worker, args=(self,),
+                                                        name="BookSortCapture", daemon=True)
+                self._capture_thread.start()
+            self._pending_captures[cancel] = from_esp
+            self._capture_q.put((cancel, deadline, _capture_and_push, from_esp))
 
     def _ai_worker(self):
         while not getattr(self, "_closing", False):
@@ -511,12 +759,18 @@ class ClassificationPipelineMixin:
             pre_fts = 0.0
             pre_captured_at = 0.0
             trigger_ts = 0.0
+            cap_snap = None
             if isinstance(item, tuple) and len(item) >= 7:
                 trigger_ts, pre_frame, pre_fid, pre_fts, from_esp, cloud_bundle, pre_captured_at = item[:7]
                 trigger_ts = float(trigger_ts or 0.0)
                 pre_fid = int(pre_fid or 0)
                 pre_fts = float(pre_fts or 0.0)
                 pre_captured_at = float(pre_captured_at or 0.0)
+                snaps_map = getattr(self, "_trigger_mode_snaps", None)
+                if isinstance(snaps_map, dict):
+                    t_lock = getattr(self, "_pending_timers_lock", None)
+                    with t_lock if t_lock is not None else nullcontext():
+                        cap_snap = snaps_map.pop((trigger_ts, pre_captured_at, pre_fid), None)
             elif isinstance(item, tuple) and len(item) >= 6:
                 trigger_ts, pre_frame, pre_fid, pre_fts, from_esp, cloud_bundle = item[:6]
                 trigger_ts = float(trigger_ts or 0.0)
@@ -545,22 +799,43 @@ class ClassificationPipelineMixin:
                     if rem_delay > 0:
                         time.sleep(rem_delay)
                 pre_frame, pre_fid = None, 0
+            self._active_ai_session = getattr(self, "_capture_session_id", 0)
+            if trigger_ts and trigger_ts <= getattr(self, "_discard_before", 0.0):
+                self._active_ai_session = None
+                if isinstance(cloud_bundle, tuple) and cloud_bundle and hasattr(cloud_bundle[0], "cancel"):
+                    cloud_bundle[0].cancel()
+                continue
             self._turn_cmd_sent = False
             try:
-                self._process_book(
-                    pre_frame=pre_frame,
-                    pre_fid=pre_fid,
-                    pre_frame_ts=pre_fts,
-                    from_esp=from_esp,
-                    cloud_bundle=cloud_bundle,
-                    pre_captured_at=pre_captured_at,
-                    trigger_ts=trigger_ts,
-                )
+                if cap_snap is not None:
+                    self._process_book(
+                        pre_frame=pre_frame,
+                        pre_fid=pre_fid,
+                        pre_frame_ts=pre_fts,
+                        from_esp=from_esp,
+                        cloud_bundle=cloud_bundle,
+                        pre_captured_at=pre_captured_at,
+                        trigger_ts=trigger_ts,
+                        mode_snap=cap_snap,
+                    )
+                else:
+                    self._process_book(
+                        pre_frame=pre_frame,
+                        pre_fid=pre_fid,
+                        pre_frame_ts=pre_fts,
+                        from_esp=from_esp,
+                        cloud_bundle=cloud_bundle,
+                        pre_captured_at=pre_captured_at,
+                        trigger_ts=trigger_ts,
+                    )
             except Exception as e:
                 self.log_ai(f"Lỗi xử lý: {e}")
                 if not getattr(self, "_turn_cmd_sent", False):
                     self.send_cmd(self.default_bin)
                     self._turn_cmd_sent = True
+
+            finally:
+                self._active_ai_session = None
 
     def _extract_roi_crop(self, frame, custom_roi=None):
         """Cắt vùng ROI thống nhất (khóa chặt trong Vùng Quét Trạm 1 nếu bật) cho cả OCR lẫn Cache."""
@@ -599,7 +874,9 @@ class ClassificationPipelineMixin:
         )
         return box, crop
 
-    def _ocr_one(self, frame, custom_roi=None, fast_single_pass=None, budget_override=None, skip_angles=None):
+    def _ocr_one(self, frame, custom_roi=None, fast_single_pass=None, budget_override=None, skip_angles=None, mode: str = None):
+        mk_now, rules_snap, _, _ = _resolve_job_ctx(self, mode=mode)
+        ocr_reader = reader_for_mode(self.reader, mk_now, getattr(self, "ai_engine", None))
         H, W = frame.shape[:2]
         sz = getattr(self, "scan_zone", "full")
         zf = float(getattr(self, "scan_zone_frac", 0.52))
@@ -623,10 +900,15 @@ class ClassificationPipelineMixin:
 
         use_sp = is_hybrid if fast_single_pass is None else bool(fast_single_pass)
         budget_sec = float(budget_override) if budget_override is not None else (0.48 if use_sp else 2.0)
+        job_dl = _get_active_job_deadline(self)
+        if job_dl is not None:
+            rem_dl = job_dl - time.perf_counter()
+            if rem_dl <= 0.05:
+                return {"text": "", "layout_title": "", "conf": 0.0, "crop": crop, "box": box, "debug_code": "SKIP_BOOK_BUDGET", "angle_used": 0, "angles_tried": []}
+            budget_sec = min(budget_sec, max(0.15, rem_dl))
         pref_angle = int(getattr(self, "_preferred_ocr_angle", 0) or 0)
-        rules_snap = getattr(self, "custom_rules", None)
         ocr_kwargs = {
-            "mode_key": self.active_mode,
+            "mode_key": mk_now,
             "full_frame": zone_frame,
             "max_sec": budget_sec,
             "preferred_angle": pref_angle,
@@ -636,23 +918,23 @@ class ClassificationPipelineMixin:
         if skip_angles:
             ocr_kwargs["skip_angles"] = skip_angles
         try:
-            ocr_res = core.ocr_book_crop(self.reader, crop, **ocr_kwargs)
+            ocr_res = _timed_read(self, core.ocr_book_crop, ocr_reader, crop, **ocr_kwargs)
         except TypeError:
             try:
-                ocr_res = core.ocr_book_crop(
-                    self.reader, crop, mode_key=self.active_mode, full_frame=zone_frame,
+                ocr_res = _timed_read(self, core.ocr_book_crop,
+                    ocr_reader, crop, mode_key=mk_now, full_frame=zone_frame,
                     max_sec=budget_sec, preferred_angle=pref_angle,
                     custom_rules=rules_snap, single_pass_only=use_sp,
                 )
             except TypeError:
-                ocr_res = core.ocr_book_crop(
-                    self.reader, crop, mode_key=self.active_mode, full_frame=zone_frame,
+                ocr_res = _timed_read(self, core.ocr_book_crop,
+                    ocr_reader, crop, mode_key=mk_now, full_frame=zone_frame,
                     max_sec=budget_sec, preferred_angle=pref_angle,
                 )
         used_ang = ocr_res.get("angle_used")
         used_txt = str(ocr_res.get("text") or "").strip()
         if used_ang in (0, 90, 180, 270) and used_txt:
-            if core.fast_rule_2servo(used_txt, self.active_mode, custom_rules=rules_snap) is not None or (
+            if core.fast_rule_2servo(used_txt, mk_now, custom_rules=rules_snap) is not None or (
                 float(ocr_res.get("conf", 0.0)) >= 0.60 and core.count_alpha_chars(used_txt) >= 5
             ):
                 new_ang = int(used_ang)
@@ -660,15 +942,12 @@ class ClassificationPipelineMixin:
                     self._preferred_ocr_angle = new_ang
                     try:
                         cfg_lock = getattr(self, "_config_lock", None)
-                        if cfg_lock is not None:
-                            with cfg_lock:
-                                if isinstance(getattr(self, "config", None), dict):
-                                    self.config["preferred_ocr_angle"] = new_ang
-                        elif isinstance(getattr(self, "config", None), dict):
-                            self.config["preferred_ocr_angle"] = new_ang
-                        gv.save_app_config(core.CONFIG_FILE, {"preferred_ocr_angle": new_ang})
-                        if hasattr(self, "_read_config_mtime"):
-                            self._config_mtime = self._read_config_mtime()
+                        with cfg_lock if cfg_lock is not None else nullcontext():
+                            if isinstance(getattr(self, "config", None), dict):
+                                self.config["preferred_ocr_angle"] = new_ang
+                            gv.save_app_config(core.CONFIG_FILE, {"preferred_ocr_angle": new_ang})
+                            if hasattr(self, "_read_config_mtime"):
+                                self._config_mtime = self._read_config_mtime()
                     except Exception as e:
                         core.dbglog.log_debug_error("ERR_CFG_SAVE", "Lưu góc OCR ưa thích thất bại", level="WARNING", err=e)
         if ocr_res.get("used_full_fallback"):
@@ -687,25 +966,21 @@ class ClassificationPipelineMixin:
             "angles_tried": list(ocr_res.get("angles_tried") or []),
         }
 
-    def _store_lookup(self, text: str):
+    def _store_lookup(self, text: str, mode: str = None):
         store = getattr(self, "store", None)
         if store is None or not hasattr(store, "lookup"):
             return None
-        mk = getattr(self, "active_mode", "mode1")
+        mk, _, _, _ = _resolve_job_ctx(self, mode=mode)
         try:
             return store.lookup(text, mode_key=mk)
         except TypeError:
             return store.lookup(text)
 
-    def _classify(self, text, layout_title: str = ""):
+    def _classify(self, text, layout_title: str = "", mode: str = None):
         if not text:
             return self.default_bin, "Không có chữ", ""
-        mk = getattr(self, "active_mode", "mode1")
-        rules = getattr(self, "custom_rules", None) or {}
-        subj_rules = getattr(self, "subject_rules", None) or dict(
-            getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"})
-        )
-        cls_rules = getattr(self, "class_rules", None) or copy.deepcopy(
+        mk, rules, subj_rules, cls_rules_base = _resolve_job_ctx(self, mode=mode)
+        cls_rules = _effective_class_rules(self, base_rules=cls_rules_base) or copy.deepcopy(
             getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {})
         )
         if mk == "mode5":
@@ -717,9 +992,9 @@ class ClassificationPipelineMixin:
             if rule_m6:
                 return rule_m6[0], "Fast-Rule", rule_m6[1]
 
-        hit = ClassificationPipelineMixin._store_lookup(self, text)
+        hit = ClassificationPipelineMixin._store_lookup(self, text, mode=mk)
         if not hit and layout_title and layout_title != text:
-            hit = ClassificationPipelineMixin._store_lookup(self, layout_title)
+            hit = ClassificationPipelineMixin._store_lookup(self, layout_title, mode=mk)
         if hit:
             return hit[0], f"Bộ nhớ ({hit[1]:.0%})", ""
 
@@ -728,7 +1003,7 @@ class ClassificationPipelineMixin:
             price_hit = blookup.evaluate_mode3_with_metadata(text, None, rules)
             if price_hit and price_hit[1].startswith("Giá "):
                 return price_hit[0], "Luật giá bìa", price_hit[1]
-            wants_rev, rev_kws = ClassificationPipelineMixin._mode3_extra_reject_intent(self)
+            wants_rev, rev_kws = ClassificationPipelineMixin._mode3_extra_reject_intent(self, mode=mk)
             if wants_rev and rev_kws and ClassificationPipelineMixin._match_mode3_reject_targets(text, rev_kws):
                 return "REJECT", "Mode 3 Reject", "Đi lùi / chạy ngược theo quy tắc Mode 3"
 
@@ -743,7 +1018,7 @@ class ClassificationPipelineMixin:
 
         # Mode 3 nâng cao: Chỉ tra cứu web đồng bộ khi quy tắc cần siêu dữ liệu NXB/giá/tác giả/thể loại
         if mk == "mode3" and self.config.get("web_lookup", True):
-            _, needs_web = ClassificationPipelineMixin._mode3_needs_web_meta(self)
+            _, needs_web = ClassificationPipelineMixin._mode3_needs_web_meta(self, mode=mk)
             if needs_web:
                 meta = blookup.lookup_book_metadata(
                     text,
@@ -806,7 +1081,7 @@ class ClassificationPipelineMixin:
                     if chk_m6:
                         return chk_m6[0], f"Local LLM ({m_name}) + Mode 6", chk_m6[1]
                 return llm_hit[0], f"Local LLM ({m_name})", llm_hit[1]
-        if mk == "mode3" and ClassificationPipelineMixin._should_mode3_reject_other(self, self.default_bin, text, text):
+        if mk == "mode3" and ClassificationPipelineMixin._should_mode3_reject_other(self, self.default_bin, text, text, mode=mk):
             return "REJECT", "Mode 3 Reject", "Ngoài 3 ngăn → Đi lùi"
         return self.default_bin, "Mặc định", ""
 
@@ -862,16 +1137,15 @@ class ClassificationPipelineMixin:
             if hasattr(self, "ui_q"):
                 self.ui_q.put(("ai_pill", (f"Offline tạm ({int(cool)}s)", C_AMBER)))
 
-    def _rules_signature(self) -> str:
-        if getattr(self, "active_mode", "mode1") == "mode5":
-            sr = getattr(self, "subject_rules", None) or {}
+    def _rules_signature(self, mode: str = None) -> str:
+        mk, rules, sr, _ = _resolve_job_ctx(self, mode=mode)
+        if mk == "mode5":
             return "|".join(f"{k}={sr.get(k, '')}" for k in sorted(sr.keys())) if isinstance(sr, dict) else ""
-        rules = getattr(self, "custom_rules", None) or {}
         if not isinstance(rules, dict):
             return ""
         return "|".join(f"{k}={rules.get(k, '')}" for k in sorted(rules.keys()))
 
-    def _lookup_vision_cache(self, frame, custom_roi=None):
+    def _lookup_vision_cache(self, frame, custom_roi=None, mode: str = None):
         """Kiểm tra bộ nhớ đệm pHash theo phiên (<10ms) để nhận diện tức thì sách trùng lặp trên băng tải."""
         if not getattr(self, "enable_phash_cache", True):
             return None
@@ -885,15 +1159,16 @@ class ClassificationPipelineMixin:
             ph = bcc.compute_cover_phash_from_array(crop)
             if not ph:
                 return None
+            mk, _, _, _ = _resolve_job_ctx(self, mode=mode)
             now = time.time()
             ttl = float(getattr(self, "_vision_cache_ttl", 3600.0))
-            rsig = self._rules_signature() if self.active_mode in ("mode3", "mode5") else ""
+            rsig = ClassificationPipelineMixin._rules_signature(self, mode=mk) if mk in ("mode3", "mode5") else ""
             for idx in range(len(cache) - 1, -1, -1):
                 entry = cache[idx]
                 if now - entry.get("ts", 0.0) > ttl:
                     cache.pop(idx)
                     continue
-                if entry.get("mode_key") != self.active_mode or entry.get("rules_sig", "") != rsig:
+                if entry.get("mode_key") != mk or entry.get("rules_sig", "") != rsig:
                     continue
                 if bcc.phash_distance(ph, entry.get("phash", "")) <= 6:
                     # Đưa mục vừa trúng lên cuối danh sách (LRU)
@@ -903,7 +1178,7 @@ class ClassificationPipelineMixin:
             return None
         return None
 
-    def _store_vision_cache(self, crop, route: str, text: str, note: str, conf: float):
+    def _store_vision_cache(self, crop, route: str, text: str, note: str, conf: float, mode: str = None):
         """Lưu kết quả nhận diện tin cậy vào bộ nhớ đệm pHash theo phiên."""
         if not getattr(self, "enable_phash_cache", True):
             return
@@ -915,20 +1190,21 @@ class ClassificationPipelineMixin:
             ph = bcc.compute_cover_phash_from_array(crop)
             if not ph:
                 return
+            mk, _, _, _ = _resolve_job_ctx(self, mode=mode)
             cache = getattr(self, "_vision_cache", None)
             if cache is None:
                 cache = []
                 self._vision_cache = cache
-            rsig = self._rules_signature() if self.active_mode in ("mode3", "mode5") else ""
+            rsig = ClassificationPipelineMixin._rules_signature(self, mode=mk) if mk in ("mode3", "mode5") else ""
             # Cập nhật nếu đã tồn tại phash rất gần
             for idx, entry in enumerate(cache):
-                if entry.get("mode_key") == self.active_mode and entry.get("rules_sig", "") == rsig:
+                if entry.get("mode_key") == mk and entry.get("rules_sig", "") == rsig:
                     if bcc.phash_distance(ph, entry.get("phash", "")) <= 4:
                         cache.pop(idx)
                         break
             cache.append({
                 "phash": ph,
-                "mode_key": self.active_mode,
+                "mode_key": mk,
                 "rules_sig": rsig,
                 "route": route,
                 "text": text,
@@ -942,11 +1218,12 @@ class ClassificationPipelineMixin:
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:925)", __name__, exc_info=True)
 
-    def _mode3_extra_stop_intent(self) -> tuple[bool, bool]:
+    def _mode3_extra_stop_intent(self, mode: str = None) -> tuple[bool, bool]:
         """Phân tích ghi chú thêm Mode 3 để biết có yêu cầu DỪNG BĂNG TẢI cho sách ngoài 3 ngăn / vật lạ hay không."""
-        if getattr(self, "active_mode", "mode1") != "mode3":
+        mk, rules, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk != "mode3":
             return False, False
-        ep = core.normalize(str((getattr(self, "custom_rules", None) or {}).get("extra_prompt") or ""))
+        ep = core.normalize(str((rules or {}).get("extra_prompt") or ""))
         wants_stop = any(k in ep for k in ("dung bang tai", "cho dung", "dung lai", "stop", "conv_off"))
         if not wants_stop:
             return False, False
@@ -959,11 +1236,12 @@ class ClassificationPipelineMixin:
         "chay nguoc", "dao nguoc", "nguoc ve", "day nguoc", "quay nguoc", "tra ve", "loai bo", "day ra", "reject",
     )
 
-    def _mode3_extra_reject_intent(self) -> tuple[bool, list[str]]:
+    def _mode3_extra_reject_intent(self, mode: str = None) -> tuple[bool, list[str]]:
         """Phân tích ghi chú thêm Mode 3 để biết có yêu cầu ĐI LÙI / CHẠY NGƯỢC (REJECT) cho loại sách hoặc lớp cụ thể không."""
-        if getattr(self, "active_mode", "mode1") != "mode3":
+        mk, rules, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk != "mode3":
             return False, []
-        ep = core.normalize(str((getattr(self, "custom_rules", None) or {}).get("extra_prompt") or ""))
+        ep = core.normalize(str((rules or {}).get("extra_prompt") or ""))
         if not any(k in ep for k in ClassificationPipelineMixin._MODE3_REV_VERBS):
             return False, []
         clauses = [c.strip() for c in re.split(r"[;.\n]+", ep) if c.strip()] or [ep]
@@ -1013,18 +1291,20 @@ class ClassificationPipelineMixin:
                     return True
         return False
 
-    def _mode3_reject_other_intent(self) -> bool:
-        if getattr(self, "active_mode", "mode1") != "mode3":
+    def _mode3_reject_other_intent(self, mode: str = None) -> bool:
+        mk, rules, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk != "mode3":
             return False
-        ep = core.normalize(str((getattr(self, "custom_rules", None) or {}).get("extra_prompt") or ""))
+        ep = core.normalize(str((rules or {}).get("extra_prompt") or ""))
         wants_rev = any(k in ep for k in ClassificationPipelineMixin._MODE3_REV_VERBS)
         if not wants_rev:
             return False
         return any(k in ep for k in ("cuon khac", "sach khac", "lop khac", "loai khac", "ngoai", "con lai", "khong thuoc", "duoi lop 10"))
 
-    def _mode3_needs_web_meta(self) -> tuple[bool, bool]:
+    def _mode3_needs_web_meta(self, mode: str = None) -> tuple[bool, bool]:
         """Kiểm tra quy tắc Mode 3 có cần tra cứu web (giá bìa, NXB, tác giả, thể loại ẩn) hay chỉ phân loại cục bộ 0ms."""
-        rules = getattr(self, "custom_rules", None) or {}
+        _, rules, _, _ = _resolve_job_ctx(self, mode=mode)
+        rules = rules or {}
         rules_blob = blookup._norm(
             " ".join(
                 str(rules.get(k, ""))
@@ -1047,6 +1327,12 @@ class ClassificationPipelineMixin:
         timers = getattr(self, "_pending_timers", None)
         if lock is not None and timers is not None:
             with lock:
+                pending = getattr(self, "_pending_captures", {})
+                for event, is_esp in pending.items():
+                    event.set()
+                    cleared_total += 1
+                    cleared_esp += int(is_esp)
+                pending.clear()
                 for tm in list(timers):
                     try:
                         tm.cancel()
@@ -1056,6 +1342,9 @@ class ClassificationPipelineMixin:
                     if getattr(tm, "_from_esp", False):
                         cleared_esp += 1
                 timers.clear()
+                snaps_map = getattr(self, "_trigger_mode_snaps", None)
+                if isinstance(snaps_map, dict):
+                    snaps_map.clear()
         tq = getattr(self, "trigger_q", None)
         if tq is not None:
             while not tq.empty():
@@ -1088,6 +1377,13 @@ class ClassificationPipelineMixin:
 
     def _record_scan_history(self, scan: dict):
         """Ghi nhận kết quả quét với bộ đệm lịch sử giới hạn <= MAX_HISTORY_ITEMS và tổng O(1)."""
+        job = _get_active_job_entry(self)
+        mode = scan.get("mode_key", "mode1")
+        bins = job[1].bins if job else core.MODES.get(mode, {}).get("bins", {})
+        route = scan.get("bin", "")
+        scan["bin_name"] = bins.get(route, (route,))[0]
+        scan.setdefault("from_esp", bool(job and job[3]))
+        scan["ocr_ms"] = round(job[4]) if job and job[4] else None
         lock = getattr(self, "scans_lock", None)
         max_h = int(getattr(self, "_history_max", MAX_HISTORY_ITEMS) or MAX_HISTORY_ITEMS)
         t_val = int(scan.get("t_cmd", 0) or 0)
@@ -1115,8 +1411,12 @@ class ClassificationPipelineMixin:
             self._total_scans_count = int(getattr(self, "_total_scans_count", 0)) + 1
             self._total_cmd_ms_sum = int(getattr(self, "_total_cmd_ms_sum", 0)) + t_val
 
-    def _finalize_non_book_or_empty(self, kind: str, text: str, note: str, via: str, conf: float, t_ms: int, crop, from_esp: bool = False, is_book_rule: bool = False):
+    def _finalize_non_book_or_empty(self, kind: str, text: str, note: str, via: str, conf: float, t_ms: int, crop, from_esp: bool = False, is_book_rule: bool = False, mode: str = None):
         """Xử lý STOP (dừng băng tải Mode 3), REJECT (đảo ngược băng tải), hoặc EMPTY (bỏ qua, gửi CANCEL nếu từ ESP32)."""
+        if (getattr(self, "_closing", False)
+                or getattr(self, "_active_ai_session", None) not in (None, getattr(self, "_capture_session_id", 0))):
+            return
+        mk_now, _, _, _ = _resolve_job_ctx(self, mode=mode)
         if kind == "EMPTY":
             self._turn_cmd_sent = True
             if from_esp:
@@ -1130,15 +1430,16 @@ class ClassificationPipelineMixin:
                 "note": note or "Băng tải trống",
                 "conf": conf,
                 "t_cmd": t_ms,
+                "mode_key": mk_now,
             }
             ClassificationPipelineMixin._record_scan_history(self, scan)
             self.log_ai(f"[Trống] Băng tải trống ở Trạm 1 (bỏ qua, không đẩy FIFO) [{via}] ({t_ms}ms)")
             self._append_scan_log(scan, crop)
-            self.ui_q.put(("result", scan))
+            _publish_scan(self, scan, crop)
             self.ui_q.put(("stats", None))
             return
 
-        if kind == "REJECT" and ClassificationPipelineMixin._mode3_extra_stop_intent(self)[1]:
+        if kind == "REJECT" and ClassificationPipelineMixin._mode3_extra_stop_intent(self, mode=mk_now)[1]:
             kind = "STOP"
 
         if kind == "STOP":
@@ -1159,16 +1460,18 @@ class ClassificationPipelineMixin:
                 "note": note or "Dừng theo quy tắc Mode 3",
                 "conf": conf,
                 "t_cmd": t_ms,
+                "mode_key": mk_now,
             }
             ClassificationPipelineMixin._record_scan_history(self, scan)
             self._append_scan_log(scan, crop)
-            self.ui_q.put(("result", scan))
+            _publish_scan(self, scan, crop)
             self.ui_q.put(("stats", None))
             return
 
         if is_book_rule or getattr(self, "auto_reject_non_book", True):
             rej_s = max(1.0, float(getattr(self, "reject_rev_ms", 3000) or 3000) / 1000.0)
-            self._reject_block_until = time.monotonic() + rej_s + 2.5
+            with getattr(self, "_pending_timers_lock", nullcontext()):
+                self._reject_block_until = time.monotonic() + rej_s + 2.5
             self._last_reject_is_book_rule = bool(is_book_rule)
             self.send_cmd("REJECT_REV")
             self._turn_cmd_sent = True
@@ -1194,28 +1497,49 @@ class ClassificationPipelineMixin:
             "conf": conf,
             "t_cmd": t_ms,
             "is_book_rule": bool(is_book_rule),
+            "mode_key": mk_now,
         }
         ClassificationPipelineMixin._record_scan_history(self, scan)
         self._append_scan_log(scan, crop)
-        self.ui_q.put(("result", scan))
+        _publish_scan(self, scan, crop)
         self.ui_q.put(("stats", None))
 
-    def _classify_cloud_vision(self, frame, timeout: float, roi_mode: str, custom_roi, scan_zone: str, zone_frac: float) -> dict:
+    def _classify_cloud_vision(
+        self,
+        frame,
+        timeout: float,
+        roi_mode: str,
+        custom_roi,
+        scan_zone: str,
+        zone_frac: float,
+        mode: str = None,
+        rules_snap: dict = None,
+        subj_rules_snap: dict = None,
+        cls_rules_snap: dict = None,
+    ) -> dict:
         """Gọi Cloud Vision ưu tiên theo cloud_provider (OpenRouter hoặc Google Gemini) và tự dự phòng chéo nếu có key."""
+        mk_now, rules_now, subj_rules_ctx, cls_rules_base = _resolve_job_ctx(self, mode=mode)
         provider = str(getattr(self, "cloud_provider", "gemini") or "gemini").strip().lower()
         or_key = str(getattr(self, "openrouter_api_key", "") or "").strip()
         gem_key = str(getattr(self, "gemini_api_key", "") or "").strip()
-        or_model = ClassificationPipelineMixin._effective_openrouter_model(self, getattr(self, "active_mode", "mode1"))
-        subj_rules = dict(getattr(self, "subject_rules", getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"})))
-        cls_rules = copy.deepcopy(getattr(self, "class_rules", getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {})))
+        or_model = ClassificationPipelineMixin._effective_openrouter_model(self, mk_now)
+        subj_rules = dict(
+            (subj_rules_snap if subj_rules_snap is not None else subj_rules_ctx)
+            or getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học"})
+        )
+        if cls_rules_snap is not None:
+            cls_rules = copy.deepcopy(cls_rules_snap)
+        else:
+            cls_rules = copy.deepcopy(_effective_class_rules(self, base_rules=cls_rules_base))
+        rules_copy = dict((rules_snap if rules_snap is not None else rules_now) or {})
 
         if provider == "openrouter" and or_key:
             or_timeout = min(float(getattr(self, "gemini_timeout", 10.0)), max(float(timeout), 6.5))
             res = gv.classify_image_with_openrouter(
                 frame,
                 api_key=or_key,
-                mode_key=self.active_mode,
-                custom_rules=dict(self.custom_rules),
+                mode_key=mk_now,
+                custom_rules=rules_copy,
                 model_name=or_model,
                 timeout=or_timeout,
                 roi_mode=roi_mode,
@@ -1231,8 +1555,8 @@ class ClassificationPipelineMixin:
                 res = gv.classify_image_with_gemini(
                     frame,
                     api_key=gem_key,
-                    mode_key=self.active_mode,
-                    custom_rules=dict(self.custom_rules),
+                    mode_key=mk_now,
+                    custom_rules=rules_copy,
                     model_name=self.gemini_model,
                     timeout=min(float(timeout), 4.5),
                     roi_mode=roi_mode,
@@ -1248,8 +1572,8 @@ class ClassificationPipelineMixin:
         res = gv.classify_image_with_gemini(
             frame,
             api_key=gem_key,
-            mode_key=self.active_mode,
-            custom_rules=dict(self.custom_rules),
+            mode_key=mk_now,
+            custom_rules=rules_copy,
             model_name=self.gemini_model,
             timeout=timeout,
             roi_mode=roi_mode,
@@ -1265,8 +1589,8 @@ class ClassificationPipelineMixin:
             res = gv.classify_image_with_openrouter(
                 frame,
                 api_key=or_key,
-                mode_key=self.active_mode,
-                custom_rules=dict(self.custom_rules),
+                mode_key=mk_now,
+                custom_rules=rules_copy,
                 model_name=or_model,
                 timeout=min(float(timeout), 4.5),
                 roi_mode=roi_mode,
@@ -1279,49 +1603,54 @@ class ClassificationPipelineMixin:
             )
         return res
 
-    def _should_mode3_stop_other(self, route: str, text: str, combined: str = "") -> bool:
+    def _should_mode3_stop_other(self, route: str, text: str, combined: str = "", mode: str = None) -> bool:
         """Kiểm tra luật Dừng băng tải (STOP) khi sách ở Mode 3 rơi vào Ngăn 3 (PASS) nhưng Ngăn 3 không phải 'khác/còn lại'."""
-        if getattr(self, "active_mode", "mode1") != "mode3" or route != "PASS":
+        mk_now, rules_now, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode3" or route != "PASS":
             return False
-        stop_other, _ = ClassificationPipelineMixin._mode3_extra_stop_intent(self)
+        stop_other, _ = ClassificationPipelineMixin._mode3_extra_stop_intent(self, mode=mk_now)
         if not stop_other or gv.is_generic_book_label(text):
             return False
+        rules_now = rules_now or {}
         b3_blob = core.normalize(
-            f"{self.custom_rules.get('bin3_name', '')} {self.custom_rules.get('bin3_desc', '')}"
+            f"{rules_now.get('bin3_name', '')} {rules_now.get('bin3_desc', '')}"
         )
         b3_is_generic = any(tok in b3_blob for tok in ("khac", "con lai", "mac dinh", "tat ca"))
         if not b3_blob or b3_is_generic:
             return False
-        rule_chk = core.fast_rule_2servo((combined or text or "").strip(), "mode3", custom_rules=getattr(self, "custom_rules", None))
+        rule_chk = core.fast_rule_2servo((combined or text or "").strip(), "mode3", custom_rules=rules_now)
         return not (rule_chk and rule_chk[0] == "PASS")
 
-    def _should_mode3_reject_other(self, route: str, text: str, combined: str = "") -> bool:
+    def _should_mode3_reject_other(self, route: str, text: str, combined: str = "", mode: str = None) -> bool:
         """Kiểm tra luật Đi lùi (REJECT) khi sách ở Mode 3 rơi vào Ngăn 3 (PASS) nhưng Ngăn 3 không phải 'khác/còn lại'."""
-        if getattr(self, "active_mode", "mode1") != "mode3" or route != "PASS":
+        mk_now, rules_now, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode3" or route != "PASS":
             return False
-        if not ClassificationPipelineMixin._mode3_reject_other_intent(self) or gv.is_generic_book_label(text):
+        if not ClassificationPipelineMixin._mode3_reject_other_intent(self, mode=mk_now) or gv.is_generic_book_label(text):
             return False
+        rules_now = rules_now or {}
         b3_blob = core.normalize(
-            f"{self.custom_rules.get('bin3_name', '')} {self.custom_rules.get('bin3_desc', '')}"
+            f"{rules_now.get('bin3_name', '')} {rules_now.get('bin3_desc', '')}"
         )
         b3_is_generic = any(tok in b3_blob for tok in ("khac", "con lai", "mac dinh", "tat ca"))
         if not b3_blob or b3_is_generic:
             return False
-        rule_chk = core.fast_rule_2servo((combined or text or "").strip(), "mode3", custom_rules=getattr(self, "custom_rules", None))
+        rule_chk = core.fast_rule_2servo((combined or text or "").strip(), "mode3", custom_rules=rules_now)
         return not (rule_chk and rule_chk[0] == "PASS")
 
-    def _refine_mode3_cloud_result(self, route: str, text: str, note: str, conf: float, via: str) -> tuple[str, str, str]:
+    def _refine_mode3_cloud_result(self, route: str, text: str, note: str, conf: float, via: str, mode: str = None) -> tuple[str, str, str]:
         """Đối chiếu lại kết quả Cloud Vision ở Mode 3 bằng luật giá bìa, ý định đi lùi/dừng, Danh mục SGK, Fast-Rule và Google Books/PPDVN."""
-        if self.active_mode != "mode3" or route in ("REJECT", "EMPTY", "STOP"):
+        mk_now, rules, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode3" or route in ("REJECT", "EMPTY", "STOP"):
             return route, note, via
 
-        rules = getattr(self, "custom_rules", None) or {}
+        rules = rules or {}
         combined = f"{text} {note}".strip()
         price_hit = blookup.evaluate_mode3_with_metadata(combined, None, rules)
         if price_hit and str(price_hit[1]).startswith("Giá "):
             return price_hit[0], price_hit[1], f"{via} + Luật giá"
 
-        wants_rev, rev_kws = ClassificationPipelineMixin._mode3_extra_reject_intent(self)
+        wants_rev, rev_kws = ClassificationPipelineMixin._mode3_extra_reject_intent(self, mode=mk_now)
         if wants_rev and rev_kws:
             note_norm = core.normalize(note or "").strip()
             note_is_story = note_norm in ("truyen", "tieu thuyet", "truyen tranh", "truyen ngan", "truyen dai")
@@ -1332,7 +1661,7 @@ class ClassificationPipelineMixin:
         m3_info = core.analyze_mode3_prompt(rules) if hasattr(core, "analyze_mode3_prompt") else {"needs_semantic_ai": False}
         semantic_ai = bool(m3_info.get("needs_semantic_ai"))
 
-        has_price_rule, needs_web_meta = ClassificationPipelineMixin._mode3_needs_web_meta(self)
+        has_price_rule, needs_web_meta = ClassificationPipelineMixin._mode3_needs_web_meta(self, mode=mk_now)
         uncertain = (route == self.default_bin) or (float(conf or 0.0) < 0.78) or has_price_rule
 
         if not semantic_ai and not gv.is_generic_book_label(text):
@@ -1359,9 +1688,9 @@ class ClassificationPipelineMixin:
                     return rule_comb[0], rule_comb[1], f"{via} + Fast-Rule"
 
         if not semantic_ai and not has_price_rule:
-            if ClassificationPipelineMixin._should_mode3_stop_other(self, route, text, combined):
+            if ClassificationPipelineMixin._should_mode3_stop_other(self, route, text, combined, mode=mk_now):
                 return "STOP", "Ngoài 3 ngăn → Dừng băng tải", f"{via} + Mode 3 Stop"
-            if ClassificationPipelineMixin._should_mode3_reject_other(self, route, text, combined):
+            if ClassificationPipelineMixin._should_mode3_reject_other(self, route, text, combined, mode=mk_now):
                 return "REJECT", "Ngoài 3 ngăn → Đi lùi", f"{via} + Mode 3 Reject"
 
         if not semantic_ai and not gv.is_generic_book_label(text) and uncertain:
@@ -1379,16 +1708,17 @@ class ClassificationPipelineMixin:
                         self.log_ai(f"[Mode 3 đối chiếu] '{text}' → {m3_hit[0]} ({m3_hit[1]})")
                         route, note, via = m3_hit[0], m3_hit[1], f"{via} + Tra cứu"
 
-        if ClassificationPipelineMixin._should_mode3_stop_other(self, route, text, combined):
+        if ClassificationPipelineMixin._should_mode3_stop_other(self, route, text, combined, mode=mk_now):
             return "STOP", "Ngoài 3 ngăn → Dừng băng tải", f"{via} + Mode 3 Stop"
-        if ClassificationPipelineMixin._should_mode3_reject_other(self, route, text, combined):
+        if ClassificationPipelineMixin._should_mode3_reject_other(self, route, text, combined, mode=mk_now):
             return "REJECT", "Ngoài 3 ngăn → Đi lùi", f"{via} + Mode 3 Reject"
 
         return route, note, via
 
-    def _refine_mode1_cloud_result(self, route: str, text: str, grade: str = "", note: str = "", via: str = "", is_book: bool = True) -> tuple[str, str, str]:
+    def _refine_mode1_cloud_result(self, route: str, text: str, grade: str = "", note: str = "", via: str = "", is_book: bool = True, mode: str = None) -> tuple[str, str, str]:
         """Bảo đảm Mode 1 nghiêm ngặt: Lớp 10->1R, Lớp 11->2R, Lớp 12->PASS, các lớp khác/truyện/Atlat->REJECT."""
-        if getattr(self, "active_mode", "mode1") != "mode1" or not is_book or route in ("EMPTY", "STOP"):
+        mk_now, _, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode1" or not is_book or route in ("EMPTY", "STOP"):
             return route, note, via
         combined = " ".join(p for p in (text, grade) if p).strip()
         fixed = core.fix_ocr_typos(combined)
@@ -1421,9 +1751,10 @@ class ClassificationPipelineMixin:
             return "REJECT", "Sách ngoài lớp 10–12 → Đi lùi", f"{via} + Mode 1 Strict"
         return route, (note or ("Ngoài lớp 10–12 → Đi lùi" if route == "REJECT" else "")), via
 
-    def _refine_mode2_cloud_result(self, route: str, text: str, subject: str = "", note: str = "", via: str = "", is_book: bool = True) -> tuple[str, str, str]:
+    def _refine_mode2_cloud_result(self, route: str, text: str, subject: str = "", note: str = "", via: str = "", is_book: bool = True, mode: str = None) -> tuple[str, str, str]:
         """Hậu kiểm kết quả Cloud Vision ở Mode 2 (Tự nhiên / Xã hội / Khác & Truyện)."""
-        if getattr(self, "active_mode", "mode1") != "mode2" or not is_book or route in ("EMPTY", "STOP"):
+        mk_now, _, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode2" or not is_book or route in ("EMPTY", "STOP"):
             return route, note, via
         combined = " ".join(p for p in (text, subject) if p).strip()
         rule_hit = None
@@ -1440,9 +1771,10 @@ class ClassificationPipelineMixin:
             return "PASS", (note or "Khác & Truyện"), f"{via} + Mode 2 Rule"
         return route, note, via
 
-    def _refine_mode4_cloud_result(self, route: str, text: str, grade: str = "", note: str = "", via: str = "", is_book: bool = True) -> tuple[str, str, str]:
+    def _refine_mode4_cloud_result(self, route: str, text: str, grade: str = "", note: str = "", via: str = "", is_book: bool = True, mode: str = None) -> tuple[str, str, str]:
         """Hậu kiểm kết quả Cloud Vision ở Mode 4 (Kiểm kê toàn bộ sách: 10->1R, 11->2R, 12 & Khác->PASS)."""
-        if getattr(self, "active_mode", "mode1") != "mode4" or not is_book or route in ("EMPTY", "STOP"):
+        mk_now, _, _, _ = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode4" or not is_book or route in ("EMPTY", "STOP"):
             return route, note, via
         combined = " ".join(p for p in (text, grade) if p).strip()
         fixed = core.fix_ocr_typos(combined)
@@ -1461,11 +1793,12 @@ class ClassificationPipelineMixin:
                 return "PASS", (note or "Lớp 12 & Khác"), f"{via} + Mode 4 Rule"
         return route, note, via
 
-    def _refine_mode5_cloud_result(self, route: str, text: str, subject: str = "", note: str = "", via: str = "", is_book: bool = True) -> tuple[str, str, str]:
+    def _refine_mode5_cloud_result(self, route: str, text: str, subject: str = "", note: str = "", via: str = "", is_book: bool = True, mode: str = None) -> tuple[str, str, str]:
         """Hiệu chỉnh kết quả Cloud Vision cho Mode 5 để bảo đảm gộp đúng Lớp 10/11/12 theo 3 môn và đi lùi môn khác."""
-        if getattr(self, "active_mode", "mode1") != "mode5" or not is_book or route in ("EMPTY", "STOP"):
+        mk_now, _, subj_rules_ctx, _ = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode5" or not is_book or route in ("EMPTY", "STOP"):
             return route, note, via
-        subj_rules = getattr(self, "subject_rules", None) or dict(
+        subj_rules = subj_rules_ctx or dict(
             getattr(core, "DEFAULT_SUBJECT_RULES", {"bin1_subject": "Vật Lí", "bin2_subject": "Hóa Học", "bin3_subject": "Toán"})
         )
         combined = " ".join(p for p in (text, subject, note) if p).strip()
@@ -1497,12 +1830,14 @@ class ClassificationPipelineMixin:
         note: str = "",
         via: str = "",
         is_book: bool = True,
+        mode: str = None,
     ) -> tuple[str, str, str]:
         """Hậu kiểm kết quả Cloud/Cache ở Mode 6 theo lớp đang chia, khối lớp và định mức (đã chia / cần)."""
-        if getattr(self, "active_mode", "mode1") != "mode6" or not is_book or route in ("EMPTY", "STOP"):
+        mk_now, _, _, cls_rules_base = _resolve_job_ctx(self, mode=mode)
+        if mk_now != "mode6" or not is_book or route in ("EMPTY", "STOP"):
             return route, note, via
         cr = (
-            core.normalize_class_quota_rules(getattr(self, "class_rules", None))
+            core.normalize_class_quota_rules(_effective_class_rules(self, base_rules=cls_rules_base))
             if hasattr(core, "normalize_class_quota_rules")
             else copy.deepcopy(getattr(core, "DEFAULT_CLASS_QUOTA_RULES", {}))
         )
@@ -1550,13 +1885,49 @@ class ClassificationPipelineMixin:
         mode4_grade: str = "",
         force_mode4: bool = False,
         extra_meta: dict = None,
+        mode: str = None,
     ):
         """Gửi lệnh ESP32 và ghi nhận đồng bộ lịch sử/kiểm kê/cache/CSV/DB dùng chung cho mọi nhánh AI."""
         trig_s = float(getattr(self, "_current_trigger_ts", 0.0) or 0.0)
         t_ocr_done = time.monotonic()
         ocr_tracked_ms = int(max(0.0, t_ocr_done - trig_s) * 1000) if trig_s else int(t_ms)
         t_cmd_start = time.monotonic()
-        cmd_ok = self.send_cmd(route)
+        if (getattr(self, "_closing", False)
+                or getattr(self, "_active_ai_session", None) not in (None, getattr(self, "_capture_session_id", 0))):
+            return
+        mk_now, _, _, _ = _resolve_job_ctx(self, mode=mode)
+        op = None
+        inv_pending_op = False
+        inv_subj, inv_gr = "", ""
+        ser_lock = getattr(self, "ser_lock", None)
+        with ser_lock if ser_lock is not None else nullcontext():
+            ser_obj = getattr(self, "ser", None)
+        ser_connected = ser_obj is not None and bool(getattr(ser_obj, "is_open", True))
+        send_fn = getattr(self, "send_cmd", None)
+        using_real_send = getattr(send_fn, "__func__", None) is getattr(
+            getattr(self, "__class__", None), "send_cmd", None
+        )
+        can_send_op = ser_connected or (ser_obj is None and not using_real_send)
+        if (mk_now == "mode6" and can_send_op and route in ("1R", "2R", "PASS")
+                and str(text or "").strip() and float(conf or 0) > 0):
+            op = _reserve_quota(self, route, mode4_subj or text)
+        elif mk_now == "mode4" and (force_mode4 or text):
+            det_s, det_g = core.detect_subject_and_grade(text) if text else ("Khác & Truyện", "Khác")
+            res_s = core.InventoryManager._resolve_subject(mode4_subj) if mode4_subj else "Khác & Truyện"
+            inv_subj = res_s if res_s != "Khác & Truyện" else det_s
+            m_gr = re.search(r"\b(10|11|12)\b", str(mode4_grade or ""))
+            inv_gr = m_gr.group(1) if m_gr else det_g
+            if ser_connected and route in ("1R", "2R", "PASS"):
+                op = _reserve_inventory(self, route, inv_subj, inv_gr)
+                inv_pending_op = bool(op)
+        if not op and ser_connected and using_real_send and route in ("1R", "2R", "PASS"):
+            op = uuid.uuid4().hex
+        cmd_ok = self.send_cmd(f"{route}@{op}" if op else route)
+        if op and cmd_ok is False:
+            if hasattr(self, "_finish_route"):
+                self._finish_route(op, False, reason="SEND_FAILED")
+            else:
+                get_route_tracker(self).finish(op, False, reason="SEND_FAILED")
         t_cmd_done = time.monotonic()
         cmd_tracked_ms = int(max(0.0, t_cmd_done - trig_s) * 1000) if trig_s else int(t_ms)
         self._last_cmd_send_ms = int(max(0.0, t_cmd_done - t_cmd_start) * 1000)
@@ -1596,53 +1967,24 @@ class ClassificationPipelineMixin:
             "conf": conf,
             "t_ocr": ocr_tracked_ms,
             "t_cmd": cmd_tracked_ms,
+            "op_id": op,
+            "queued": cmd_ok is not False,
+            "trigger_at": trig_s,
+            "submitted_at": t_cmd_start,
             "t_cmd_send_ms": int(max(0.0, t_cmd_done - t_cmd_start) * 1000),
             "metadata": meta_payload,
+            "mode_key": mk_now,
         }
-        if log_crop is not None and getattr(log_crop, "size", 0) > 0:
-            try:
-                self._last_scan_crop = log_crop.copy()
-            except Exception:
-                self._last_scan_crop = None
         ClassificationPipelineMixin._record_scan_history(self, scan)
-        if self.active_mode == "mode4" and cmd_ok is not False and (force_mode4 or text):
-            det_s, det_g = core.detect_subject_and_grade(text) if text else ("Khác & Truyện", "Khác")
-            res_s = core.InventoryManager._resolve_subject(mode4_subj) if mode4_subj else "Khác & Truyện"
-            subj = res_s if res_s != "Khác & Truyện" else det_s
-            m_gr = re.search(r"\b(10|11|12)\b", str(mode4_grade or ""))
-            gr = m_gr.group(1) if m_gr else det_g
-            if hasattr(self.inventory, "reload_if_changed"):
-                self.inventory.reload_if_changed()
-            self.inventory.add(subj, gr)
-            try:
-                ldb.get_db().set_inventory(subj, gr, delta=1)
-            except Exception:
-                _LOG.debug("Bỏ qua lỗi (%s:1564)", __name__, exc_info=True)
-            self.ui_q.put(("refresh_inv", None))
-        if (
-            getattr(self, "active_mode", "mode1") == "mode6"
-            and cmd_ok is not False
-            and route in ("1R", "2R", "PASS")
-            and bool(str(text or "").strip())
-            and float(conf or 0.0) > 0.0
-            and hasattr(core, "increment_mode6_done")
-        ):
-            try:
-                cur_cr = getattr(self, "class_rules", None)
-                self.class_rules = core.increment_mode6_done(cur_cr, route, subject=mode4_subj or text)
-                core.apply_class_rules_to_modes(self.class_rules)
-                self._save_config()
-            except Exception:
-                _LOG.debug("Bỏ qua lỗi (%s:1573)", __name__, exc_info=True)
-            uiq = getattr(self, "ui_q", None)
-            if uiq is not None:
-                uiq.put(("refresh_mode6", None))
+        if mk_now == "mode4" and cmd_ok is not False and (force_mode4 or text):
+            if not inv_pending_op and not ser_connected:
+                commit_mode4_inventory(self, inv_subj, inv_gr)
         self.log_ai(log_msg)
         if store_cache_crop is not None:
             self._store_vision_cache(store_cache_crop, route, text, note, conf)
         if (
             route in ("1R", "2R", "PASS")
-            and getattr(self, "active_mode", "mode1") != "mode6"
+            and mk_now != "mode6"
             and float(conf or 0.0) >= 0.92
             and text
             and not gv.is_generic_book_label(text)
@@ -1651,7 +1993,7 @@ class ClassificationPipelineMixin:
             try:
                 store = getattr(self, "store", None)
                 if store is not None and hasattr(store, "add"):
-                    store.add(text, route, src="auto", mode_key=getattr(self, "active_mode", "mode1"))
+                    store.add(text, route, src="auto", mode_key=mk_now)
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:1593)", __name__, exc_info=True)
             try:
@@ -1666,15 +2008,58 @@ class ClassificationPipelineMixin:
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:1604)", __name__, exc_info=True)
         self._append_scan_log(scan, log_crop)
-        self.ui_q.put(("result", scan))
+        _publish_scan(self, scan, log_crop)
         self.ui_q.put(("stats", None))
 
-    def _process_book(self, pre_frame=None, pre_fid: int = 0, pre_frame_ts: float = 0.0, from_esp: bool = False, cloud_bundle=None, pre_captured_at: float = 0.0, trigger_ts: float = 0.0):
+    def _process_book(self, pre_frame=None, pre_fid: int = 0, pre_frame_ts: float = 0.0, from_esp: bool = False, cloud_bundle=None, pre_captured_at: float = 0.0, trigger_ts: float = 0.0, mode: str = None, mode_snap=None):
+        if mode is not None:
+            job_snap = _capture_mode_snapshot(self, mode=mode)
+        elif isinstance(mode_snap, _ModeSnapshot):
+            job_snap = mode_snap
+        else:
+            job_snap = _capture_mode_snapshot(self)
+        _job_entry = _push_job_ctx(self, job_snap)
+        _job_entry[3] = bool(from_esp)
+        try:
+            self._process_book_impl(
+                pre_frame=pre_frame,
+                pre_fid=pre_fid,
+                pre_frame_ts=pre_frame_ts,
+                from_esp=from_esp,
+                cloud_bundle=cloud_bundle,
+                pre_captured_at=pre_captured_at,
+                trigger_ts=trigger_ts,
+                job_snap=job_snap,
+                job_entry=_job_entry,
+            )
+        finally:
+            _pop_job_ctx(_job_entry)
+
+    def _process_book_impl(self, pre_frame=None, pre_fid: int = 0, pre_frame_ts: float = 0.0, from_esp: bool = False, cloud_bundle=None, pre_captured_at: float = 0.0, trigger_ts: float = 0.0, job_snap: _ModeSnapshot = None, job_entry: list = None):
+        mk_now = job_snap.active_mode if job_snap is not None else getattr(self, "active_mode", "mode1")
+        rules_now = job_snap.custom_rules if job_snap is not None else getattr(self, "custom_rules", None)
+        subj_rules_now = job_snap.subject_rules if job_snap is not None else getattr(self, "subject_rules", None)
+        cls_rules_now = job_snap.class_rules if job_snap is not None else None
         self._turn_cmd_sent = False
         # Đồng hồ đơn điệu tính từ lúc PC nhận tín hiệu cảm biến (không bỏ thời gian chờ chụp/settle)
         t_trig_proc = float(trigger_ts or 0.0) or time.monotonic()
         self._current_trigger_ts = t_trig_proc
         t0 = float(cloud_bundle[3]) if (isinstance(cloud_bundle, tuple) and len(cloud_bundle) >= 4) else t_trig_proc
+        cfg_obj = getattr(self, "config", None) or {}
+        raw_book_budget = getattr(self, "ocr_book_budget_s", None)
+        if raw_book_budget is None and isinstance(cfg_obj, dict):
+            raw_book_budget = cfg_obj.get("ocr_book_budget_s")
+        if raw_book_budget is not None:
+            local_budget_s = max(0.20, float(raw_book_budget))
+        else:
+            local_budget_s = 1.50 if getattr(self, "ai_engine", "hybrid") == "hybrid" else 2.60
+        base_reader = getattr(self, "reader", None)
+        local_reader = reader_for_mode(base_reader, mk_now, getattr(self, "ai_engine", None))
+        if local_reader is not base_reader:
+            local_budget_s = min(local_budget_s, 0.45)
+        book_deadline = time.perf_counter() + local_budget_s
+        if isinstance(job_entry, list):
+            job_entry[2] = book_deadline
         du = getattr(self, "drive_uploader", None)
         if du is not None:
             du.notify_scan_activity()
@@ -1682,8 +2067,11 @@ class ClassificationPipelineMixin:
             frame, fid = pre_frame, int(pre_fid or 0)
             eff_ts = float(pre_frame_ts or 0.0)
         else:
-            frame, fid = self._get_frame()
-            eff_ts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+            if getattr(self, "cam_lock", None) is not None and hasattr(self, "latest_frame"):
+                frame, fid, eff_ts = self._camera_sample()
+            else:
+                frame, fid = self._get_frame()
+                eff_ts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
 
         if frame is None:
             self._turn_cmd_sent = True
@@ -1716,7 +2104,7 @@ class ClassificationPipelineMixin:
             note = centry.get("note", "")
             via = "Cache pHash (<10ms)"
             t_ms = int((time.monotonic() - t0) * 1000)
-            if getattr(self, "active_mode", "mode1") == "mode6":
+            if mk_now == "mode6":
                 route, note, via = ClassificationPipelineMixin._refine_mode6_cloud_result(
                     self, route, text, "", "", note, via, is_book=True
                 )
@@ -1748,18 +2136,26 @@ class ClassificationPipelineMixin:
                 self.log_ai(f"[Auto-Offline] Đang tạm nghỉ Gemini ({rem}s) -> Chạy thẳng EasyOCR cục bộ")
             else:
                 gres = None
-                if self.active_mode == "mode5":
-                    expected_rsnap = getattr(self, "subject_rules", None)
-                elif self.active_mode == "mode6":
-                    expected_rsnap = getattr(self, "class_rules", None)
+                if mk_now == "mode5":
+                    expected_rsnap = subj_rules_now
+                elif mk_now == "mode6":
+                    expected_rsnap = _effective_class_rules(self, base_rules=cls_rules_now)
                 else:
-                    expected_rsnap = getattr(self, "custom_rules", None)
+                    expected_rsnap = rules_now
                 if (
                     isinstance(cloud_bundle, tuple)
                     and len(cloud_bundle) >= 3
                     and cloud_bundle[0] is not None
-                    and cloud_bundle[1] == self.active_mode
-                    and cloud_bundle[2] == expected_rsnap
+                    and cloud_bundle[1] == mk_now
+                    and (
+                        cloud_bundle[2] == expected_rsnap
+                        or (
+                            mk_now == "mode6"
+                            and isinstance(cloud_bundle[2], dict)
+                            and isinstance(expected_rsnap, dict)
+                            and cloud_bundle[2].get("classes") == expected_rsnap.get("classes")
+                        )
+                    )
                 ):
                     try:
                         gres = cloud_bundle[0].result()
@@ -1785,7 +2181,7 @@ class ClassificationPipelineMixin:
                     note = gres.get("category", "")
                     t_ms = int((time.monotonic() - t0) * 1000)
                     is_bk = bool(gres.get("is_book", True))
-                    if route == "REJECT" and is_bk and self.active_mode in ("mode1", "mode2", "mode4", "mode5", "mode6"):
+                    if route == "REJECT" and is_bk and mk_now in ("mode1", "mode2", "mode4", "mode5", "mode6"):
                         route, note, via = ClassificationPipelineMixin._refine_mode1_cloud_result(self, route, text, gres.get("grade", ""), note, via, is_book=True)
                         route, note, via = ClassificationPipelineMixin._refine_mode2_cloud_result(self, route, text, gres.get("subject", ""), note, via, is_book=True)
                         route, note, via = ClassificationPipelineMixin._refine_mode4_cloud_result(self, route, text, gres.get("grade", ""), note, via, is_book=True)
@@ -1830,8 +2226,11 @@ class ClassificationPipelineMixin:
                     if not self.models_ready.is_set():
                         if self._is_gemini_circuit_open() and hasattr(self, "_ensure_ocr_loaded_async"):
                             self._ensure_ocr_loaded_async()
-                        self.send_cmd(self.default_bin)
-                        self._turn_cmd_sent = True
+                        ClassificationPipelineMixin._commit_book_scan(
+                            self, self.default_bin, "", "EasyOCR chưa sẵn sàng", "", 0.0,
+                            int((time.monotonic() - t0) * 1000),
+                            log_msg=f"[Cloud] Không có kết quả và OCR chưa sẵn sàng → {self.default_bin}",
+                        )
                         return
 
         # ---- NHÁNH 2: LOCAL EASYOCR (FAST / FALLBACK) ----
@@ -1854,11 +2253,9 @@ class ClassificationPipelineMixin:
                     )
                     return
 
-        rules_now = getattr(self, "custom_rules", None)
-        subj_rules_now = getattr(self, "subject_rules", None)
         force_cloud_m3 = (
             self.ai_engine == "hybrid"
-            and self.active_mode == "mode3"
+            and mk_now == "mode3"
             and cloud_ready
             and hasattr(core, "analyze_mode3_prompt")
             and core.analyze_mode3_prompt(rules_now).get("needs_semantic_ai")
@@ -1876,7 +2273,8 @@ class ClassificationPipelineMixin:
             return bool(
                 hit and (
                     hit.get("bin") == "REJECT"
-                    or (self.active_mode == "mode2" and hit.get("bin") == "PASS")
+                    or (mk_now == "mode2" and hit.get("bin") == "PASS")
+                    or "ngoài 10" in str(hit.get("label") or "").lower()
                     or ("khác" in str(hit.get("label") or "").lower())
                 )
             )
@@ -1888,6 +2286,24 @@ class ClassificationPipelineMixin:
         pre_cnn_tried = False
         pre_cnn_cached = None
         pre_ng_crop = None
+        crop_checked = False
+
+        def station_crop():
+            nonlocal pre_ng_crop, crop_checked
+            if not crop_checked:
+                crop_checked = True
+                try:
+                    pre_ng_crop = core.extract_non_green_book_crop(frame, scan_zone=sz, zone_frac=zf)
+                except Exception:
+                    _LOG.debug("Không tách được bìa trong vùng quét", exc_info=True)
+            return pre_ng_crop
+
+        def station_view():
+            if sz not in ("left", "right", "top", "bottom"):
+                return frame
+            x, y, w, h = core.get_scan_zone_rect(frame, sz, zf)
+            return frame[y:y+h, x:x+w]
+
         pre_box, pre_crop = live_box, frame
         cb = getattr(self, "cover_bank", None)
         cnn_clf = getattr(self, "cover_cnn", None)
@@ -1895,15 +2311,12 @@ class ClassificationPipelineMixin:
         if (
             not skip_ocr_wait_hybrid
             and not force_cloud_m3
-            and self.active_mode in ("mode1", "mode2", "mode4", "mode5", "mode6")
+            and mk_now in ("mode1", "mode2", "mode4", "mode5", "mode6")
             and ((cb is not None and len(cb) > 0) or cnn_clf is not None)
+            and (book_deadline - time.perf_counter()) >= 0.04
         ):
             # Chuẩn bị crop gọn 1 lần dùng chung cho cả VisualCoverBank và CoverCNN
-            if hasattr(core, "extract_non_green_book_crop"):
-                try:
-                    pre_ng_crop = core.extract_non_green_book_crop(frame)
-                except Exception:
-                    pre_ng_crop = None
+            station_crop()
             tight_pre = None
             if cb is not None and len(cb) > 0:
                 tight_pre = core.VisualCoverBank.extract_tight_book_crop(frame, scan_zone=sz, zone_frac=zf)
@@ -1931,9 +2344,9 @@ class ClassificationPipelineMixin:
             if (
                 not pre_fast_hit
                 and cnn_clf is not None
-                and self.active_mode in ("mode1", "mode2", "mode5")
+                and mk_now in ("mode1", "mode2", "mode5")
             ):
-                cnn_src = pre_ng_crop if (pre_ng_crop is not None and getattr(pre_ng_crop, "size", 0) > 0) else (tight_pre if tight_pre is not None else frame)
+                cnn_src = pre_ng_crop if (pre_ng_crop is not None and getattr(pre_ng_crop, "size", 0) > 0) else (tight_pre if tight_pre is not None else station_view())
                 if cnn_src is not None and getattr(cnn_src, "size", 0) > 0 and min(cnn_src.shape[:2]) >= 110:
                     nb_ok = True
                     if getattr(self, "auto_reject_non_book", True):
@@ -1948,14 +2361,32 @@ class ClassificationPipelineMixin:
                     if nb_ok:
                         pre_cnn_tried = True
                         is_pre_ng = (pre_ng_crop is not None and cnn_src is pre_ng_crop)
-                        try:
-                            pre_cnn_cached = cnn_clf.predict(cnn_src, mode_key=self.active_mode, min_conf=0.85, subject_rules=subj_rules_now, pre_cropped=is_pre_ng)
-                        except TypeError:
+                        def predict_cover(source, cropped):
                             try:
-                                pre_cnn_cached = cnn_clf.predict(cnn_src, mode_key=self.active_mode, min_conf=0.85, subject_rules=subj_rules_now)
+                                return cnn_clf.predict(source, mode_key=mk_now, min_conf=0.85,
+                                                       subject_rules=subj_rules_now, pre_cropped=cropped)
                             except TypeError:
-                                pre_cnn_cached = cnn_clf.predict(cnn_src, mode_key=self.active_mode, min_conf=0.85)
+                                try:
+                                    return cnn_clf.predict(source, mode_key=mk_now, min_conf=0.85,
+                                                           subject_rules=subj_rules_now)
+                                except TypeError:
+                                    return cnn_clf.predict(source, mode_key=mk_now, min_conf=0.85)
+
+                        pre_cnn_cached = predict_cover(cnn_src, is_pre_ng)
                         pre_cnn_thr = 0.94 if (self.ai_engine == "hybrid" and cloud_ready) else 0.92
+                        # A miss on the entire station is not a miss on the book.
+                        # Evaluate a distinct ROI before OCR can exhaust the deadline.
+                        if (mk_now == "mode1" and not pre_cnn_cached and not is_pre_ng
+                                and tight_pre is None and book_deadline - time.perf_counter() >= 0.04):
+                            roi = cache_crop
+                            if roi is None:
+                                _, roi = self._extract_roi_crop(frame, custom_roi=live_box)
+                            if (roi is not None and getattr(roi, "size", 0)
+                                    and min(roi.shape[:2]) >= 110 and roi.shape != cnn_src.shape):
+                                candidate = predict_cover(roi, False)
+                                if (candidate and float(candidate.get("conf", 0)) >= pre_cnn_thr
+                                        and not _is_catchall_cnn_hit(candidate)):
+                                    pre_cnn_cached, cnn_src = candidate, roi
                         if (
                             pre_cnn_cached
                             and float(pre_cnn_cached.get("conf", 0.0)) >= pre_cnn_thr
@@ -1985,30 +2416,49 @@ class ClassificationPipelineMixin:
             text, conf = "", 0.0
             route, via, note = self.default_bin, ("Mode 3 Semantic Cloud" if force_cloud_m3 else "Đang nạp EasyOCR"), ""
         else:
-            if fast_cascade:
+            rem_first = book_deadline - time.perf_counter()
+            if rem_first <= 0.05:
+                c_first = {
+                    "text": "", "layout_title": "", "conf": 0.0,
+                    "crop": pre_crop, "box": pre_box,
+                    "debug_code": "SKIP_BOOK_BUDGET", "angle_used": 0, "angles_tried": [],
+                }
+            elif fast_cascade:
+                b_first = min(0.45, rem_first)
                 try:
-                    c_first = self._ocr_one(frame, custom_roi=live_box, fast_single_pass=True, budget_override=0.45)
+                    c_first = self._ocr_one(frame, custom_roi=live_box, fast_single_pass=True, budget_override=b_first)
                 except TypeError:
                     c_first = self._ocr_one(frame, custom_roi=live_box)
             else:
-                c_first = self._ocr_one(frame, custom_roi=live_box)
+                b_first = min(0.48 if getattr(self, "ai_engine", "hybrid") == "hybrid" else 2.0, rem_first)
+                try:
+                    c_first = self._ocr_one(frame, custom_roi=live_box, budget_override=b_first)
+                except TypeError:
+                    c_first = self._ocr_one(frame, custom_roi=live_box)
             cands = [c_first]
             t_first = c_first["text"]
             early = bool(t_first and (
-                ClassificationPipelineMixin._store_lookup(self, t_first)
-                or core.fast_rule_2servo(t_first, self.active_mode, custom_rules=rules_now, subject_rules=subj_rules_now)
+                ClassificationPipelineMixin._store_lookup(self, t_first, mode=mk_now)
+                or core.fast_rule_2servo(t_first, mk_now, custom_rules=rules_now, subject_rules=subj_rules_now)
                 or c_first["conf"] >= 0.7
             ))
 
             # Khi chưa dùng fast_cascade, giữ hành vi quét đa frame cũ; với fast_cascade chỉ đa góc sau khi tầng nhanh (CoverBank/CoverCNN) bỏ qua
             if not early and self.ai_engine != "hybrid" and not fast_cascade:
                 for _ in range(1, core.OCR_MAX_FRAMES):
-                    if (time.monotonic() - t0) >= 1.6:
+                    rem_loop = book_deadline - time.perf_counter()
+                    if (time.monotonic() - t0) >= 1.6 or rem_loop < 0.20:
                         break
                     nf, fid = self._get_frame_after(fid, 0.25)
                     if nf is None:
                         break
-                    c = self._ocr_one(nf, custom_roi=self.tracked_roi_full if self.tracking_active else None)
+                    rem_loop = book_deadline - time.perf_counter()
+                    if rem_loop < 0.18:
+                        break
+                    try:
+                        c = self._ocr_one(nf, custom_roi=self.tracked_roi_full if self.tracking_active else None, budget_override=min(2.0, rem_loop))
+                    except TypeError:
+                        c = self._ocr_one(nf, custom_roi=self.tracked_roi_full if self.tracking_active else None)
                     cands.append(c)
                     if c["text"] and any(core.text_similarity(p["text"], c["text"]) >= 0.90 for p in cands[:-1]):
                         break
@@ -2023,16 +2473,22 @@ class ClassificationPipelineMixin:
                 route, via, note = self._classify(text)
 
         try:
-            meaningful_txt = core.is_meaningful_ocr_text(text, self.active_mode, custom_rules=rules_now)
+            meaningful_txt = core.is_meaningful_ocr_text(text, mk_now, custom_rules=rules_now)
         except TypeError:
-            meaningful_txt = core.is_meaningful_ocr_text(text, self.active_mode)
+            meaningful_txt = core.is_meaningful_ocr_text(text, mk_now)
 
-        if cb is not None and len(cb) > 0 and not force_cloud_m3 and not pre_fast_hit:
+        if (
+            cb is not None
+            and len(cb) > 0
+            and not force_cloud_m3
+            and not pre_fast_hit
+            and (pre_vis_tried or (book_deadline - time.perf_counter()) >= 0.04)
+        ):
             need_vis = (
                 (route == self.default_bin)
                 or (via in ("Mặc định", "Không có chữ", "Đang nạp EasyOCR"))
                 or (
-                    self.active_mode in ("mode1", "mode4", "mode6")
+                    mk_now in ("mode1", "mode4", "mode6")
                     and core._extract_grade(core.normalize(text), core.text_compact(text)) not in ("10", "11", "12")
                 )
             )
@@ -2042,23 +2498,23 @@ class ClassificationPipelineMixin:
                 else:
                     tight_q = core.VisualCoverBank.extract_tight_book_crop(frame, scan_zone=sz, zone_frac=zf)
                     if tight_q is None and hasattr(core, "extract_non_green_book_crop"):
-                        tight_q = pre_ng_crop if pre_ng_crop is not None else core.extract_non_green_book_crop(frame)
+                        tight_q = station_crop()
                     if tight_q is None and sz == "full":
                         bc = best.get("crop")
                         if bc is not None and getattr(bc, "size", 0) > 0 and 110 <= min(bc.shape[:2]) and max(bc.shape[:2]) <= 460:
                             tight_q = bc
                     vhit = cb.match(tight_q) if tight_q is not None else None
                 fused_txt, fused_conf, used_vis = core.fuse_ocr_and_visual_cover(
-                    text, conf, vhit, mode_key=self.active_mode, custom_rules=rules_now,
+                    text, conf, vhit, mode_key=mk_now, custom_rules=rules_now,
                 )
                 if used_vis:
                     text, conf = fused_txt, fused_conf
                     route, via_cls, note = self._classify(text)
                     via = f"Bìa cục bộ+{via_cls}" if via_cls not in ("Mặc định", "Không có chữ") else "Bìa cục bộ"
                     try:
-                        meaningful_txt = core.is_meaningful_ocr_text(text, self.active_mode, custom_rules=rules_now)
+                        meaningful_txt = core.is_meaningful_ocr_text(text, mk_now, custom_rules=rules_now)
                     except TypeError:
-                        meaningful_txt = core.is_meaningful_ocr_text(text, self.active_mode)
+                        meaningful_txt = core.is_meaningful_ocr_text(text, mk_now)
 
         if not meaningful_txt and not force_cloud_m3 and getattr(self, "auto_reject_non_book", True):
             zx, zy, zw, zh = core.get_scan_zone_rect(frame, sz, zf)
@@ -2080,8 +2536,8 @@ class ClassificationPipelineMixin:
         # ---- TẦNG 1B OFFLINE: COVER-CNN NHANH -> ĐA GÓC EASYOCR (BỎ QUA GÓC ĐÃ THỬ) -> NON-GREEN/BADGE -> RAPIDOCR ----
         is_local_untrusted = (not pre_fast_hit) and ((via in ("Mặc định", "Không có chữ", "Bìa cục bộ")) or (not meaningful_txt))
         if is_local_untrusted and not force_cloud_m3 and getattr(self, "reader", None) is not None:
-            fb_crop = best.get("crop") if (best.get("crop") is not None and getattr(best.get("crop"), "size", 0) > 0) else frame
-            ng_crop = pre_ng_crop if pre_ng_crop is not None else (core.extract_non_green_book_crop(frame) if hasattr(core, "extract_non_green_book_crop") else None)
+            fb_crop = best.get("crop") if (best.get("crop") is not None and getattr(best.get("crop"), "size", 0) > 0) else station_view()
+            ng_crop = station_crop()
             work_fb = ng_crop if (ng_crop is not None and getattr(ng_crop, "size", 0) > 0) else fb_crop
             cnn_fast = None
             cnn_fast_catchall = False
@@ -2106,27 +2562,28 @@ class ClassificationPipelineMixin:
             weak_ocr_txt = (not meaningful_txt) or (
                 via == "Mặc định" and (float(conf or 0.0) < 0.35 or core.count_alpha_chars(text) < 8)
             )
-            if cnn_clf is not None and self.active_mode in ("mode1", "mode2", "mode4", "mode5", "mode6"):
+            if cnn_clf is not None and mk_now in ("mode1", "mode2", "mode4", "mode5", "mode6"):
                 if pre_cnn_tried:
                     cnn_fast = pre_cnn_cached
                 else:
                     is_ng_precrop = (ng_crop is not None and work_fb is ng_crop)
                     try:
-                        cnn_fast = cnn_clf.predict(work_fb, mode_key=self.active_mode, min_conf=0.85, subject_rules=subj_rules_now, pre_cropped=is_ng_precrop)
+                        cnn_fast = cnn_clf.predict(work_fb, mode_key=mk_now, min_conf=0.85, subject_rules=subj_rules_now, pre_cropped=is_ng_precrop)
                     except TypeError:
                         try:
-                            cnn_fast = cnn_clf.predict(work_fb, mode_key=self.active_mode, min_conf=0.85, subject_rules=subj_rules_now)
+                            cnn_fast = cnn_clf.predict(work_fb, mode_key=mk_now, min_conf=0.85, subject_rules=subj_rules_now)
                         except TypeError:
-                            cnn_fast = cnn_clf.predict(work_fb, mode_key=self.active_mode, min_conf=0.85)
+                            cnn_fast = cnn_clf.predict(work_fb, mode_key=mk_now, min_conf=0.85)
                 if cnn_fast:
                     cnn_fast_catchall = _is_catchall_cnn_hit(cnn_fast)
                     if not (cnn_fast_catchall and weak_ocr_txt):
                         _apply_cnn_hit(cnn_fast)
 
             # 2) Nếu tầng nhanh chưa chốt được ở chế độ Fast, mới chạy EasyOCR đa góc (bỏ qua 0°/180° đã chạy ở lượt đầu)
-            if is_local_untrusted and fast_cascade:
+            rem_multi = book_deadline - time.perf_counter()
+            if is_local_untrusted and fast_cascade and rem_multi >= 0.22:
                 tried_first = list(best.get("angles_tried") or ([best["angle_used"]] if isinstance(best, dict) and "angle_used" in best else []))
-                c_multi_budget = 0.65 if cnn_fast is not None else 1.25
+                c_multi_budget = min(0.65 if cnn_fast is not None else 1.25, rem_multi)
                 try:
                     c_multi = self._ocr_one(
                         frame, custom_roi=live_box, fast_single_pass=False,
@@ -2147,9 +2604,9 @@ class ClassificationPipelineMixin:
                         except TypeError:
                             m_route, m_via, m_note = self._classify(m_txt)
                         try:
-                            m_meaning = core.is_meaningful_ocr_text(m_txt, self.active_mode, custom_rules=rules_now)
+                            m_meaning = core.is_meaningful_ocr_text(m_txt, mk_now, custom_rules=rules_now)
                         except TypeError:
-                            m_meaning = core.is_meaningful_ocr_text(m_txt, self.active_mode)
+                            m_meaning = core.is_meaningful_ocr_text(m_txt, mk_now)
                         cur_untrusted = via in ("Mặc định", "Không có chữ", "Bìa cục bộ")
                         m_trusted = m_via not in ("Mặc định", "Không có chữ", "Bìa cục bộ")
                         should_take = (
@@ -2165,14 +2622,15 @@ class ClassificationPipelineMixin:
                             meaningful_txt = m_meaning
                             is_local_untrusted = (not m_trusted) or (not meaningful_txt)
 
-            if is_local_untrusted and (not meaningful_txt) and (ng_crop is not None):
+            rem_ng = book_deadline - time.perf_counter()
+            if is_local_untrusted and (not meaningful_txt) and (ng_crop is not None) and rem_ng >= 0.16:
                 try:
-                    ng_res = core.ocr_book_crop(
-                        self.reader, ng_crop, mode_key=self.active_mode, full_frame=ng_crop,
-                        max_sec=0.28, single_pass_only=True,
+                    ng_res = _timed_read(self, core.ocr_book_crop,
+                        local_reader, ng_crop, mode_key=mk_now, full_frame=ng_crop,
+                        max_sec=min(0.28, rem_ng), single_pass_only=True,
                     )
                     ng_txt = str(ng_res.get("text") or "").strip()
-                    if ng_txt and (core.count_alpha_chars(ng_txt) >= 4 or core.fast_rule_2servo(ng_txt, self.active_mode, custom_rules=rules_now, subject_rules=subj_rules_now, class_rules=getattr(self, "class_rules", None))):
+                    if ng_txt and (core.count_alpha_chars(ng_txt) >= 4 or core.fast_rule_2servo(ng_txt, mk_now, custom_rules=rules_now, subject_rules=subj_rules_now, class_rules=_effective_class_rules(self, base_rules=cls_rules_now))):
                         text = ng_txt
                         conf = max(float(conf or 0.0), float(ng_res.get("conf", 0.0)))
                         route, via_ng, note = self._classify(text)
@@ -2180,8 +2638,9 @@ class ClassificationPipelineMixin:
                         meaningful_txt = True
                 except Exception:
                     _LOG.debug("Bỏ qua lỗi (%s:2115)", __name__, exc_info=True)
-                if (via in ("Mặc định", "Không có chữ", "EasyOCR (ROI)")) and self.active_mode in ("mode1", "mode4", "mode6") and hasattr(core, "probe_badge_multirot"):
-                    bgr_gr = core.probe_badge_multirot(self.reader, ng_crop, max_sec=0.06)
+                rem_badge = book_deadline - time.perf_counter()
+                if (via in ("Mặc định", "Không có chữ", "EasyOCR (ROI)")) and mk_now in ("mode1", "mode4", "mode6") and hasattr(core, "probe_badge_multirot") and rem_badge >= 0.04:
+                    bgr_gr = _timed_read(self, core.probe_badge_multirot, local_reader, ng_crop, max_sec=min(0.06, rem_badge))
                     if bgr_gr:
                         text = f"{text} SGK Lớp {bgr_gr}".strip()
                         route, via_b, note = self._classify(text)
@@ -2194,28 +2653,31 @@ class ClassificationPipelineMixin:
                 via in ("Mặc định", "EasyOCR (ROI)")
                 and (float(conf or 0.0) < 0.62 or core.count_alpha_chars(text) < 12)
             )
+            rem_rapid = book_deadline - time.perf_counter()
             if (
                 is_local_untrusted
                 and need_rapid_txt
+                and rem_rapid >= 0.18
                 and (cnn_fast is None or float(cnn_fast.get("conf", 0.0)) < 0.90)
                 and hasattr(core, "rapidocr_fallback_read")
             ):
                 try:
-                    r_res = core.rapidocr_fallback_read(
+                    r_res = _timed_read(self, core.rapidocr_fallback_read,
                         work_fb,
-                        mode_key=self.active_mode,
+                        mode_key=mk_now,
                         custom_rules=rules_now,
                         subject_rules=subj_rules_now,
-                        class_rules=getattr(self, "class_rules", None),
-                        full_frame=frame,
+                        class_rules=_effective_class_rules(self, base_rules=cls_rules_now),
+                        full_frame=station_view(),
+                        max_sec=max(0.10, rem_rapid),
                     )
                 except TypeError:
-                    r_res = core.rapidocr_fallback_read(
+                    r_res = _timed_read(self, core.rapidocr_fallback_read,
                         work_fb,
-                        mode_key=self.active_mode,
+                        mode_key=mk_now,
                         custom_rules=rules_now,
                         subject_rules=subj_rules_now,
-                        class_rules=getattr(self, "class_rules", None),
+                        class_rules=_effective_class_rules(self, base_rules=cls_rules_now),
                     )
                 if r_res and r_res.get("text"):
                     r_txt = r_res["text"]
@@ -2234,25 +2696,27 @@ class ClassificationPipelineMixin:
                         via = f"RapidOCR+{r_via}" if r_via not in ("Mặc định", "Không có chữ") else "RapidOCR"
                         meaningful_txt = True
             is_local_untrusted = (via in ("Mặc định", "Không có chữ", "Bìa cục bộ", "RapidOCR", "EasyOCR (ROI)")) or (not meaningful_txt)
-            if is_local_untrusted and cnn_clf is not None and self.active_mode in ("mode1", "mode2", "mode4", "mode5", "mode6"):
+            if is_local_untrusted and cnn_clf is not None and mk_now in ("mode1", "mode2", "mode4", "mode5", "mode6"):
                 if self.ai_engine == "hybrid" and cloud_ready:
                     cnn_min = 0.88
-                elif self.active_mode in ("mode2", "mode5"):
+                elif mk_now in ("mode2", "mode5"):
                     cnn_min = 0.72
                 else:
                     cnn_min = 0.65
                 if cnn_fast is not None and cnn_min <= 0.85:
                     cnn_hit = cnn_fast
-                else:
+                elif (book_deadline - time.perf_counter()) >= 0.04:
                     is_ng_precrop = (ng_crop is not None and work_fb is ng_crop)
                     try:
-                        cnn_hit = cnn_clf.predict(work_fb, mode_key=self.active_mode, min_conf=cnn_min, subject_rules=subj_rules_now, pre_cropped=is_ng_precrop)
+                        cnn_hit = cnn_clf.predict(work_fb, mode_key=mk_now, min_conf=cnn_min, subject_rules=subj_rules_now, pre_cropped=is_ng_precrop)
                     except TypeError:
                         try:
-                            cnn_hit = cnn_clf.predict(work_fb, mode_key=self.active_mode, min_conf=cnn_min, subject_rules=subj_rules_now)
+                            cnn_hit = cnn_clf.predict(work_fb, mode_key=mk_now, min_conf=cnn_min, subject_rules=subj_rules_now)
                         except TypeError:
-                            cnn_hit = cnn_clf.predict(work_fb, mode_key=self.active_mode, min_conf=cnn_min)
-                if cnn_hit:
+                            cnn_hit = cnn_clf.predict(work_fb, mode_key=mk_now, min_conf=cnn_min)
+                else:
+                    cnn_hit = None
+                if cnn_hit and not (self.ai_engine == "hybrid" and cloud_ready and _is_catchall_cnn_hit(cnn_hit)):
                     _apply_cnn_hit(cnn_hit)
 
         # ---- TẦNG 2 HYBRID: TỰ ĐỘNG CỨU BẰNG GEMINI VISION KHI EASYOCR RỖNG / NHIỄU / MỜ / CHƯA KHỚP LUẬT ----
@@ -2268,7 +2732,7 @@ class ClassificationPipelineMixin:
                 or via in ("Mặc định", "Không có chữ", "Đang nạp EasyOCR", "Mode 3 Semantic Cloud")
             )
         )
-        if need_hybrid_rescue:
+        if need_hybrid_rescue and (book_deadline - time.perf_counter()) >= 0.15:
             cloud_lbl = self._active_cloud_label() if hasattr(self, "_active_cloud_label") else self.gemini_model
             if force_cloud_m3:
                 self.log_ai(f"[Hybrid] Mode 3 quy tắc thị giác/tự do → Chuyển thẳng {cloud_lbl}...")
@@ -2293,7 +2757,7 @@ class ClassificationPipelineMixin:
                 note = gres.get("category", "")
                 t_ms = int((time.monotonic() - t0) * 1000)
                 is_bk = bool(gres.get("is_book", True))
-                if route == "REJECT" and is_bk and self.active_mode in ("mode1", "mode2", "mode4", "mode5", "mode6"):
+                if route == "REJECT" and is_bk and mk_now in ("mode1", "mode2", "mode4", "mode5", "mode6"):
                     route, note, via = ClassificationPipelineMixin._refine_mode1_cloud_result(self, route, text, gres.get("grade", ""), note, via, is_book=True)
                     route, note, via = ClassificationPipelineMixin._refine_mode2_cloud_result(self, route, text, gres.get("subject", ""), note, via, is_book=True)
                     route, note, via = ClassificationPipelineMixin._refine_mode4_cloud_result(self, route, text, gres.get("grade", ""), note, via, is_book=True)
@@ -2351,16 +2815,16 @@ class ClassificationPipelineMixin:
 
         t_ms = int((time.monotonic() - t0) * 1000)
         if (
-            self.active_mode == "mode5"
-            and (getattr(self, "subject_rules", {}) or {}).get("bin3_subject", "Toán") != getattr(core, "SUBJECT_MODE_PASS_OTHER", "Các môn khác")
+            mk_now == "mode5"
+            and (subj_rules_now or {}).get("bin3_subject", "Toán") != getattr(core, "SUBJECT_MODE_PASS_OTHER", "Các môn khác")
             and meaningful_txt
             and route == "PASS"
             and via in ("Mặc định", "RapidOCR", "EasyOCR (ROI)")
         ):
             route, via, note = "REJECT", "Mode 5 Strict", "Ngoài 3 môn → Đi lùi"
-        elif self.active_mode == "mode6" and meaningful_txt and route in ("1R", "2R", "PASS"):
+        elif mk_now == "mode6" and meaningful_txt and route in ("1R", "2R", "PASS"):
             if via in ("Mặc định", "RapidOCR", "EasyOCR (ROI)"):
-                cr_m6 = getattr(self, "class_rules", None) or {}
+                cr_m6 = _effective_class_rules(self, base_rules=cls_rules_now) or {}
                 chk_m6 = core.evaluate_mode6_decision(subject="", grade="", raw_text=text, class_rules=cr_m6) if hasattr(core, "evaluate_mode6_decision") else None
                 if chk_m6:
                     route, note = chk_m6
@@ -2370,7 +2834,7 @@ class ClassificationPipelineMixin:
                     route, via, note = "REJECT", "Mode 6 Strict", f"Ngoài 3 môn lớp {ac_m6} → Đi lùi"
             else:
                 route, note, via = ClassificationPipelineMixin._refine_mode6_cloud_result(self, route, text, "", "", note, via, is_book=True)
-        elif self.active_mode == "mode1" and meaningful_txt and route == "PASS" and via in ("Mặc định", "RapidOCR", "EasyOCR (ROI)"):
+        elif mk_now == "mode1" and meaningful_txt and route == "PASS" and via in ("Mặc định", "RapidOCR", "EasyOCR (ROI)"):
             fx = core.fix_ocr_typos(text)
             nm = core.normalize(fx)
             cp = core.text_compact(fx)

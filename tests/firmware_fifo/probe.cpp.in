@@ -1,0 +1,24 @@
+#include "esp32_firmware.ino"
+extern "C" void *memcpy(void *out, const void *in, size_t n) {
+  auto *dest = static_cast<unsigned char *>(out);
+  auto *src = static_cast<const unsigned char *>(in);
+  for (size_t i = 0; i < n; ++i) dest[i] = src[i];
+  return out;
+}
+extern "C" void *memset(void *out, int c, size_t n) {
+  auto *dest = static_cast<unsigned char *>(out);
+  for (size_t i = 0; i < n; ++i) dest[i] = c;
+  return out;
+}
+static bool event(const char *needle) {
+  for (unsigned i=0; i<Serial.size; ++i)
+    if (String(Serial.log+i).startsWith(needle)) return true;
+  return false;
+}
+
+
+extern "C" int probe(){
+pins[PIN_ESTOP]=HIGH;fakeMs=1000;lastLoopMs=1000;
+sensorTr1.init(18);sensor1R.init(17);sensor2R.init(15);sensorActiveLow=false;conveyorSpeed=130;
+/*CASE*/
+}

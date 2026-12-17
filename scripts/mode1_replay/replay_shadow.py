@@ -1,0 +1,176 @@
+"""Run standalone in the project root. Simulate serial output and disable external network access."""
+
+
+def main():
+    import argparse, csv, time, queue, threading, sys, os, tempfile, socket
+    from pathlib import Path
+
+    temp = tempfile.TemporaryDirectory()
+    os.environ["BOOKSORT_DATA_DIR"] = temp.name
+    os.environ["BOOKSORT_DISABLE_REAL_DB_LOG"] = "1"
+
+    def offline(*a, **k):
+        raise OSError("offline")
+
+    socket.socket.connect = offline
+    sys.path.insert(0, ".")
+    import cv2, numpy as np, torch
+    import ui_modern as ui
+    import app_gui_ocr as core
+    from booksort.vision.local_models import load_reader
+    from types import SimpleNamespace
+    from audit import scenario_image
+    from badge import read_grade
+    from train import model
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scenario", choices=("original", "blur", "jpeg", "light", "dark"), default="original")
+    parser.add_argument("--threshold", type=float, default=0.8)
+    parser.add_argument("images", type=Path)
+    parser.add_argument("labels", type=Path)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--budget", type=float, default=0.45)
+    parser.add_argument("--limit", type=int, default=1000)
+    parser.add_argument("--threads", type=int, default=6)
+    parser.add_argument("--require-cuda", action="store_true")
+    args = parser.parse_args()
+    if args.limit < 1 or args.threads < 1 or not 0 <= args.threshold <= 1:
+        parser.error("Expected positive limit and thread count, and threshold in [0, 1]")
+    if args.report.exists():
+        parser.error("Output file exists")
+
+    torch.set_num_threads(args.threads)
+    cv2.setNumThreads(1)
+    gpu = torch.cuda.is_available()
+    if args.require_cuda and not gpu:
+        raise RuntimeError("CUDA unavailable")
+    print("device", torch.cuda.get_device_name(0) if gpu else "CPU")
+    net = model()
+    net.load_state_dict(torch.load(Path(__file__).with_name("badge.pth"), map_location="cpu", weights_only=True))
+    net.eval()
+    reader, _ = load_reader(Path.cwd(), gpu, print, offline=True)
+    cnn = core.CoverCNNClassifier()
+    if not cnn.warmup():
+        raise RuntimeError("CoverCNN failed to load. Check training_easyocr/cover_mobilenetv3.pth")
+    with args.labels.open(encoding="utf-8-sig") as source:
+        labels = list(csv.DictReader(source))[: args.limit]
+    if not labels:
+        raise ValueError("Empty label file")
+    for row in labels:
+        image_path = (args.images / row["file"]).resolve()
+        if not image_path.is_relative_to(args.images.resolve()) or not image_path.is_file():
+            raise ValueError("Missing or invalid image: " + row["file"])
+    reader.readtext(cv2.imdecode(np.fromfile(args.images / labels[0]["file"], np.uint8), 1), canvas_size=512, detail=0)
+    data = []
+    with args.report.open("x", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(
+            [
+                "file",
+                "grade",
+                "expected",
+                "decision",
+                "via",
+                "correct",
+                "cmd_ms",
+                "total_ms",
+                "ocr_ms",
+                "badge",
+                "shadow_decision",
+                "shadow_ms",
+                "type",
+                "scenario",
+            ]
+        )
+        for i, row in enumerate(labels):
+            frame = cv2.imdecode(np.fromfile(args.images / row["file"], np.uint8), 1)
+            if frame is None:
+                raise ValueError(row["file"])
+            frame = scenario_image(frame, args.scenario)
+            a = ui.ModernBookSortApp.__new__(ui.ModernBookSortApp)
+            a.ai_engine = "fast"
+            a.active_mode = "mode1"
+            a.scan_zone = "bottom"
+            a.scan_zone_frac = 0.52
+            a.custom_rules = dict(core.DEFAULT_CUSTOM_RULES)
+            a.config = {"web_lookup": False}
+            if args.budget > 0:
+                a.ocr_book_budget_s = args.budget
+            a.tracking_active = False
+            a.tracked_roi_full = None
+            a.scan_seq = 0
+            a.last_scan = None
+            a.history = []
+            a.scans_lock = threading.Lock()
+            a.models_ready = threading.Event()
+            a.models_ready.set()
+            a.ui_q = queue.Queue()
+            a.cover_cnn = cnn
+            a.reader = reader
+            a.store = SimpleNamespace(lookup=lambda *x: None)
+            a.ml = SimpleNamespace(predict=lambda *x: None)
+            a._append_scan_log = lambda *x: None
+            a.log_ai = lambda msg: None
+            a._get_frame = lambda: (frame, 1)
+            a._get_frame_after = lambda *x, **kw: (None, 1)
+            sent = []
+
+            def send(cmd):
+                sent.append((cmd, time.perf_counter()))
+                return True
+
+            a.send_cmd = send
+            trigger = time.monotonic()
+            t = time.perf_counter()
+            a._process_book(pre_frame=frame, pre_fid=1, from_esp=True, trigger_ts=trigger)
+            total = round((time.perf_counter() - t) * 1000, 2)
+            s = a.last_scan or {}
+            expected = {"10": "1R", "11": "2R", "12": "PASS"}.get(row["expected_grade"], "") if row.get("type", "belt") == "belt" else ""
+            cmd, ts = sent[-1] if sent else ("NONE", time.perf_counter())
+            pred = cmd.split("@")[0]
+            result = [
+                row["file"],
+                row["expected_grade"],
+                expected,
+                pred,
+                s.get("via"),
+                int(pred == expected) if expected else "",
+                round((ts - t) * 1000, 2),
+                total,
+                s.get("ocr_ms"),
+            ]
+            # The assessor observes the command, never sends one or reads the expected grade.
+            alternate = pred
+            badge = ""
+            start_check = time.perf_counter()
+            if pred in ("1R", "2R", "PASS") and str(s.get("via", "")).startswith("CoverCNN"):
+                badge = read_grade(net, frame, threshold=args.threshold)
+                alternate = {"10": "1R", "11": "2R", "12": "PASS"}.get(badge, pred)
+            result.extend([badge, alternate, round((time.perf_counter() - start_check) * 1000, 3), row.get("type", "belt"), args.scenario])
+            data.append(result)
+            w.writerow(result)
+            f.flush()
+            print(i + 1, pred, result[6], flush=True)
+    valid = [r for r in data if r[2]]
+
+    for name, rows in [("all", data), ("labeled", valid)]:
+        if not rows:
+            continue
+        ms = np.array([r[6] for r in rows])
+        print(name, len(rows), "P50/P95/max (ms)", np.round(np.percentile(ms, [50, 95, 100]), 2), "under500", int((ms < 500).sum()))
+    if valid:
+        print("correct", sum(r[5] for r in valid), "of", len(valid), "correct_under500", sum(r[5] and r[6] < 500 for r in valid))
+
+    if valid:
+        print(
+            "shadow_correct",
+            sum(r[10] == r[2] for r in valid),
+            "fixed",
+            sum(r[10] == r[2] and r[3] != r[2] for r in valid),
+            "harmed",
+            sum(r[10] != r[2] and r[3] == r[2] for r in valid),
+        )
+
+
+if __name__ == "__main__":
+    main()

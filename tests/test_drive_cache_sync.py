@@ -104,7 +104,7 @@ class TestDriveCacheSync(unittest.TestCase):
                 self.assertEqual(r_ok["uploaded"], 1)
                 self.assertEqual(r_ok["deleted"], 1)
                 self.assertEqual(len(calls), 1)
-                self.assertTrue(calls[0][2])
+                self.assertFalse(calls[0][2])  # ép allow_redirects=False để tự xác thực redirect chống SSRF
                 self.assertEqual(calls[0][1]["subfolder"], "2026-11-25/1R")
                 self.assertEqual(calls[0][1]["metadata"]["ocr_text"], "Toán 10 Tập 1")
                 self.assertFalse(os.path.isfile(img_path))

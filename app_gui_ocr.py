@@ -621,7 +621,8 @@ ML_MIN_SAMPLES = 8
 AUTO_WEIGHT = 0.5
 STAT_KEYS = ("ok", "fix", "ocr_bad", "cls_bad", "ml_n", "ml_ok", "llm_n", "llm_ok", "ag_n", "ag_ok", "cf_n", "cf_ok")
 CSV_HEADER = ["time", "event", "scan_id", "ocr_text", "bin", "via", "ai_note", "ml_bin", "ml_conf", "llm_bin",
-              "agree", "ocr_conf", "ocr_frames", "ocr_agree", "t_ocr_ms", "t_cls_ms", "t_cmd_ms", "ocr_bad", "image"]
+              "agree", "ocr_conf", "ocr_frames", "ocr_agree", "t_ocr_ms", "t_cls_ms", "t_cmd_ms", "ocr_bad", "image",
+              "mode_key", "engine"]
 
 OCR_MAX_FRAMES = 3
 OCR_MIN_WORD_CONF = 0.18
@@ -649,7 +650,7 @@ class InventoryManager:
 
     def __init__(self, filepath):
         self.filepath = filepath
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.data = {s: {g: 0 for g in self.GRADES} for s in self.SUBJECTS}
         self._last_mtime = 0.0
         self._load()
@@ -661,19 +662,25 @@ class InventoryManager:
             return 0.0
 
     def _load(self):
-        self.data = {s: {g: 0 for g in self.GRADES} for s in self.SUBJECTS}
-        if os.path.exists(self.filepath):
-            try:
-                with open(self.filepath, "r", encoding="utf-8") as f:
-                    d = json.load(f)
-                    if isinstance(d, dict):
-                        for s in self.SUBJECTS:
-                            if isinstance(d.get(s), dict):
-                                for g in self.GRADES:
-                                    self.data[s][g] = int(d[s].get(g, 0) or 0)
-            except Exception:
-                _LOG.debug("Bỏ qua lỗi (%s:689)", __name__, exc_info=True)
-        self._last_mtime = self._read_mtime()
+        with self.lock:
+            new_data = {s: {g: 0 for g in self.GRADES} for s in self.SUBJECTS}
+            if os.path.exists(self.filepath):
+                try:
+                    with open(self.filepath, "r", encoding="utf-8") as f:
+                        d = json.load(f)
+                        if isinstance(d, dict):
+                            for s in self.SUBJECTS:
+                                if isinstance(d.get(s), dict):
+                                    for g in self.GRADES:
+                                        new_data[s][g] = int(d[s].get(g, 0) or 0)
+                except Exception:
+                    _LOG.debug("Bỏ qua lỗi (%s:689)", __name__, exc_info=True)
+            self.data = new_data
+            self._last_mtime = self._read_mtime()
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {s: dict(counts) for s, counts in self.data.items()}
 
     def reload_if_changed(self) -> bool:
         """Tải lại inventory.json nếu tiến trình khác (Web Dashboard) vừa cập nhật."""
@@ -1644,10 +1651,10 @@ class LearnStore:
 
     @staticmethod
     def _split_storage_key(raw_key: str, val: dict) -> tuple[str, str]:
-        rec_mode = str((val or {}).get("mode") or "").strip()
+        rec_mode = str((val or {}).get("mode") or "").strip().lower()
         if "::" in str(raw_key):
             mk, ck = str(raw_key).split("::", 1)
-            return (rec_mode or mk.strip()), ck.strip()
+            return (rec_mode or mk.strip().lower()), ck.strip()
         return rec_mode, str(raw_key)
 
     @staticmethod
@@ -1733,11 +1740,45 @@ class LearnStore:
             atomic_save_json(self.path, {"known": self.known})
         self._last_mtime = self._read_mtime()
 
+    def retract_user_pattern(self, text, previous, mode_key):
+        compact = text_compact(text)
+        raw_mk = str(mode_key or "")
+        mk = raw_mk.strip().lower()
+        candidates = []
+        if mk:
+            candidates.append(f"{mk}::{compact}")
+        raw_stripped = raw_mk.strip()
+        if raw_stripped and raw_stripped != mk:
+            candidates.append(f"{raw_stripped}::{compact}")
+        if raw_mk and raw_mk not in (mk, raw_stripped):
+            candidates.append(f"{raw_mk}::{compact}")
+        if not mk:
+            candidates.append(compact)
+        with self.lock:
+            removed = False
+            for key in candidates:
+                record = self.known.get(key)
+                if isinstance(record, dict) and record.get("src", "user") == "user" and record.get("bin") == previous:
+                    del self.known[key]
+                    removed = True
+            if not removed and mk:
+                for k in list(self.known.keys()):
+                    rec = self.known.get(k)
+                    if not isinstance(rec, dict) or rec.get("src", "user") != "user" or rec.get("bin") != previous:
+                        continue
+                    rec_mode, ckey = self._split_storage_key(k, rec)
+                    if ckey == compact and rec_mode == mk:
+                        del self.known[k]
+                        removed = True
+            if removed:
+                self._rebuild_index()
+                self._save()
+
     def add(self, text: str, bin_code: str, src: str = "user", mode_key: str = "") -> bool:
         key = text_compact(text)
         if len(key) < MIN_KEY_LEN:
             return False
-        mk = str(mode_key or "").strip()
+        mk = str(mode_key or "").strip().lower()
         store_key = f"{mk}::{key}" if mk else key
         new_rec = {"bin": bin_code, "text": text.strip()[:140], "src": src}
         if mk:
@@ -1759,7 +1800,7 @@ class LearnStore:
             return n_user, len(self.known) - n_user
 
     def samples(self, src=None, mode_key: str = None):
-        mk = str(mode_key or "").strip() if mode_key is not None else None
+        mk = str(mode_key or "").strip().lower() if mode_key is not None else None
         with self.lock:
             out = []
             for k, v in self.known.items():
@@ -1784,7 +1825,7 @@ class LearnStore:
         key = text_compact(text)
         if len(key) < MIN_KEY_LEN:
             return None
-        mk = str(mode_key or "").strip()
+        mk = str(mode_key or "").strip().lower()
         with self.lock:
             if mk:
                 v_scoped = self.known.get(f"{mk}::{key}")
@@ -2895,8 +2936,6 @@ class VisualCoverBank:
             return None
         H, W = frame.shape[:2]
         box = find_book_roi(frame, scan_zone=scan_zone, zone_frac=zone_frac)
-        if box is None and str(scan_zone or "full").strip().lower() != "full":
-            box = find_book_roi(frame, scan_zone="full")
         if box is None:
             return None
         x, y, w, h = [int(v) for v in box]
@@ -3557,6 +3596,16 @@ def _probe_grade_badge(reader, img_bgr, res_list, deadline: float, fast_only: bo
     return None
 
 
+OCR_FULL_PASS_BUDGET_RATIO = 0.75
+OCR_CROP_PASS_BUDGET_RATIO = 0.65
+OCR_FULL_PASS_MIN_SEC = 0.25
+OCR_CROP_PASS_MIN_SEC = 0.18
+OCR_FULL_FALLBACK_MIN_BUDGET_SEC = 0.55
+OCR_CROP_STAGE_BUDGET_RATIO = 0.62
+OCR_BADGE_PROBE_BUDGET_RATIO = 0.45
+OCR_BADGE_PROBE_MIN_SEC = 0.12
+
+
 def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_sec: float = 2.4, preferred_angle: int = 0, custom_rules: dict = None, single_pass_only: bool = False, skip_angles=None) -> dict:
     """
     Nhận diện chữ đa góc tối ưu cho ảnh chụp thật ngoài đời:
@@ -3602,9 +3651,28 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
 
     _torch_mod = sys.modules.get("torch")
     _inf_ctx = _torch_mod.inference_mode if (_torch_mod is not None and hasattr(_torch_mod, "inference_mode")) else None
+    pass1_dt = 0.0
+    last_dt = 0.0
+    has_pass1 = False
+
+    def _has_budget_for_pass(dl: float, is_full: bool = False) -> bool:
+        rem = dl - time.perf_counter()
+        if rem <= 0.0:
+            return False
+        if not has_pass1:
+            return True
+        est_pass_dt = max(pass1_dt, last_dt)
+        min_needed = (
+            max(OCR_FULL_PASS_MIN_SEC, est_pass_dt * OCR_FULL_PASS_BUDGET_RATIO)
+            if is_full
+            else max(OCR_CROP_PASS_MIN_SEC, est_pass_dt * OCR_CROP_PASS_BUDGET_RATIO)
+        )
+        return rem >= min_needed
 
     def _run_read(img_bgr, canvas_sz=None):
+        nonlocal pass1_dt, last_dt, has_pass1
         eff_canvas = int(canvas_sz if canvas_sz is not None else pass_canvas)
+        t_r0 = time.perf_counter()
         try:
             if _inf_ctx is not None:
                 with _inf_ctx():
@@ -3619,6 +3687,11 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
                 )
         except TypeError:
             res_list = reader.readtext(img_bgr, detail=1, paragraph=False)
+        dt_r = time.perf_counter() - t_r0
+        last_dt = dt_r
+        if not has_pass1:
+            pass1_dt = dt_r
+            has_pass1 = True
         ordered = _sort_ocr_reading_order(res_list, min_conf=OCR_MIN_WORD_CONF)
         kept = [(it["text"], it["conf"]) for it in ordered]
         raw_t = " ".join(t for t, _ in kept).strip()
@@ -3651,7 +3724,7 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
             "raw_boxes": [], "img_ref": img_bgr, "angle_used": deg_label,
         }
 
-    def _scan_image(src_img, step_deadline=None, allow_skip: bool = True):
+    def _scan_image(src_img, step_deadline=None, allow_skip: bool = True, is_full_src: bool = False):
         nonlocal timed_out_budget
         eff_dl = step_deadline if step_deadline is not None else deadline
         eff_skip = skip_set if allow_skip else set()
@@ -3716,7 +3789,7 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
             # Chỉ quét huy hiệu số lớp khi lượt 1 đọc được môn học nhưng thiếu số lớp (tránh tốn ~80ms vô ích)
             _try_attach_badge(cand_1)
             tried_s = [ang_1]
-            if not cand_1["meaningful"] and cand_1["rule"] is None and (deadline - time.perf_counter()) >= 0.16:
+            if not cand_1["meaningful"] and cand_1["rule"] is None and _has_budget_for_pass(deadline, is_full=is_full_src):
                 ang_fb = (ang_1 + 180) % 360
                 tried_s.append(ang_fb)
                 cand_180 = _run_read(cv2.rotate(img_1, cv2.ROTATE_180))
@@ -3736,20 +3809,23 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
                 best_p["angle_used"] = dk_deg if deg_label == 0 else deg_label
                 tried_l = [f"deskew:{dk_deg}"] if deg_label == 0 else [deg_label]
                 _try_attach_badge(best_p)
-                if (best_p["rule"] is None or best_p["conf"] < 0.72) and not (skip_enhance_empty and not best_p["meaningful"]) and time.perf_counter() < eff_dl:
-                    enh_p = enhance_for_ocr(dk_raw)
-                    cand_e = _run_read(enh_p)
-                    cand_e["angle_used"] = best_p["angle_used"]
-                    _try_attach_badge(cand_e)
-                    if cand_e["score"] > best_p["score"]:
-                        best_p = cand_e
+                if (best_p["rule"] is None or best_p["conf"] < 0.72) and not (skip_enhance_empty and not best_p["meaningful"]):
+                    if _has_budget_for_pass(eff_dl, is_full=is_full_src):
+                        enh_p = enhance_for_ocr(dk_raw)
+                        cand_e = _run_read(enh_p)
+                        cand_e["angle_used"] = best_p["angle_used"]
+                        _try_attach_badge(cand_e)
+                        if cand_e["score"] > best_p["score"]:
+                            best_p = cand_e
+                    else:
+                        timed_out_budget = True
                 return best_p, tried_l, dk_raw
 
             if deg_label in eff_skip:
                 best_p = _empty_cand(base_img, deg_label)
                 tried_l = []
                 if not skip_enhance_empty:
-                    if time.perf_counter() < eff_dl:
+                    if _has_budget_for_pass(eff_dl, is_full=is_full_src):
                         enh_p = enhance_for_ocr(base_img)
                         cand_e = _run_read(enh_p)
                         cand_e["angle_used"] = deg_label
@@ -3766,7 +3842,7 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
             tried_l = [deg_label]
             _try_attach_badge(best_p)
             if best_p["rule"] is None and not (skip_enhance_empty and not best_p["meaningful"]):
-                if time.perf_counter() < eff_dl:
+                if _has_budget_for_pass(eff_dl, is_full=is_full_src):
                     enh_p = enhance_for_ocr(base_img)
                     cand_e = _run_read(enh_p)
                     cand_e["angle_used"] = deg_label
@@ -3788,7 +3864,7 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
                 for deg in (0, 270, 90, 180):
                     if deg == pref or deg in eff_skip:
                         continue
-                    if time.perf_counter() >= eff_dl:
+                    if not _has_budget_for_pass(eff_dl, is_full=is_full_src):
                         timed_out_budget = True
                         break
                     tried.append(deg)
@@ -3826,7 +3902,7 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
                     (90, cv2.ROTATE_90_CLOCKWISE),
                 )
             for deg, rot_flag in rot_plan:
-                if time.perf_counter() >= eff_dl:
+                if not _has_budget_for_pass(eff_dl, is_full=is_full_src):
                     timed_out_budget = True
                     break
                 rot_img = cv2.rotate(base_0, rot_flag)
@@ -3841,7 +3917,7 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
                         cand_best = cand
                     if cand["rule"] is not None or (cand["meaningful"] and cand["conf"] >= 0.55 and cand["alpha_words"] >= 2):
                         break
-                if deg == 180 and cand["rule"] is None and not cand.get("has_subj") and has_rec and time.perf_counter() < eff_dl:
+                if deg == 180 and cand["rule"] is None and not cand.get("has_subj") and has_rec and _has_budget_for_pass(eff_dl, is_full=is_full_src):
                     if deg in eff_skip:
                         tried.append(180)
                     cand_enh180 = _run_read(enhance_for_ocr(rot_img))
@@ -3858,9 +3934,9 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
         and full_frame is not None
         and getattr(full_frame, "size", 0) > 0
         and crop.size < int(full_frame.size * 0.85)
-        and budget_s >= 0.55
+        and budget_s >= OCR_FULL_FALLBACK_MIN_BUDGET_SEC
     )
-    crop_dl = (t_start + budget_s * 0.62) if can_full_fb else deadline
+    crop_dl = (t_start + budget_s * OCR_CROP_STAGE_BUDGET_RATIO) if can_full_fb else deadline
     best, angles_tried = _scan_image(crop, step_deadline=crop_dl, allow_skip=True)
     used_full_fallback = False
 
@@ -3874,10 +3950,10 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
             not best["meaningful"]
             or (best["rule"] is None and not best["has_subj"] and (best["conf"] < 0.45 or best["alpha_chars"] < 8))
         )
-        and (deadline - time.perf_counter()) >= 0.20
+        and _has_budget_for_pass(deadline, is_full=True)
     )
     if need_full_fallback:
-        full_best, full_tried = _scan_image(full_frame, step_deadline=deadline, allow_skip=False)
+        full_best, full_tried = _scan_image(full_frame, step_deadline=deadline, allow_skip=False, is_full_src=True)
         if full_best["score"] > best["score"] and (full_best["meaningful"] or not best["meaningful"]):
             best = full_best
             angles_tried = angles_tried + [f"full:{d}" for d in full_tried]
@@ -3889,7 +3965,7 @@ def ocr_book_crop(reader, crop, mode_key: str = "mode1", full_frame=None, max_se
         and best.get("rule") is None
         and best.get("has_subj")
         and best.get("img_ref") is not None
-        and (deadline - time.perf_counter()) >= 0.12
+        and (deadline - time.perf_counter()) >= max(OCR_BADGE_PROBE_MIN_SEC, max(pass1_dt, last_dt) * OCR_BADGE_PROBE_BUDGET_RATIO)
     ):
         norm_b = normalize(best["text"])
         comp_b = text_compact(best["text"])
@@ -4003,7 +4079,7 @@ def pick_consensus(cands):
     return best, avg_sim
 
 
-def extract_non_green_book_crop(img_bgr):
+def extract_non_green_book_crop(img_bgr, scan_zone="full", zone_frac=0.52):
     """Tách vùng bìa sách khi ảnh chụp toàn khung băng tải xanh lá cây (hữu ích khi ảnh mờ hoặc sách mới vào mép dưới)."""
     if img_bgr is None or getattr(img_bgr, "size", 0) == 0:
         return None
@@ -4054,6 +4130,8 @@ def extract_non_green_book_crop(img_bgr):
         fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
         cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         cands = []
+        zx, zy, zw, zh = get_scan_zone_rect(small, scan_zone, zone_frac)
+        directional = zw < sw or zh < sh
         min_area = float(sh * sw) * 0.018
         for c in cnts:
             x, y, w, h = cv2.boundingRect(c)
@@ -4066,8 +4144,10 @@ def extract_non_green_book_crop(img_bgr):
             val_std = float(patch_hsv[:, :, 2].std())
             if area < float(sh * sw) * 0.07 and sat_mean < 32.0 and val_std > 40.0 and (y + h) < int(sh * 0.88):
                 continue
-            # Ưu tiên vùng nằm nửa dưới khung hình (sách mới vào Trạm 1)
-            bottom_bonus = 2.6 if (y + h * 0.5) >= sh * 0.48 else 1.0
+            # Chọn theo tâm, giữ nguyên bìa kể cả khi bìa vượt qua ranh giới vùng.
+            if directional and not (zx <= x + w / 2 < zx + zw and zy <= y + h / 2 < zy + zh):
+                continue
+            bottom_bonus = 2.6 if not directional and (y + h * 0.5) >= sh * 0.48 else 1.0
             cands.append((area * bottom_bonus, x, y, w, h))
         if not cands:
             return None
@@ -4123,7 +4203,8 @@ class CoverCNNClassifier:
             return False
 
     def __init__(self, weights_path: str = None):
-        self.weights_path = weights_path or os.path.join(BASE_DIR, "training_easyocr", "cover_mobilenetv3.pth")
+        from booksort.vision.local_models import training_path
+        self.weights_path = weights_path or str(training_path("cover_mobilenetv3.pth", BASE_DIR))
         self._lock = threading.Lock()
         self._model = None
         self._has_subject_head = False
@@ -4242,21 +4323,34 @@ _RAPID_OCR_ENGINE = None
 _RAPID_OCR_UNAVAILABLE = False
 
 
-def rapidocr_fallback_read(img_bgr, mode_key: str = "mode1", custom_rules: dict = None, subject_rules: dict = None, class_rules: dict = None, full_frame=None):
+def rapidocr_fallback_read(
+    img_bgr,
+    mode_key: str = "mode1",
+    custom_rules: dict = None,
+    subject_rules: dict = None,
+    class_rules: dict = None,
+    full_frame=None,
+    max_sec: float | None = None,
+):
     """Dự phòng offline nhanh bằng RapidOCR (PP-OCR ONNX, max 640px) khi EasyOCR và VisualCoverBank đều không đọc được."""
     global _RAPID_OCR_ENGINE, _RAPID_OCR_UNAVAILABLE
     if img_bgr is None or getattr(img_bgr, "size", 0) == 0 or _RAPID_OCR_UNAVAILABLE:
+        return None
+    deadline = (time.perf_counter() + max(0.0, float(max_sec))) if max_sec is not None else None
+    if deadline is not None and (deadline - time.perf_counter()) < 0.05:
         return None
     with _RAPID_OCR_LOCK:
         if _RAPID_OCR_ENGINE is None and not _RAPID_OCR_UNAVAILABLE:
             try:
                 from rapidocr_onnxruntime import RapidOCR
-                _RAPID_OCR_ENGINE = RapidOCR(use_cls=False)
+                _RAPID_OCR_ENGINE = RapidOCR(use_cls=False, intra_op_num_threads=2, inter_op_num_threads=1)
             except Exception:
                 _RAPID_OCR_UNAVAILABLE = True
                 return None
         eng = _RAPID_OCR_ENGINE
     if eng is None:
+        return None
+    if deadline is not None and (deadline - time.perf_counter()) < 0.05:
         return None
 
     def _run_rapid_on(src_bgr):
@@ -4289,12 +4383,17 @@ def rapidocr_fallback_read(img_bgr, mode_key: str = "mode1", custom_rules: dict 
     try:
         ng = extract_non_green_book_crop(img_bgr)
         work_src = ng if (ng is not None and getattr(ng, "size", 0) > 0) else img_bgr
+        if deadline is not None and (deadline - time.perf_counter()) < 0.05:
+            return None
+        t_p1 = time.perf_counter()
         hit = _run_rapid_on(work_src)
+        p1_dt = time.perf_counter() - t_p1
         if (
             (hit is None or (hit.get("rule") is None and count_alpha_chars(hit.get("text", "")) < 8))
             and full_frame is not None
             and getattr(full_frame, "size", 0) > 0
             and work_src.size < int(full_frame.size * 0.75)
+            and (deadline is None or (deadline - time.perf_counter()) >= max(0.08, p1_dt * OCR_CROP_PASS_BUDGET_RATIO))
         ):
             full_hit = _run_rapid_on(full_frame)
             if full_hit and (

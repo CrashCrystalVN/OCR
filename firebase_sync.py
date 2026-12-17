@@ -189,6 +189,12 @@ ADMIN_CLOUD_SHIM_SCRIPT = r"""
   function jsonResp(obj, status = 200) {
     return new Response(JSON.stringify(obj), {status, headers: {'Content-Type': 'application/json'}});
   }
+  function paginateList(list, qs) {
+    const perPage = Math.max(1, Math.min(200, Number(qs.get('per_page')) || 200));
+    const pages = Math.max(1, Math.ceil(list.length / perPage));
+    const page = Math.max(1, Math.min(pages, Number(qs.get('page')) || 1));
+    return {items: list.slice((page - 1) * perPage, page * perPage), total: list.length, page, per_page: perPage, pages};
+  }
 
   const origFetch = window.fetch.bind(window);
   window.fetch = async function(url, opts = {}) {
@@ -228,7 +234,7 @@ ADMIN_CLOUD_SHIM_SCRIPT = r"""
         if (q && !(String(s.ocr_text||'').toLowerCase().includes(q) || String((s.metadata&&s.metadata.title)||'').toLowerCase().includes(q))) return false;
         return true;
       });
-      return jsonResp({items: list, total: list.length, page: 1, per_page: 200, pages: 1});
+      return jsonResp(paginateList(list, qs));
     }
 
     const bookMatch = u.match(/^\/api\/books\/(\d+)/);
@@ -248,7 +254,7 @@ ADMIN_CLOUD_SHIM_SCRIPT = r"""
         if (q && !(String(b.title||'').toLowerCase().includes(q) || String(b.author||'').toLowerCase().includes(q) || String(b.publisher||'').toLowerCase().includes(q))) return false;
         return true;
       });
-      return jsonResp({items: list, total: list.length, page: 1, per_page: 200, pages: 1});
+      return jsonResp(paginateList(list, qs));
     }
     return origFetch(url, opts);
   };
@@ -314,6 +320,18 @@ _LIVE_PUSH_LAST_MONO = 0.0
 _LIVE_PUSH_TARGET_ARGS = None
 
 
+def _mask_borrower_name(name: str) -> str:
+    """Che tên người mượn theo dạng giữ chữ cái đầu các từ và che tên cuối bằng ***."""
+    clean = str(name or "").strip()
+    if not clean:
+        return ""
+    parts = clean.split()
+    if len(parts) >= 2:
+        mid = ". ".join(p[0] for p in parts[1:-1]) + ". " if len(parts) > 2 else ""
+        return f"{parts[0]} {mid}{parts[-1][0]}***"
+    return clean[0] + "***"
+
+
 def _mask_loan_pii(loan: dict) -> dict:
     """Che/loại bỏ PII người mượn trước khi đưa lên Firestore hoặc admin snapshot.
 
@@ -322,11 +340,7 @@ def _mask_loan_pii(loan: dict) -> dict:
     out = dict(loan or {})
     name = str(out.get("borrower_name") or "").strip()
     if name:
-        parts = name.split()
-        if len(parts) >= 2:
-            out["borrower_name"] = f"{parts[0]} {'. '.join(p[0] for p in parts[1:-1]) + '. ' if len(parts) > 2 else ''}{parts[-1][0]}***"
-        else:
-            out["borrower_name"] = name[0] + "***"
+        out["borrower_name"] = _mask_borrower_name(name)
     for key in ("borrower_code", "borrower_class", "borrower_phone", "borrower_email", "borrower_rfid_uid"):
         if out.get(key):
             out[key] = "***"
@@ -337,6 +351,106 @@ def _mask_loan_pii(loan: dict) -> dict:
         if key in out:
             out[key] = ""
     return out
+
+
+_EVENT_PII_NAME_KEYS = {"borrower", "borrower_name", "student_name"}
+_EVENT_PII_SECRET_KEYS = {
+    "uid", "rfid_uid", "borrower_rfid_uid", "student_id",
+    "phone", "borrower_phone", "borrower_code", "borrower_class", "borrower_email",
+}
+
+
+def _mask_details_obj(obj, sensitive_vals: list[str]):
+    if isinstance(obj, dict):
+        masked = {}
+        for k, v in obj.items():
+            kl = str(k).strip().lower()
+            if kl in _EVENT_PII_NAME_KEYS:
+                sval = str(v or "").strip()
+                if sval:
+                    sensitive_vals.append(sval)
+                masked[k] = _mask_borrower_name(sval) if sval else ""
+            elif kl in _EVENT_PII_SECRET_KEYS:
+                sval = str(v or "").strip()
+                if sval:
+                    sensitive_vals.append(sval)
+                masked[k] = "***" if sval else ""
+            else:
+                masked[k] = _mask_details_obj(v, sensitive_vals)
+        return masked
+    if isinstance(obj, list):
+        return [_mask_details_obj(x, sensitive_vals) for x in obj]
+    return obj
+
+
+def _mask_event_pii(ev: dict) -> dict:
+    """Che PII/UID trong message và details_json của nhật ký sự kiện khi xuất admin_snapshot."""
+    out = dict(ev or {})
+    code = str(out.get("code") or "").strip().upper()
+    msg = str(out.get("message") or "")
+    sensitive_vals: list[str] = []
+
+    raw_dj = out.get("details_json")
+    if isinstance(raw_dj, dict):
+        out["details_json"] = json.dumps(_mask_details_obj(raw_dj, sensitive_vals), ensure_ascii=False)
+    elif isinstance(raw_dj, str) and raw_dj.strip():
+        try:
+            parsed_dj = json.loads(raw_dj)
+            out["details_json"] = json.dumps(_mask_details_obj(parsed_dj, sensitive_vals), ensure_ascii=False)
+        except Exception:
+            out["details_json"] = "{}"
+
+    if isinstance(out.get("details"), dict):
+        out["details"] = _mask_details_obj(out["details"], sensitive_vals)
+
+    if code == "LOAN_CREATED" or "Cho mượn " in msg:
+        for sep in ("→", "->"):
+            if sep in msg:
+                prefix, borrower = msg.rsplit(sep, 1)
+                masked = _mask_borrower_name(borrower)
+                msg = f"{prefix}{sep} {masked}" if masked else f"{prefix}{sep} ***"
+                break
+
+    msg = re.sub(r"(?i)\b(UID\s*[:=]\s*)[A-Za-z0-9:_-]+", r"\1***", msg)
+    msg = re.sub(r"(?i)\b(RFID(?:\s+UID)?\s*[:=]\s*)[A-Za-z0-9:_-]+", r"\1***", msg)
+    for sval in sorted({v for v in sensitive_vals if len(v) >= 3}, key=len, reverse=True):
+        msg = re.sub(re.escape(sval), "***", msg, flags=re.IGNORECASE)
+    if code in ("RFID_TAP", "RFID_SCAN"):
+        msg = re.sub(r"\b(?:[0-9A-Fa-f]{2}[:-]){3,}[0-9A-Fa-f]{2}\b", "***", msg)
+        msg = re.sub(r"\b[0-9A-Fa-f]{6,24}\b", "***", msg)
+
+    out["message"] = msg
+    return out
+
+
+def _list_all_pages(fetch_page, page_size: int = 200, max_pages: int = 1000) -> list:
+    """Gom toàn bộ các trang kết quả phân trang từ LibraryDB."""
+    items = []
+    page = 1
+    while page <= max_pages:
+        res = fetch_page(page) or {}
+        chunk = res.get("items") or []
+        items.extend(chunk)
+        if not chunk:
+            break
+        raw_pages = res.get("pages")
+        if raw_pages is not None:
+            try:
+                if page >= int(raw_pages):
+                    break
+                page += 1
+                continue
+            except (TypeError, ValueError):
+                pass
+        raw_per_page = res.get("per_page")
+        try:
+            eff_per_page = int(raw_per_page) if raw_per_page is not None else int(page_size)
+        except (TypeError, ValueError):
+            eff_per_page = int(page_size)
+        if eff_per_page > 0 and len(chunk) < eff_per_page:
+            break
+        page += 1
+    return items
 
 
 def _to_firestore_value(v):
@@ -496,18 +610,31 @@ def build_cloud_judge_payload(db: ldb.LibraryDB = None, embed_images: bool = Tru
     return payload
 
 
+_TEMPLATE_INCLUDE_RE = re.compile(r'\{%\s*include\s+["\']([^"\']+)["\']\s*%\}')
+
+
 def _inline_template_includes(html_txt: str) -> str:
-    """Nhúng include tĩnh cho bản xuất Firebase Hosting (không có Jinja runtime)."""
-    incl_marker = '{% include "_csrf_fetch.html" %}'
-    if incl_marker not in html_txt:
+    """Nhúng include tĩnh cho bản xuất Firebase Hosting (chỉ nạp file trực tiếp trong web_templates/)."""
+    if not html_txt or "{%" not in html_txt:
         return html_txt
-    p_inc = os.path.join(BASE_DIR, "web_templates", "_csrf_fetch.html")
-    try:
-        with open(p_inc, "r", encoding="utf-8") as fh:
-            inc_txt = fh.read()
-        return html_txt.replace(incl_marker, inc_txt.strip())
-    except OSError:
-        return html_txt
+    tmpl_dir = os.path.realpath(os.path.join(BASE_DIR, "web_templates"))
+
+    def _repl(match: re.Match) -> str:
+        raw_name = (match.group(1) or "").strip()
+        if not raw_name or "/" in raw_name or "\\" in raw_name or ".." in raw_name:
+            return match.group(0)
+        if os.path.basename(raw_name) != raw_name:
+            return match.group(0)
+        p_inc = os.path.realpath(os.path.join(tmpl_dir, raw_name))
+        if os.path.dirname(p_inc) != tmpl_dir or not os.path.isfile(p_inc):
+            return match.group(0)
+        try:
+            with open(p_inc, "r", encoding="utf-8") as fh:
+                return fh.read().strip()
+        except OSError:
+            return match.group(0)
+
+    return _TEMPLATE_INCLUDE_RE.sub(_repl, html_txt)
 
 
 def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, include_admin: bool = False) -> dict:
@@ -571,7 +698,9 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
         os.makedirs(admin_dir, exist_ok=True)
 
         dash_payload = dash.build_dashboard_payload(db)
-        scans_all = db.list_scans(page=1, per_page=200)["items"]
+        if isinstance(dash_payload, dict) and isinstance(dash_payload.get("events"), list):
+            dash_payload["events"] = [_mask_event_pii(ev) for ev in dash_payload["events"]]
+        scans_all = _list_all_pages(lambda p: db.list_scans(page=p, per_page=200))
         scans_exported = len(scans_all)
         for s in scans_all:
             try:
@@ -591,7 +720,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
             else:
                 s["image_url"] = ""
 
-        books_all = db.list_books(per_page=200)["items"]
+        books_all = _list_all_pages(lambda p: db.list_books(per_page=200, page=p))
         for b in books_all:
             img_name = os.path.basename(b.get("cover_image") or "")
             src_abs = db._resolve_scan_image_abs(b.get("cover_image") or "") if img_name else ""
@@ -604,7 +733,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
             else:
                 b["image_url"] = ""
 
-        loans_all = [_mask_loan_pii(l) for l in db.list_loans()]
+        loans_all = [_mask_loan_pii(l) for l in db.list_loans(limit=None)]
         for l in loans_all:
             for col, url_k in (("borrow_image", "borrow_image_url"), ("return_image", "return_image_url"), ("compare_image", "compare_image_url")):
                 img_name = os.path.basename(l.get(col) or "")
@@ -627,7 +756,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
             "loans": loans_all,
             "lendable": db.list_lendable_items(),
             "learned": db.list_learned(),
-            "events": db.list_events(limit=120),
+            "events": [_mask_event_pii(ev) for ev in db.list_events(limit=120)],
             "schema": db.get_schema_info(),
         }
         with open(admin_snap_path, "w", encoding="utf-8") as f:
@@ -640,6 +769,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
             admin_html = admin_html.replace("<head>", "<head>\n" + ADMIN_CLOUD_SHIM_SCRIPT, 1)
         else:
             admin_html = ADMIN_CLOUD_SHIM_SCRIPT + admin_html
+        admin_html = _inline_template_includes(admin_html)
         with open(os.path.join(admin_dir, "index.html"), "w", encoding="utf-8") as f:
             f.write(admin_html)
 
@@ -778,15 +908,9 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
         _queue_doc("public_catalog", it["uid"], doc_payload)
 
     # Ghi các bảng nội bộ (books, loans) — phân trang đủ sách và che PII trước khi lên cloud
-    page = 1
-    while page <= 1000:
-        chunk = db.list_books(per_page=200, page=page).get("items") or []
-        for b in chunk:
-            _queue_doc("books", f"book_{b['id']}", b)
-        if len(chunk) < 200:
-            break
-        page += 1
-    for l in db.list_loans():
+    for b in _list_all_pages(lambda p: db.list_books(per_page=200, page=p)):
+        _queue_doc("books", f"book_{b['id']}", b)
+    for l in db.list_loans(limit=None):
         _queue_doc("loans", f"loan_{l['id']}", _mask_loan_pii(l))
     _flush_pending_writes()
 

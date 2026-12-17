@@ -2,10 +2,16 @@
 """Mixin ghi nhật ký quét (CSV + SQLite WAL + ảnh), kiểm kê, thống kê và mở Dashboard."""
 
 import csv
+import hashlib
+import io
+import tempfile
+import uuid
 import os
 import threading
 import time
+from time import monotonic as _monotonic
 import webbrowser
+from contextlib import nullcontext
 from tkinter import filedialog, messagebox
 
 import cv2
@@ -18,6 +24,338 @@ from booksort.core.shelf_locator import resolve_shelf_location
 import logging
 
 _LOG = logging.getLogger(__name__)
+
+_SCAN_LOG_ROTATE_BYTES = 5 * 1024 * 1024
+_ROTATE_NEGATIVE_COOLDOWN = 30.0
+
+
+def _rotated_log_is_synced(path):
+    """Only an already-synced .1 may be replaced by a new rotation."""
+    if not os.path.isfile(path):
+        return True
+    try:
+        st = os.stat(path)
+        mtime = round(float(st.st_mtime), 6)
+        size = int(st.st_size)
+        with ldb.get_db().transaction() as conn:
+            row = conn.execute(
+                "SELECT mtime, size FROM sync_state WHERE file_key = ?",
+                ("scan_log.csv.1",),
+            ).fetchone()
+        if row is None:
+            return False
+        return (
+            abs(float(row["mtime"] or 0.0) - mtime) < 1e-6
+            and int(row["size"] or 0) == size
+        )
+    except Exception:
+        return False
+
+
+def _encode_csv_rows(rows, header, bom):
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(header)
+    writer.writerows(rows)
+    data = buf.getvalue().encode("utf-8")
+    return (b"\xef\xbb\xbf" + data) if bom else data
+
+
+def _atomic_replace_bytes(path, data):
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=os.path.basename(path) + ".", suffix=".tmp", delete=False) as f:
+            temp_path = f.name
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+def _normalize_header(header):
+    normalized = {}
+    for name in header:
+        key = name.strip().lower()
+        if not key:
+            raise ValueError("CSV header has an empty column")
+        if key in normalized:
+            raise ValueError(f"CSV header has duplicate column: {name}")
+        normalized[key] = name
+    return normalized
+
+
+def _read_existing_csv(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    had_bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    if not text.strip():
+        raise ValueError("CSV header missing")
+    try:
+        parsed = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+    except csv.Error as exc:
+        raise ValueError("CSV is malformed") from exc
+    if not parsed or not parsed[0]:
+        raise ValueError("CSV header missing")
+    header = parsed[0]
+    normalized = _normalize_header(header)
+    if "bin" not in normalized or not ({"scan_id", "scan_uid"} & set(normalized)):
+        raise ValueError("CSV header is not a compatible scan log")
+    rows = []
+    for row in parsed[1:]:
+        if not row or all(cell == "" for cell in row):
+            continue
+        if len(row) != len(header):
+            raise ValueError("CSV row width does not match the header")
+        rows.append(row)
+    return raw, had_bom, header, normalized, rows
+
+
+def _rotated_archive_uids(path):
+    """Return explicit row UIDs, or None when the archive is not safely verifiable."""
+    try:
+        _raw, _had_bom, header, normalized, rows = _read_existing_csv(path)
+    except (OSError, UnicodeError, csv.Error, ValueError):
+        return None
+    uid_name = normalized.get("scan_uid")
+    alias_name = normalized.get("scan_id")
+    if uid_name is None and alias_name is None:
+        return None
+    uid_index = header.index(uid_name) if uid_name is not None else None
+    alias_index = header.index(alias_name) if alias_name is not None else None
+    uids = []
+    for row in rows:
+        uid = ""
+        if uid_index is not None and uid_index < len(row):
+            uid = row[uid_index].strip()
+        if not uid and alias_index is not None and alias_index < len(row):
+            uid = row[alias_index].strip()
+        if not uid:
+            return None
+        uids.append(uid)
+    return uids
+
+
+def _archive_uids_recorded(uids):
+    unique = list(dict.fromkeys(uids))
+    if not unique:
+        return True
+    found = set()
+    try:
+        with ldb.get_db().transaction() as conn:
+            for start in range(0, len(unique), 400):
+                chunk = unique[start:start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                for table in ("scans", "scan_tombstones"):
+                    rows = conn.execute(
+                        f"SELECT scan_uid FROM {table} WHERE scan_uid IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                    for row in rows:
+                        found.add(row[0])
+    except Exception:
+        return False
+    return all(uid in found for uid in unique)
+
+
+def _rotated_log_can_replace(path, latest_sqlite_id, negative_cache):
+    if not os.path.isfile(path):
+        negative_cache.pop(path, None)
+        return True
+    synced = _rotated_log_is_synced(path)
+    if not synced and not latest_sqlite_id:
+        return False
+    try:
+        st = os.stat(path)
+        fingerprint = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return False
+    now = _monotonic()
+    cached = negative_cache.get(path)
+    if cached is not None and cached[0] == fingerprint and now < cached[1]:
+        if not synced:
+            return False
+        current_uids = _rotated_archive_uids(path)
+        if current_uids is not None and _archive_uids_recorded(current_uids):
+            negative_cache.pop(path, None)
+            return True
+        negative_cache[path] = (fingerprint, cached[1])
+        return False
+    uids = _rotated_archive_uids(path)
+    if uids is None or not _archive_uids_recorded(uids):
+        negative_cache[path] = (fingerprint, now + _ROTATE_NEGATIVE_COOLDOWN)
+        return False
+    negative_cache.pop(path, None)
+    return True
+
+
+def _field_from_row(row, normalized, field):
+    actual = normalized.get(field)
+    if actual is None and field == "scan_id":
+        actual = normalized.get("scan_uid")
+    return row.get(actual, "") if actual is not None else ""
+
+
+def _format_scan_row(row, header, canonical_norm):
+    values = []
+    for name in header:
+        key = name.strip().lower()
+        if key == "scan_uid":
+            values.append(row.get("scan_id", row.get("scan_uid", "")))
+        elif key in canonical_norm:
+            values.append(row.get(key, ""))
+        else:
+            values.append(row.get(name, row.get(name.strip(), "")))
+    return values
+
+
+def _append_scan_row_values(path, values, ending):
+    buf = io.StringIO(newline="")
+    csv.writer(buf, lineterminator="\r\n").writerow(values)
+    payload = buf.getvalue().encode("utf-8")
+    prefix = b"" if ending in (b"\n", b"\r") else b"\r\n"
+    with open(path, "ab") as f:
+        f.write(prefix + payload)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _append_scan_row_to_csv(path, row):
+    canonical = [str(h).strip() for h in core.CSV_HEADER]
+    canonical_norm = {h.lower() for h in canonical}
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        data = _encode_csv_rows([[row.get(h, "") for h in canonical]], canonical, bom=True)
+        _atomic_replace_bytes(path, data)
+        return
+
+    with open(path, "rb") as f:
+        header_line = f.readline()
+        f.seek(-1, os.SEEK_END)
+        last_byte = f.read(1)
+
+    fast_header = None
+    fast_normalized = None
+    try:
+        header_text = header_line.decode("utf-8-sig")
+        parsed_header = list(csv.reader(io.StringIO(header_text, newline=""), strict=True))
+        if len(parsed_header) == 1 and parsed_header[0]:
+            fast_header = parsed_header[0]
+            fast_normalized = _normalize_header(fast_header)
+    except (UnicodeError, csv.Error, ValueError):
+        fast_header = None
+
+    if fast_header is not None:
+        header_keys = set(fast_normalized)
+        missing = [name for name in canonical if name.lower() not in header_keys]
+        if missing and "scan_id" in missing and "scan_uid" in header_keys:
+            missing.remove("scan_id")
+        if not missing:
+            values = _format_scan_row(row, fast_header, canonical_norm)
+            _append_scan_row_values(path, values, last_byte)
+            return
+
+    raw, had_bom, header, normalized, existing_rows = _read_existing_csv(path)
+    header_keys = set(normalized)
+    missing = [name for name in canonical if name.lower() not in header_keys]
+    if missing and "scan_id" in missing and "scan_uid" in header_keys:
+        missing.remove("scan_id")
+
+    if missing:
+        extras = []
+        for name in header:
+            key = name.strip().lower()
+            if key in canonical_norm:
+                continue
+            if key == "scan_uid" and "scan_id" not in header_keys:
+                continue
+            extras.append(name)
+        new_header = canonical + extras
+        upgraded_rows = []
+        for existing in existing_rows:
+            padded = list(existing) + [""] * (len(header) - len(existing))
+            original = {header[i]: padded[i] for i in range(len(header))}
+            out = []
+            for name in new_header:
+                key = name.strip().lower()
+                if key in canonical_norm:
+                    out.append(_field_from_row(original, normalized, key))
+                else:
+                    out.append(original.get(name, original.get(name.strip(), "")))
+            upgraded_rows.append(out)
+        new_row = []
+        for name in new_header:
+            key = name.strip().lower()
+            if key in canonical_norm:
+                new_row.append(row.get(key, ""))
+            else:
+                new_row.append(row.get(name, row.get(name.strip(), "")))
+        upgraded_rows.append(new_row)
+        data = _encode_csv_rows(upgraded_rows, new_header, bom=had_bom)
+        _atomic_replace_bytes(path, data)
+        return
+
+    values = _format_scan_row(row, header, canonical_norm)
+    _append_scan_row_values(path, values, raw[-1:])
+
+
+def _scan_identity(scan):
+    """Assign once before queueing. An ESP retry may arrive as a fresh dict."""
+    uid = str(scan.get("scan_uid") or "").strip()
+    if uid:
+        return uid
+    operation = str(scan.get("op_id") or "").strip()
+    if operation:
+        uid = "op_" + hashlib.sha256(operation.encode("utf-8")).hexdigest()
+    else:
+        uid = f"{time.strftime('%Y%m%d_%H%M%S')}_{scan['id']:03d}_{uuid.uuid4().hex}"
+    if "scan_uid" not in scan:
+        return scan.setdefault("scan_uid", uid)
+    scan["scan_uid"] = uid
+    return uid
+
+
+def _save_scan_image(uid, crop):
+    if crop is None or not getattr(crop, "size", 0):
+        return ""
+    # Keep caller-supplied identifiers out of filesystem paths.
+    name = hashlib.sha256(uid.encode("utf-8")).hexdigest() + ".jpg"
+    path = os.path.join(core.SCANS_DIR, name)
+    try:
+        os.makedirs(core.SCANS_DIR, exist_ok=True)
+        if not os.path.isfile(path):
+            ok, data = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            if not ok:
+                raise ValueError("JPEG encode failed")
+            temp = tempfile.NamedTemporaryFile(dir=core.SCANS_DIR, delete=False)
+            try:
+                with temp:
+                    temp.write(data.tobytes())
+                # Publish a complete JPEG only. A simultaneous retry keeps the first file.
+                try:
+                    if os.name == "nt":
+                        os.rename(temp.name, path)
+                    else:
+                        os.link(temp.name, path)
+                except FileExistsError:
+                    pass
+            finally:
+                try:
+                    os.unlink(temp.name)
+                except FileNotFoundError:
+                    pass
+        if os.path.getsize(path) > 0:
+            return os.path.join("scans", name)
+    except (OSError, ValueError, cv2.error):
+        _LOG.warning("Không lưu được ảnh, vẫn ghi lượt quét", exc_info=True)
+    return ""
 
 
 class ScanLoggingMixin:
@@ -54,27 +392,31 @@ class ScanLoggingMixin:
             if item is None:
                 break
             scan, crop, cover_phash = item
-            self._write_scan_log_sync(scan, crop, cover_phash)
+            try:
+                self._write_scan_log_sync(scan, crop, cover_phash)
+            except Exception:
+                _LOG.exception("Không ghi được lượt quét vào nhật ký")
 
     def _append_scan_log(self, scan: dict, crop=None):
+        _scan_identity(scan)
         cover_phash = bcc.compute_cover_phash_from_array(crop) if (crop is not None and getattr(crop, "size", 0) > 0) else ""
         io_q = getattr(self, "_io_q", None)
         if io_q is not None:
             crop_copy = crop.copy() if (crop is not None and getattr(crop, "size", 0) > 0) else None
-            io_q.put((dict(scan), crop_copy, cover_phash))
+            queued = dict(scan)
+            if not queued.get("mode_key"):
+                queued["mode_key"] = getattr(self, "active_mode", "mode1")
+            if not queued.get("engine"):
+                queued["engine"] = getattr(self, "ai_engine", "hybrid")
+            io_q.put((queued, crop_copy, cover_phash))
         else:
             self._write_scan_log_sync(scan, crop, cover_phash)
 
     def _write_scan_log_sync(self, scan: dict, crop=None, cover_phash: str = ""):
         img_rel = ""
         try:
-            ts = time.strftime("%Y%m%d_%H%M%S")
-            scan_id = f"{ts}_{scan['id']:03d}"
-            if crop is not None and getattr(crop, "size", 0) > 0:
-                os.makedirs(core.SCANS_DIR, exist_ok=True)
-                img_name = f"{scan_id}.jpg"
-                cv2.imwrite(os.path.join(core.SCANS_DIR, img_name), crop, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
-                img_rel = os.path.join("scans", img_name)
+            scan_id = _scan_identity(scan)
+            img_rel = _save_scan_image(scan_id, crop)
             row = {
                 "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "event": "scan",
@@ -91,17 +433,12 @@ class ScanLoggingMixin:
                 "t_cmd_ms": int(scan.get("t_cmd", scan.get("t_ocr", 0))),
                 "ocr_bad": 0,
                 "image": img_rel,
+                "mode_key": scan.get("mode_key") or getattr(self, "active_mode", "mode1"),
+                "engine": scan.get("engine") or getattr(self, "ai_engine", "hybrid"),
             }
-            with self.csv_lock:
-                if os.path.exists(core.SCAN_LOG_FILE) and os.path.getsize(core.SCAN_LOG_FILE) >= 5 * 1024 * 1024:
-                    os.replace(core.SCAN_LOG_FILE, core.SCAN_LOG_FILE + ".1")
-                new_file = not os.path.exists(core.SCAN_LOG_FILE)
-                with open(core.SCAN_LOG_FILE, "a", newline="", encoding="utf-8-sig") as f:
-                    w = csv.writer(f)
-                    if new_file:
-                        w.writerow(core.CSV_HEADER)
-                    w.writerow([row.get(h, "") for h in core.CSV_HEADER])
             # Ghi đồng bộ trực tiếp vào SQLite WAL (Web Database thời gian thực)
+            rec = None
+            latest_db_id = False
             try:
                 shelf_loc = resolve_shelf_location(
                     title=row["ocr_text"],
@@ -116,8 +453,8 @@ class ScanLoggingMixin:
                     "ai_note": row["ai_note"],
                     "ocr_conf": row["ocr_conf"],
                     "latency_ms": row["t_cmd_ms"],
-                    "mode_key": getattr(self, "active_mode", "mode1"),
-                    "engine": getattr(self, "ai_engine", "hybrid"),
+                    "mode_key": scan.get("mode_key") or getattr(self, "active_mode", "mode1"),
+                    "engine": scan.get("engine") or getattr(self, "ai_engine", "hybrid"),
                     "image_path": img_rel,
                     "cover_phash": cover_phash,
                     "tier_hit": scan.get("tier_hit", ""),
@@ -127,6 +464,11 @@ class ScanLoggingMixin:
                     "shelf_location": shelf_loc,
                     "metadata_json": scan.get("metadata") or scan.get("metadata_json") or scan.get("search_meta") or {},
                 })
+                if isinstance(rec, dict):
+                    try:
+                        latest_db_id = int(rec.get("id") or 0) > 0
+                    except (TypeError, ValueError):
+                        latest_db_id = False
                 if shelf_loc and hasattr(self, "log_ai"):
                     self.log_ai(f"[Vị trí kệ] {shelf_loc}")
                 if (
@@ -176,41 +518,96 @@ class ScanLoggingMixin:
                     core.dbglog.log_debug_error("ERR_SCAN_DB_WRITE", "Ghi lượt quét vào SQLite thất bại", level="WARNING", err=e)
                 except Exception:
                     _LOG.debug("Bỏ qua lỗi (%s:174)", __name__, exc_info=True)
+            # Ghi CSV sau SQLite, độc lập để lỗi bên này không ảnh hưởng bên kia.
+            try:
+                with self.csv_lock:
+                    recent = self.__dict__.setdefault("_recent_csv_uids", {})
+                    if scan_id not in recent:
+                        rotated = core.SCAN_LOG_FILE + ".1"
+                        if (
+                            os.path.exists(core.SCAN_LOG_FILE)
+                            and os.path.getsize(core.SCAN_LOG_FILE) >= _SCAN_LOG_ROTATE_BYTES
+                            and _rotated_log_can_replace(
+                                rotated,
+                                latest_db_id,
+                                self.__dict__.setdefault("_rotate_negative_cache", {}),
+                            )
+                        ):
+                            try:
+                                os.replace(core.SCAN_LOG_FILE, rotated)
+                            except OSError:
+                                _LOG.warning(
+                                    "Không xoay được CSV, ghi tiếp vào tệp hiện tại",
+                                    exc_info=True,
+                                )
+                        _append_scan_row_to_csv(core.SCAN_LOG_FILE, row)
+                        recent[scan_id] = None
+                        if len(recent) > 1024:
+                            del recent[next(iter(recent))]
+            except (OSError, csv.Error, UnicodeError, ValueError):
+                _LOG.warning("Không ghi được CSV (SQLite đã được thử ghi trước đó)", exc_info=True)
         except Exception as e:
             try:
                 core.dbglog.log_debug_error("ERR_SCAN_LOG_WRITE", "Ghi nhật ký quét CSV/ảnh thất bại", level="WARNING", err=e)
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:179)", __name__, exc_info=True)
 
-    def label_last(self, truth_code):
-        if not self.last_scan:
-            return
-        code = self.last_scan["bin"] if truth_code is None else truth_code
-        is_ok = (code == self.last_scan["bin"])
-        with self.stats_lock:
-            self.stats["ok" if is_ok else "fix"] += 1
-        if self.last_scan["text"]:
-            mk = getattr(self, "active_mode", "mode1")
-            self.store.add(self.last_scan["text"], code, src="user", mode_key=mk)
-            cb = getattr(self, "cover_bank", None)
-            lcrop = getattr(self, "_last_scan_crop", None)
-            if cb is not None and lcrop is not None and getattr(lcrop, "size", 0) > 0 and not gv.is_generic_book_label(self.last_scan["text"]):
-                try:
-                    tight_l = core.VisualCoverBank.extract_tight_book_crop(lcrop, scan_zone="full")
-                    if tight_l is None and min(lcrop.shape[:2]) >= 110:
-                        tight_l = lcrop
-                    if tight_l is not None:
-                        cb.add_cover(tight_l, self.last_scan["text"], conf=0.98)
-                except Exception:
-                    _LOG.debug("Bỏ qua lỗi (%s:201)", __name__, exc_info=True)
+    def label_last(self, truth_code, scan=None):
+        # Only the UI thread owns the displayed snapshot and the feedback counters.
+        if scan is None:
+            scan = getattr(self, "_displayed_scan", getattr(self, "last_scan", None))
+        if not scan or scan.get("bin") == "EMPTY" or scan.get("id") is None:
+            return False
+        code = scan["bin"] if truth_code is None else truth_code
+        if code not in ("1R", "2R", "PASS", "REJECT", "STOP"):
+            return False
+        previous = scan.get("feedback")
+        if previous == code:
+            return False
+        text = str(scan.get("text") or "").strip()
+        mode = scan.get("mode_key") or getattr(self, "active_mode", "mode1")
+        if text and not gv.is_generic_book_label(text):
             if code in ("1R", "2R", "PASS"):
                 try:
-                    ldb.get_db().upsert_learned(self.last_scan["text"], code, source="user", mode_key=mk)
+                    ldb.get_db().upsert_learned(text, code, source="user", mode_key=mode)
+                except Exception as exc:
+                    self.log_ai(f"Không lưu được nhãn cho lượt {scan['id']}: {exc}")
+                    return False
+                self.store.add(text, code, src="user", mode_key=mode)
+            elif previous in ("1R", "2R", "PASS"):
+                try:
+                    ldb.get_db().retract_user_pattern(text, previous, mode)
+                    self.store.retract_user_pattern(text, previous, mode)
+                except Exception as exc:
+                    self.log_ai(f"Không thể thu hồi nhãn của lượt {scan['id']}: {exc}")
+                    return False
+            cb = getattr(self, "cover_bank", None)
+            crop = scan.get("review_crop")
+            if (
+                cb is not None
+                and getattr(crop, "size", 0)
+                and previous not in ("1R", "2R", "PASS")
+                and code in ("1R", "2R", "PASS")
+            ):
+                try:
+                    tight = core.VisualCoverBank.extract_tight_book_crop(crop, scan_zone="full")
+                    if tight is None and min(crop.shape[:2]) >= 110:
+                        tight = crop
+                    if tight is not None:
+                        cb.add_cover(tight, text, conf=0.98)
                 except Exception:
-                    _LOG.debug("Bỏ qua lỗi (%s:206)", __name__, exc_info=True)
+                    _LOG.warning("Không lưu được bìa cho lượt %s", scan["id"], exc_info=True)
             threading.Thread(target=self._retrain_ml, daemon=True).start()
-        self.log_ai(f"[OK] Đã xác nhận '{self.last_scan['text'][:40]}' -> {code}")
+        with self.stats_lock:
+            if previous:
+                self.stats["ok" if previous == scan["bin"] else "fix"] -= 1
+            self.stats["ok" if code == scan["bin"] else "fix"] += 1
+            scan["feedback"] = code
+        self.log_ai(f"[OK] Lượt {scan['id']} · {text[:40]} → {code}")
         self._refresh_stats()
+        if hasattr(self, "_show_feedback_state"):
+            self._show_feedback_state()
+        return True
 
     # ============================ KIỂM KÊ & THỐNG KÊ ============================
     def _refresh_stats(self):
@@ -226,7 +623,7 @@ class ScanLoggingMixin:
                 hist = self.history
                 total = len(hist)
                 avg_t = int(sum(int(x.get("t_cmd", 0) or 0) for x in hist) / total) if total else 0
-        acc = f"{ok/(ok+fix):.0%}" if (ok + fix) > 0 else "--"
+        acc = f"{ok}/{ok+fix} · {ok/(ok+fix):.0%}" if (ok + fix) > 0 else "--"
         self.kpi_total.configure(text=str(total))
         self.kpi_acc.configure(text=acc)
         self.kpi_time.configure(text=f"{avg_t}ms")
@@ -234,10 +631,16 @@ class ScanLoggingMixin:
     def _refresh_inventory(self):
         if hasattr(self.inventory, "_load"):
             self.inventory._load()
+        if hasattr(self.inventory, "snapshot"):
+            inv_snap = self.inventory.snapshot()
+        else:
+            inv_lock = getattr(self.inventory, "lock", None)
+            with inv_lock if inv_lock is not None else nullcontext():
+                inv_snap = {s: dict(c) for s, c in dict(self.inventory.data).items()}
         for item in self.inv_tree.get_children():
             self.inv_tree.delete(item)
         total_all = 0
-        for subj, counts in sorted(self.inventory.data.items()):
+        for subj, counts in sorted(inv_snap.items()):
             g10 = counts.get("10", 0)
             g11 = counts.get("11", 0)
             g12 = counts.get("12", 0)
@@ -245,7 +648,7 @@ class ScanLoggingMixin:
             tot = g10 + g11 + g12 + g_other
             total_all += tot
             self.inv_tree.insert("", "end", values=(subj, g10, g11, g12, g_other, tot))
-        self.inv_total_lbl.configure(text=f"Tổng số sách đã kiểm kê: {total_all} cuốn")
+        self.inv_total_lbl.configure(text=f"Đã kiểm kê: {total_all} cuốn")
         if hasattr(self, "_render_refined_inventory_cards"):
             self._render_refined_inventory_cards(total_all)
         m5_card = getattr(self, "_m5_ai_card", None)

@@ -2854,6 +2854,9 @@ async function openBookDetail(bookId) {
 }
 
 function openBookModal(book = null) {
+  window._bookSaveUid = book ? '' : ((window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `book_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  const submitBtn = document.querySelector('#book-form button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = false;
   document.getElementById('bm-err').style.display = 'none';
   document.getElementById('bm-lookup-q').value = '';
   document.getElementById('bm-title').textContent = book ? `Chỉnh sửa đầu sách #${book.id}` : 'Thêm đầu sách mới';
@@ -2905,6 +2908,12 @@ async function lookupBookAuto() {
 async function saveBook(e) {
   e.preventDefault();
   const id = document.getElementById('bm-id').value;
+  const submitBtn = document.querySelector('#book-form button[type="submit"]');
+  if (submitBtn && submitBtn.disabled) return;
+  if (submitBtn) submitBtn.disabled = true;
+  if (!id && !window._bookSaveUid) {
+    window._bookSaveUid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `book_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  }
   const payload = {
     title: document.getElementById('bm-name').value.trim(),
     isbn: document.getElementById('bm-isbn').value.trim(),
@@ -2922,18 +2931,27 @@ async function saveBook(e) {
     description: document.getElementById('bm-desc').value.trim(),
     notes: document.getElementById('bm-notes').value.trim(),
   };
-  const r = await fetch(id ? `/api/books/${id}` : '/api/books', {
-    method: id ? 'PUT' : 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
-  });
-  const d = await r.json();
-  if (!r.ok) {
-    const err = document.getElementById('bm-err');
-    err.textContent = d.error || 'Lỗi lưu dữ liệu'; err.style.display = 'block';
-    return;
+  if (!id && window._bookSaveUid) payload.save_uid = window._bookSaveUid;
+  try {
+    const r = await fetch(id ? `/api/books/${id}` : '/api/books', {
+      method: id ? 'PUT' : 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      const err = document.getElementById('bm-err');
+      err.textContent = d.error || 'Lỗi lưu dữ liệu'; err.style.display = 'block';
+      return;
+    }
+    window._bookSaveUid = '';
+    closeModals();
+    toast(d.deduplicated ? 'Đã gộp vào đầu sách hiện có' : (id ? 'Đã cập nhật đầu sách' : 'Đã lưu đầu sách mới'));
+    loadBooks(booksPage); loadDashboard();
+  } catch (err) {
+    const errEl = document.getElementById('bm-err');
+    errEl.textContent = 'Lỗi kết nối khi lưu đầu sách'; errEl.style.display = 'block';
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
-  closeModals();
-  toast(id ? 'Đã cập nhật đầu sách' : 'Đã lưu đầu sách mới');
-  loadBooks(booksPage); loadDashboard();
 }
 
 async function deleteBook(id, title) {

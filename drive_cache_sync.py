@@ -18,6 +18,7 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 
 import requests
 import logging
@@ -45,24 +46,166 @@ def clamp_idle_delay(val, default: float = DEFAULT_IDLE_DELAY_SEC) -> float:
     return max(MIN_IDLE_DELAY_SEC, min(MAX_IDLE_DELAY_SEC, v))
 
 
+def _is_public_ip_local(ip) -> bool:
+    import ipaddress
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return False
+    return bool(getattr(ip, "is_global", False))
+
+
+def _fallback_is_safe_external_url(url: str) -> bool:
+    """Kiểm tra SSRF fail-closed độc lập khi không import được book_lookup."""
+    import ipaddress
+    import socket
+    try:
+        u = urllib.parse.urlsplit(str(url or "").strip())
+        scheme = (u.scheme or "").lower()
+        if scheme not in ("http", "https") or not u.hostname:
+            return False
+        if u.username or u.password or "\\" in (u.netloc or ""):
+            return False
+        host = u.hostname.strip().lower().rstrip(".")
+        if not host or "%" in host:
+            return False
+        if host in ("localhost", "nip.io", "sslip.io", "xip.io", "localtest.me", "lvh.me") or host.endswith(
+            (".localhost", ".local", ".localdomain", ".internal", ".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me")
+        ):
+            return False
+        try:
+            port = u.port
+        except ValueError:
+            return False
+        eff_port = int(port) if port is not None else (443 if scheme == "https" else 80)
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                ip = ipaddress.IPv4Address(socket.inet_aton(host))
+            except (OSError, ValueError):
+                ip = None
+        if ip is not None:
+            return _is_public_ip_local(ip)
+        try:
+            infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
+        except (socket.gaierror, OSError):
+            return False
+        if not infos:
+            return False
+        has_ip = False
+        for info in infos:
+            sockaddr = info[4] if len(info) > 4 else ()
+            addr = str(sockaddr[0]).split("%", 1)[0] if sockaddr else ""
+            if not addr:
+                continue
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                return False
+            if not _is_public_ip_local(resolved_ip):
+                return False
+            has_ip = True
+        return has_ip
+    except Exception:
+        return False
+
+
+def _is_safe_external_url(url: str) -> bool:
+    try:
+        from book_lookup import _is_safe_external_url as _bl_safe
+    except Exception:
+        return _fallback_is_safe_external_url(url)
+    return bool(_bl_safe(url))
+
+
+def _validate_drive_webhook_url(webhook_url: str) -> tuple[bool, str]:
+    url = str(webhook_url or "").strip()
+    if not url:
+        return False, "Chưa cấu hình Drive Webhook URL"
+    if not url.lower().startswith("https://"):
+        return False, "URL Webhook phải bắt đầu bằng https://"
+    if not _is_safe_external_url(url):
+        return False, "URL Webhook không an toàn hoặc trỏ tới địa chỉ nội bộ"
+    return True, url
+
+
+def _is_allowed_drive_redirect_host(orig_host: str, next_host: str) -> bool:
+    nh = (next_host or "").strip().lower().rstrip(".")
+    oh = (orig_host or "").strip().lower().rstrip(".")
+    if not nh:
+        return False
+    if nh == oh:
+        return True
+    return nh in ("script.google.com", "script.googleusercontent.com") or nh.endswith(".googleusercontent.com")
+
+
+def _post_drive_webhook(url: str, payload: dict, timeout: float, post_fn=None):
+    """Gửi POST tới Drive Webhook có kiểm tra SSRF & chặn redirect bất thường / rò token sang host lạ."""
+    ok_url, val_or_err = _validate_drive_webhook_url(url)
+    if not ok_url:
+        return None, val_or_err
+
+    clean_url = val_or_err
+    orig_host = (urllib.parse.urlsplit(clean_url).hostname or "").strip().lower().rstrip(".")
+    eff_timeout = max(3.0, float(timeout or 12.0))
+
+    cur_url = clean_url
+    cur_method = "POST"
+    cur_payload = dict(payload or {})
+    for _ in range(6):
+        if cur_method == "POST":
+            if post_fn is not None:
+                try:
+                    resp = post_fn(cur_url, json=cur_payload, timeout=eff_timeout, allow_redirects=False)
+                except TypeError:
+                    resp = post_fn(cur_url, json=cur_payload, timeout=eff_timeout)
+            else:
+                resp = requests.post(cur_url, json=cur_payload, timeout=eff_timeout, allow_redirects=False)
+        else:
+            resp = requests.get(cur_url, timeout=eff_timeout, allow_redirects=False)
+        code = int(getattr(resp, "status_code", 0) or 0)
+        if code not in (301, 302, 303, 307, 308):
+            return resp, ""
+        hdr_map = getattr(resp, "headers", None) or {}
+        loc = hdr_map.get("Location") or hdr_map.get("location") or ""
+        if not loc:
+            return None, "Drive Webhook trả về redirect thiếu Location"
+        next_url = urllib.parse.urljoin(cur_url, str(loc).strip())
+        if not next_url.lower().startswith("https://") or not _is_safe_external_url(next_url):
+            return None, "Drive Webhook chuyển hướng tới URL không an toàn"
+        next_host = (urllib.parse.urlsplit(next_url).hostname or "").strip().lower().rstrip(".")
+        if not _is_allowed_drive_redirect_host(orig_host, next_host):
+            return None, f"Drive Webhook chuyển hướng tới host lạ: {next_host}"
+        cur_url = next_url
+        if code in (301, 302, 303):
+            cur_method = "GET"
+            cur_payload = {}
+        elif next_host != orig_host:
+            cur_payload = {k: v for k, v in cur_payload.items() if k != "token"}
+    return None, "Drive Webhook chuyển hướng quá nhiều lần"
+
+
 def test_drive_webhook(webhook_url: str, token: str = "", timeout: float = 12.0, post_fn=None) -> dict:
     """Kiểm tra kết nối tới Google Apps Script Web App bằng action=ping."""
     url = str(webhook_url or "").strip()
     if not url:
         return {"ok": False, "error": "Chưa nhập đường dẫn Drive Webhook (/exec)."}
-    if not (url.startswith("https://") or url.startswith("http://")):
-        return {"ok": False, "error": "URL Webhook phải bắt đầu bằng https://"}
+    ok_url, err_or_url = _validate_drive_webhook_url(url)
+    if not ok_url:
+        return {"ok": False, "error": err_or_url}
 
-    sender = post_fn or requests.post
     try:
-        resp = sender(
-            url,
-            json={"action": "ping", "token": str(token or "").strip()},
+        resp, post_err = _post_drive_webhook(
+            err_or_url,
+            {"action": "ping", "token": str(token or "").strip()},
             timeout=max(3.0, float(timeout or 12.0)),
-            allow_redirects=True,
+            post_fn=post_fn,
         )
     except Exception as e:
         return {"ok": False, "error": f"Lỗi kết nối Drive Webhook: {e}"}
+    if post_err or resp is None:
+        return {"ok": False, "error": post_err or "Không nhận được phản hồi từ Drive Webhook"}
 
     status = int(getattr(resp, "status_code", 0) or 0)
     if status != 200:
@@ -92,9 +235,9 @@ def upload_scan_to_drive(
     post_fn=None,
 ) -> dict:
     """Đọc ảnh JPEG từ cache, tải kèm metadata JSON lên Google Drive và xác minh toàn vẹn phản hồi."""
-    url = str(webhook_url or "").strip()
-    if not url:
-        return {"ok": False, "error": "Chưa cấu hình Drive Webhook URL"}
+    ok_url, err_or_url = _validate_drive_webhook_url(webhook_url)
+    if not ok_url:
+        return {"ok": False, "error": err_or_url}
     if not img_abs or not os.path.isfile(img_abs):
         return {"ok": False, "error": f"Không tìm thấy file cache: {img_abs}"}
 
@@ -118,16 +261,17 @@ def upload_scan_to_drive(
         "metadata": dict(metadata or {}),
     }
 
-    sender = post_fn or requests.post
     try:
-        resp = sender(
-            url,
-            json=payload,
+        resp, post_err = _post_drive_webhook(
+            err_or_url,
+            payload,
             timeout=max(5.0, float(timeout or 25.0)),
-            allow_redirects=True,
+            post_fn=post_fn,
         )
     except Exception as e:
         return {"ok": False, "error": f"Lỗi mạng khi tải lên Drive: {e}"}
+    if post_err or resp is None:
+        return {"ok": False, "error": post_err or "Không nhận được phản hồi khi tải lên Drive"}
 
     status = int(getattr(resp, "status_code", 0) or 0)
     if status != 200:

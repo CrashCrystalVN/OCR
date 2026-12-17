@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Hàm thuần phân tích giao thức Serial giữa PC và ESP32-S3."""
 
+ROUTING_OP_CMDS = frozenset({"1R", "2R", "PASS", "M1R", "M2R", "MPASS"})
+ROUTING_OP_SEPARATOR = "@"
+
 SERIAL_CRITICAL_CMDS = frozenset({
     "1R", "2R", "PASS", "M1R", "M2R", "MPASS", "CANCEL", "PENDING",
     "REJECT_REV", "CONV_OFF", "CONV_PAUSE", "CONV_ON", "ESTOP", "RESET", "CLEAR_QUEUE",
@@ -16,8 +19,26 @@ _CRITICAL_PREFIXES = (
 )
 
 
-def is_critical_serial_cmd(cmd: str) -> bool:
+def split_routing_op_id(cmd: str) -> tuple[str, str]:
     c = str(cmd or "").strip()
+    if ROUTING_OP_SEPARATOR in c:
+        base, _, op_id = c.partition(ROUTING_OP_SEPARATOR)
+        base = base.strip()
+        op_id = op_id.strip()
+        if base in ROUTING_OP_CMDS and op_id:
+            return base, op_id
+    return c, ""
+
+
+def make_routing_op_cmd(cmd: str, op_id: str) -> str:
+    base, _ = split_routing_op_id(cmd)
+    if base in ROUTING_OP_CMDS and str(op_id or "").strip():
+        return f"{base}{ROUTING_OP_SEPARATOR}{str(op_id).strip()}"
+    return str(cmd or "").strip()
+
+
+def is_critical_serial_cmd(cmd: str) -> bool:
+    c, _ = split_routing_op_id(cmd)
     return c in SERIAL_CRITICAL_CMDS or c.startswith(_CRITICAL_PREFIXES)
 
 

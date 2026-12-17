@@ -16,6 +16,7 @@ Tính năng chính:
 import csv
 import datetime
 import difflib
+import hashlib
 import io
 import json
 import os
@@ -30,6 +31,14 @@ from contextlib import contextmanager
 import book_condition_compare as bcc
 from booksort.core.shelf_locator import resolve_shelf_location
 from booksort.core.telemetry import build_scan_telemetry, summarize_telemetry
+from booksort.data.dkcb_utils import (
+    collect_dkcb_codes,
+    expand_dkcb_range,
+    format_dkcb_code,
+    format_dkcb_segments,
+    normalize_isbn,
+    parse_dkcb_code,
+)
 import logging
 
 _LOG = logging.getLogger(__name__)
@@ -180,6 +189,13 @@ CREATE TABLE IF NOT EXISTS sync_state (
     size      INTEGER DEFAULT 0,
     synced_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS dkcb_seq (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    next_seq    INTEGER NOT NULL,
+    prefix      TEXT NOT NULL DEFAULT 'GK',
+    digit_width INTEGER NOT NULL DEFAULT 5
+);
 """
 
 
@@ -269,6 +285,26 @@ def _safe_float(val, default=0.0):
         return default
 
 
+_parse_dkcb_code = parse_dkcb_code
+
+
+def _expand_dkcb_range_str(first_code: str, range_str: str, max_items: int = 2000) -> list[str]:
+    """Khôi phục các mã ĐKCB từ chuỗi Mã Đoạn cũ (vd '(00001-00003)' hoặc '(GK00001-GK00005)')."""
+    return expand_dkcb_range(range_str, first_code=first_code, max_items=max_items)
+
+
+def _extract_slims_dict(raw) -> dict:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            obj = json.loads(raw)
+            return dict(obj) if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
 class LibraryDB:
     """Quản lý kết nối và thao tác dữ liệu SQLite WAL chuẩn Production."""
 
@@ -329,20 +365,58 @@ class LibraryDB:
             self._local.conn = None
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, immediate: bool = False):
+        # Giữ giao dịch hiện hữu khi các hàm lưu sách gọi lẫn nhau.
         with self._lock:
             conn = self._connect()
+            nested = conn.in_transaction
+            stack = getattr(self._local, "tx_stack", None)
+            if stack is None:
+                stack = []
+                self._local.tx_stack = stack
+            frame = {"pending_inventory_mirror": False, "pending_dkcb_sync": None}
+            if nested:
+                conn.execute("SAVEPOINT library_nested")
+            elif immediate:
+                conn.execute("BEGIN IMMEDIATE")
+            stack.append(frame)
             try:
                 yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
+                if nested:
+                    conn.execute("RELEASE library_nested")
+                else:
+                    conn.commit()
+            except BaseException:
+                stack.pop()
+                if nested and conn.in_transaction:
+                    conn.execute("ROLLBACK TO library_nested")
+                    conn.execute("RELEASE library_nested")
+                else:
+                    conn.rollback()
                 raise
+            else:
+                stack.pop()
+                if nested:
+                    if frame["pending_inventory_mirror"] and stack:
+                        stack[-1]["pending_inventory_mirror"] = True
+                    if frame["pending_dkcb_sync"] and stack:
+                        stack[-1]["pending_dkcb_sync"] = frame["pending_dkcb_sync"]
+                else:
+                    if frame["pending_inventory_mirror"]:
+                        self._mirror_inventory_json()
+                    if frame["pending_dkcb_sync"]:
+                        self._mirror_dkcb_external(frame["pending_dkcb_sync"])
 
     def _init_schema(self):
         with self.transaction() as conn:
             conn.executescript(SCHEMA_SQL)
-            conn.execute("CREATE TABLE IF NOT EXISTS scan_tombstones (scan_uid TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS scan_tombstones ("
+                "scan_uid TEXT PRIMARY KEY, deleted_at TEXT NOT NULL, row_fingerprint TEXT DEFAULT '')"
+            )
+            tomb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(scan_tombstones)").fetchall()}
+            if "row_fingerprint" not in tomb_cols:
+                conn.execute("ALTER TABLE scan_tombstones ADD COLUMN row_fingerprint TEXT DEFAULT ''")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS book_save_ops ("
                 "op_key TEXT PRIMARY KEY, book_id INTEGER NOT NULL, created_at TEXT NOT NULL)"
@@ -351,6 +425,14 @@ class LibraryDB:
                 "CREATE TABLE IF NOT EXISTS dkcb_registry ("
                 "dkcb TEXT PRIMARY KEY, book_id INTEGER, created_at TEXT NOT NULL)"
             )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS dkcb_seq ("
+                "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                "next_seq INTEGER NOT NULL, "
+                "prefix TEXT NOT NULL DEFAULT 'GK', "
+                "digit_width INTEGER NOT NULL DEFAULT 5)"
+            )
+            self._sync_dkcb_seq_init_conn(conn)
             # Nâng cấp tự động không mất dữ liệu (Schema v1 -> v2 -> v3)
             book_cols = {r["name"] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
             for col_name, col_def in (
@@ -962,9 +1044,12 @@ class LibraryDB:
             "pages": max(1, (int(total) + per_page - 1) // per_page),
         }
 
-    def get_book(self, book_id: int) -> dict | None:
-        with self.transaction() as conn:
+    def get_book(self, book_id: int, *, conn: sqlite3.Connection | None = None) -> dict | None:
+        if conn is not None:
             row = conn.execute("SELECT * FROM books WHERE id = ?", (int(book_id),)).fetchone()
+            return self._annotate_loan_due(dict(row)) if row else None
+        with self.transaction() as c:
+            row = c.execute("SELECT * FROM books WHERE id = ?", (int(book_id),)).fetchone()
             return self._annotate_loan_due(dict(row)) if row else None
 
     def get_book_detail(self, book_id: int) -> dict | None:
@@ -987,11 +1072,553 @@ class LibraryDB:
         book["scans"] = scans
         return book
 
-    def create_book(self, data: dict) -> dict:
+    def ensure_seed_book(self, data: dict) -> dict:
+        """Nhiều ảnh huấn luyện cùng nhãn không làm tăng kho sách."""
+        with self.transaction(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM books WHERE source='seed_cover' AND normalized_title=? "
+                "AND (isbn IS NULL OR isbn='') ORDER BY id LIMIT 1",
+                (normalize_text(data["title"]),),
+            ).fetchone()
+            if row is not None:
+                return dict(row)
+            return self.create_book({**data, "source": "seed_cover"}, conn=conn)
+
+    def _batch_base_dir(self) -> str:
+        db_dir = os.path.dirname(self.db_path)
+        if self.base_dir == BASE_DIR and db_dir and os.path.abspath(db_dir) != os.path.abspath(BASE_DIR):
+            return db_dir
+        return self.base_dir
+
+    def _read_external_dkcb_sources(self) -> dict:
+        """Đọc best-effort mốc ĐKCB từ dkcb_sequence.sqlite và slims_batch_state.json (nếu có)."""
+        base = self._batch_base_dir()
+        ext_sqlite_seq = 0
+        ext_sqlite_prefix = ""
+        seq_db = os.path.join(base, "dkcb_sequence.sqlite")
+        if os.path.isfile(seq_db):
+            try:
+                sc = sqlite3.connect(seq_db, timeout=5.0)
+                try:
+                    cols = {r[1] for r in sc.execute("PRAGMA table_info(dkcb_seq)").fetchall()}
+                    if "prefix" in cols:
+                        r = sc.execute("SELECT next_seq, prefix FROM dkcb_seq WHERE name = 'dkcb'").fetchone()
+                        if r:
+                            ext_sqlite_seq = max(0, int(r[0] or 0))
+                            ext_sqlite_prefix = str(r[1] or "").strip().upper()
+                    elif "next_seq" in cols:
+                        r = sc.execute("SELECT next_seq FROM dkcb_seq WHERE name = 'dkcb'").fetchone()
+                        if r:
+                            ext_sqlite_seq = max(0, int(r[0] or 0))
+                finally:
+                    sc.close()
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi đọc dkcb_sequence.sqlite", exc_info=True)
+
+        json_seq = 0
+        json_prefix = ""
+        json_rev = 0
+        state_path = os.path.join(base, "slims_batch_state.json")
+        if os.path.isfile(state_path):
+            try:
+                with open(state_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    json_seq = max(0, int(raw.get("next_dkcb_seq") or 0))
+                    json_prefix = str(raw.get("dkcb_prefix") or "").strip().upper()
+                    json_rev = max(0, int(raw.get("dkcb_settings_rev") or 0))
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi đọc slims_batch_state.json", exc_info=True)
+
+        return {
+            "sqlite_seq": ext_sqlite_seq,
+            "sqlite_prefix": ext_sqlite_prefix,
+            "json_seq": json_seq,
+            "json_prefix": json_prefix,
+            "json_rev": json_rev,
+        }
+
+    def _sync_dkcb_seq_init_conn(self, conn: sqlite3.Connection) -> None:
+        """Khởi tạo/đồng bộ bảng `dkcb_seq` trong `library.db` khi mở DB lần đầu."""
+        row = conn.execute("SELECT next_seq, prefix, digit_width FROM dkcb_seq WHERE id = 1").fetchone()
+        max_reg_seq = 0
+        for r in conn.execute("SELECT dkcb FROM dkcb_registry").fetchall():
+            parsed = parse_dkcb_code(r["dkcb"])
+            if parsed and parsed[1] > max_reg_seq:
+                max_reg_seq = parsed[1]
+        ext = self._read_external_dkcb_sources()
+        cur_lib_seq = int(row["next_seq"]) if row else 1
+        cur_prefix = str(row["prefix"] or "").strip().upper() if row else ""
+        cur_width = max(1, int(row["digit_width"] or 5)) if row else 5
+        eff_prefix = cur_prefix or ext["json_prefix"] or ext["sqlite_prefix"] or "GK"
+        eff_seq = max(1, cur_lib_seq, ext["sqlite_seq"], ext["json_seq"], max_reg_seq + 1)
+        conn.execute(
+            "INSERT INTO dkcb_seq(id, next_seq, prefix, digit_width) VALUES (1, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET next_seq = excluded.next_seq, prefix = excluded.prefix, digit_width = excluded.digit_width",
+            (eff_seq, eff_prefix, cur_width),
+        )
+        if ext["json_rev"] > 0:
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_state(file_key, mtime, size, synced_at) VALUES ('dkcb_settings_rev', ?, 0, ?)",
+                (float(ext["json_rev"]), now_str()),
+            )
+
+    def _ensure_dkcb_seq_conn(self, conn: sqlite3.Connection) -> tuple[int, str, int]:
+        """Đọc bộ đếm ĐKCB trong `library.db`, đồng bộ nếu bên ngoài vừa gọi `update_settings()`."""
+        row = conn.execute("SELECT next_seq, prefix, digit_width FROM dkcb_seq WHERE id = 1").fetchone()
+        if row is None:
+            self._sync_dkcb_seq_init_conn(conn)
+            row = conn.execute("SELECT next_seq, prefix, digit_width FROM dkcb_seq WHERE id = 1").fetchone()
+        cur_seq = max(1, int(row["next_seq"]))
+        cur_prefix = str(row["prefix"] or "GK").strip().upper() or "GK"
+        cur_width = max(1, int(row["digit_width"] or 5))
+
+        ext = self._read_external_dkcb_sources()
+        if ext["json_rev"] > 0:
+            rev_row = conn.execute(
+                "SELECT mtime FROM sync_state WHERE file_key = 'dkcb_settings_rev'"
+            ).fetchone()
+            recorded_rev = int(float(rev_row["mtime"])) if rev_row and rev_row["mtime"] is not None else 0
+            if ext["json_rev"] > recorded_rev:
+                if ext["json_seq"] >= 1:
+                    cur_seq = ext["json_seq"]
+                if ext["json_prefix"]:
+                    cur_prefix = ext["json_prefix"]
+                conn.execute(
+                    "UPDATE dkcb_seq SET next_seq = ?, prefix = ? WHERE id = 1",
+                    (cur_seq, cur_prefix),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO sync_state(file_key, mtime, size, synced_at) VALUES ('dkcb_settings_rev', ?, 0, ?)",
+                    (float(ext["json_rev"]), now_str()),
+                )
+        return cur_seq, cur_prefix, cur_width
+
+    def _schedule_dkcb_sync(self, next_seq: int, prefix: str) -> None:
+        payload = {"next_seq": max(1, int(next_seq)), "prefix": str(prefix or "GK").strip().upper() or "GK"}
+        stack = getattr(self._local, "tx_stack", None)
+        if stack:
+            stack[-1]["pending_dkcb_sync"] = payload
+            return
+        self._mirror_dkcb_external(payload)
+
+    def _mirror_dkcb_external(self, sync_info: dict) -> None:
+        """Đồng bộ best-effort `dkcb_seq` ra `dkcb_sequence.sqlite` và `slims_batch_state.json` SAU KHI commit."""
+        if not isinstance(sync_info, dict):
+            return
+        base = self._batch_base_dir()
+        if not base or not os.path.isdir(base):
+            return
+        next_seq = max(1, int(sync_info.get("next_seq") or 1))
+        prefix = str(sync_info.get("prefix") or "GK").strip().upper() or "GK"
+        try:
+            seq_db = os.path.join(base, "dkcb_sequence.sqlite")
+            seq_conn = sqlite3.connect(seq_db, timeout=5.0, isolation_level=None)
+            try:
+                seq_conn.execute("PRAGMA journal_mode=WAL")
+                seq_conn.execute(
+                    "CREATE TABLE IF NOT EXISTS dkcb_seq (name TEXT PRIMARY KEY, next_seq INTEGER NOT NULL)"
+                )
+                seq_conn.execute("BEGIN IMMEDIATE")
+                seq_conn.execute(
+                    "INSERT INTO dkcb_seq(name, next_seq) VALUES ('dkcb', ?) "
+                    "ON CONFLICT(name) DO UPDATE SET next_seq = excluded.next_seq",
+                    (next_seq,),
+                )
+                seq_conn.execute("COMMIT")
+            except Exception:
+                try:
+                    seq_conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            finally:
+                seq_conn.close()
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi đồng bộ best-effort dkcb_sequence.sqlite", exc_info=True)
+
+        try:
+            from booksort.core.io_utils import atomic_write_json, file_lock
+            state_path = os.path.join(base, "slims_batch_state.json")
+            if os.path.isfile(state_path):
+                with file_lock(state_path):
+                    try:
+                        with open(state_path, "r", encoding="utf-8") as f:
+                            state_obj = json.load(f)
+                        if not isinstance(state_obj, dict):
+                            state_obj = {}
+                    except Exception:
+                        state_obj = {}
+                    state_obj["next_dkcb_seq"] = next_seq
+                    if prefix:
+                        state_obj["dkcb_prefix"] = prefix
+                        if isinstance(state_obj.get("header"), dict):
+                            state_obj["header"]["dkcb_prefix"] = prefix
+                    atomic_write_json(state_path, state_obj, indent=2, ensure_ascii=False)
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi đồng bộ best-effort slims_batch_state.json", exc_info=True)
+
+    def set_dkcb_sequence(
+        self,
+        next_seq: int | None = None,
+        prefix: str | None = None,
+        digit_width: int | None = None,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> dict:
+        """Cập nhật bộ đếm ĐKCB trong `library.db` trong transaction (dùng cho cài đặt batch)."""
+        def _apply(c: sqlite3.Connection) -> dict:
+            cur_seq, cur_pref, cur_w = self._ensure_dkcb_seq_conn(c)
+            eff_seq = max(1, int(next_seq)) if next_seq is not None else cur_seq
+            eff_pref = re.sub(r"[^A-Za-z0-9._-]", "", str(prefix or "").strip().upper())[:6] if prefix is not None else cur_pref
+            if not eff_pref:
+                eff_pref = cur_pref or "GK"
+            eff_w = max(1, int(digit_width)) if digit_width is not None else cur_w
+            c.execute(
+                "UPDATE dkcb_seq SET next_seq = ?, prefix = ?, digit_width = ? WHERE id = 1",
+                (eff_seq, eff_pref, eff_w),
+            )
+            self._schedule_dkcb_sync(eff_seq, eff_pref)
+            return {"next_seq": eff_seq, "prefix": eff_pref, "digit_width": eff_w}
+
+        if conn is not None:
+            return _apply(conn)
+        with self.transaction(immediate=True) as c:
+            return _apply(c)
+
+    def _allocate_dkcb_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        copy_count: int = 1,
+        prefix: str = "",
+        digit_width: int = 0,
+        book_id: int | None = None,
+        ts: str = "",
+    ) -> dict:
+        """Cấp phát ĐKCB nguyên tử bên trong cùng transaction `library.db` (tự rollback nếu transaction hủy)."""
+        cnt = max(1, int(copy_count or 1))
+        ts_val = ts or now_str()
+        cur_seq, db_prefix, db_width = self._ensure_dkcb_seq_conn(conn)
+        req_prefix = str(prefix or "").strip().upper()
+        eff_prefix = req_prefix or db_prefix or "GK"
+        eff_width = max(1, int(digit_width or db_width or 5))
+        uses_main_seq = (eff_prefix == db_prefix)
+
+        if uses_main_seq:
+            seq = max(1, cur_seq)
+        else:
+            max_for_pref = 0
+            for r in conn.execute("SELECT dkcb FROM dkcb_registry").fetchall():
+                p = parse_dkcb_code(r["dkcb"])
+                if p and p[0] == eff_prefix and p[1] > max_for_pref:
+                    max_for_pref = p[1]
+            seq = max(1, max_for_pref + 1)
+
+        allocated: list[str] = []
+        limit_seq = seq + cnt + 5000
+        while len(allocated) < cnt and seq < limit_seq:
+            cand = format_dkcb_code(eff_prefix, seq, eff_width)
+            seq += 1
+            row = conn.execute("SELECT book_id FROM dkcb_registry WHERE dkcb = ?", (cand,)).fetchone()
+            if row is not None and row["book_id"] is not None:
+                continue
+            if book_id is not None:
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO dkcb_registry(dkcb, book_id, created_at) VALUES (?, ?, ?)",
+                        (cand, int(book_id), ts_val),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE dkcb_registry SET book_id = ? WHERE dkcb = ? AND book_id IS NULL",
+                        (int(book_id), cand),
+                    )
+            if cand not in allocated:
+                allocated.append(cand)
+
+        if len(allocated) < cnt:
+            raise RuntimeError("Không thể cấp đủ mã ĐKCB trống")
+
+        if uses_main_seq:
+            conn.execute(
+                "UPDATE dkcb_seq SET next_seq = ?, prefix = ?, digit_width = ? WHERE id = 1",
+                (seq, eff_prefix, eff_width),
+            )
+            self._schedule_dkcb_sync(seq, eff_prefix)
+            next_seq_out = seq
+        else:
+            next_seq_out = cur_seq
+
+        first_parsed = parse_dkcb_code(allocated[0])
+        return {
+            "dkcb_prefix": eff_prefix,
+            "start_seq": first_parsed[1] if first_parsed else 1,
+            "dkcb_first": allocated[0],
+            "dkcb_list": allocated,
+            "next_dkcb_seq": next_seq_out,
+        }
+
+    def _sync_book_dkcb_conn(
+        self,
+        conn: sqlite3.Connection,
+        book_id: int,
+        total_copies: int,
+        slims_obj: dict,
+        existing_slims_obj: dict | None = None,
+        *,
+        allocate_missing: bool = True,
+        ensure_dkcb: bool = True,
+        default_prefix: str = "",
+        ts: str = "",
+    ) -> tuple[dict, list[str], list[str]]:
+        """Đồng bộ mã ĐKCB của đầu sách với `dkcb_registry` và tự cấp bổ sung đủ `total_copies`."""
+        ts_val = ts or now_str()
+        merged_slims = dict(slims_obj) if isinstance(slims_obj, dict) else {}
+        old_slims = dict(existing_slims_obj) if isinstance(existing_slims_obj, dict) else {}
+        cur_seq, db_prefix, db_width = self._ensure_dkcb_seq_conn(conn)
+
+        reg_codes = [
+            str(r["dkcb"]).strip().upper()
+            for r in conn.execute(
+                "SELECT dkcb FROM dkcb_registry WHERE book_id = ? ORDER BY rowid ASC",
+                (int(book_id),),
+            ).fetchall()
+            if str(r["dkcb"] or "").strip()
+        ]
+
+        # Thu thập mã từ slims_json mới và cũ (bao gồm khôi phục từ Mã Đoạn nếu thiếu Mã ĐKCB bổ sung)
+        candidate_sources = []
+        for src_dict in (old_slims, merged_slims):
+            if not src_dict:
+                continue
+            candidate_sources.extend(collect_dkcb_codes(src_dict))
+
+        # Giữ Mã ĐKCB gốc làm mã đầu nếu thuộc đầu sách này
+        preferred_first = str(
+            old_slims.get("Mã ĐKCB") or merged_slims.get("Mã ĐKCB") or ""
+        ).strip().upper()
+        ordered_candidates = collect_dkcb_codes(
+            preferred_first if preferred_first in candidate_sources or preferred_first in reg_codes else None,
+            reg_codes,
+            candidate_sources,
+        )
+
+        book_codes: list[str] = []
+        reg_set = set(reg_codes)
+        max_main_seq_seen = 0
+        for code in ordered_candidates:
+            if code in reg_set:
+                book_codes.append(code)
+            else:
+                row_own = conn.execute("SELECT book_id FROM dkcb_registry WHERE dkcb = ?", (code,)).fetchone()
+                if row_own is None:
+                    conn.execute(
+                        "INSERT INTO dkcb_registry(dkcb, book_id, created_at) VALUES (?, ?, ?)",
+                        (code, int(book_id), ts_val),
+                    )
+                    book_codes.append(code)
+                    reg_set.add(code)
+                elif row_own["book_id"] is None:
+                    conn.execute(
+                        "UPDATE dkcb_registry SET book_id = ? WHERE dkcb = ? AND book_id IS NULL",
+                        (int(book_id), code),
+                    )
+                    book_codes.append(code)
+                    reg_set.add(code)
+                elif int(row_own["book_id"]) == int(book_id):
+                    book_codes.append(code)
+                    reg_set.add(code)
+                else:
+                    continue
+            parsed_c = parse_dkcb_code(code)
+            if parsed_c and parsed_c[0] == db_prefix and parsed_c[1] > max_main_seq_seen:
+                max_main_seq_seen = parsed_c[1]
+
+        if max_main_seq_seen >= cur_seq:
+            new_seq = max_main_seq_seen + 1
+            conn.execute("UPDATE dkcb_seq SET next_seq = ? WHERE id = 1", (new_seq,))
+            self._schedule_dkcb_sync(new_seq, db_prefix)
+
+        newly_allocated: list[str] = []
+        if allocate_missing and total_copies > len(book_codes):
+            needed = total_copies - len(book_codes)
+            parsed_first = parse_dkcb_code(book_codes[0]) if book_codes else None
+            pref = parsed_first[0] if parsed_first else (str(default_prefix or "").strip().upper() or db_prefix)
+            width = parsed_first[2] if parsed_first else db_width
+            alloc = self._allocate_dkcb_in_conn(
+                conn,
+                copy_count=needed,
+                prefix=pref,
+                digit_width=width,
+                book_id=int(book_id),
+                ts=ts_val,
+            )
+            for c_norm in alloc.get("dkcb_list") or []:
+                if c_norm not in book_codes:
+                    book_codes.append(c_norm)
+                    newly_allocated.append(c_norm)
+
+        if book_codes:
+            merged_slims["Mã ĐKCB"] = book_codes[0]
+            if len(book_codes) > 1:
+                merged_slims["Mã ĐKCB bổ sung"] = ", ".join(book_codes[1:])
+            else:
+                merged_slims.pop("Mã ĐKCB bổ sung", None)
+            if newly_allocated or len(book_codes) > 1 or not str(merged_slims.get("Mã Đoạn") or "").strip():
+                merged_slims["Mã Đoạn"] = format_dkcb_segments(book_codes)
+            merged_slims["Số bản"] = total_copies
+        elif merged_slims or old_slims:
+            merged_slims["Số bản"] = total_copies
+
+        return merged_slims, book_codes, newly_allocated
+
+    def allocate_free_dkcb_range(self, batch_mgr=None, copy_count: int = 1, prefix: str = "", digit_width: int = 5) -> dict:
+        """Cấp dải ĐKCB mới nguyên tử trong `library.db`, bỏ qua mọi mã đã tồn tại trong `dkcb_registry`."""
+        cnt = max(1, int(copy_count or 1))
+        eff_pref = str(prefix or "").strip().upper()
+        with self.transaction(immediate=True) as conn:
+            if batch_mgr is not None and not eff_pref:
+                try:
+                    st = batch_mgr.get_state()
+                    st_pref = str(st.get("dkcb_prefix") or "").strip().upper()
+                    if st_pref:
+                        eff_pref = st_pref
+                except Exception:
+                    _LOG.debug("Bỏ qua lỗi đọc batch_mgr", exc_info=True)
+            alloc = self._allocate_dkcb_in_conn(
+                conn,
+                copy_count=cnt,
+                prefix=eff_pref,
+                digit_width=digit_width,
+                book_id=None,
+            )
+        collected = list(alloc.get("dkcb_list") or [])
+        first = alloc.get("dkcb_first") or ""
+        next_seq = int(alloc.get("next_dkcb_seq") or 1)
+        parsed_c = [parse_dkcb_code(c) for c in collected]
+        is_contiguous = (
+            len(collected) == cnt
+            and all(p is not None for p in parsed_c)
+            and all(
+                p[0] == parsed_c[0][0] and p[2] == parsed_c[0][2] and p[1] == parsed_c[0][1] + idx
+                for idx, p in enumerate(parsed_c)
+            )
+        )
+        if is_contiguous and parsed_c[0]:
+            p0 = parsed_c[0]
+            dk_range = (
+                f"({p0[1]:0{p0[2]}d}-{p0[1] + cnt - 1:0{p0[2]}d})"
+                if cnt > 1
+                else f"({p0[1]:0{p0[2]}d})"
+            )
+        else:
+            dk_range = format_dkcb_segments(collected)
+        return {
+            "dkcb_prefix": alloc.get("dkcb_prefix") or eff_pref or "GK",
+            "start_seq": alloc.get("start_seq") or 1,
+            "dkcb_first": first,
+            "dkcb_range": dk_range,
+            "dkcb_list": collected,
+            "next_dkcb_seq": next_seq,
+        }
+
+    def find_book_by_isbn(self, isbn: str, *, conn: sqlite3.Connection | None = None) -> dict | None:
+        """Tìm đầu sách theo ISBN đã chuẩn hóa (loại trừ `seed_cover`)."""
+        n = normalize_isbn(isbn)
+        if not n:
+            return None
+        sql = (
+            "SELECT * FROM books "
+            "WHERE REPLACE(REPLACE(REPLACE(UPPER(COALESCE(isbn, '')), '-', ''), ' ', ''), '.', '') = ? "
+            "AND COALESCE(source, '') != 'seed_cover' ORDER BY id ASC LIMIT 1"
+        )
+        if conn is not None:
+            row = conn.execute(sql, (n,)).fetchone()
+            return dict(row) if row else None
+        with self.transaction() as c:
+            row = c.execute(sql, (n,)).fetchone()
+            return dict(row) if row else None
+
+    def find_book_by_edition_key(
+        self,
+        data: dict,
+        *,
+        conn: sqlite3.Connection | None = None,
+        match_partial_meta: bool = False,
+    ) -> dict | None:
+        """Tìm đầu sách trùng ấn bản theo edition_key / (normalized_title, author, publisher, publish_year, grade, volume, curriculum)."""
+        if not isinstance(data, dict):
+            return None
+        slims = _extract_slims_dict(data.get("slims_json") or data.get("slims_record"))
+        title = str(data.get("title") or slims.get("Nhan đề (Tên sách)") or "").strip()
+        nt = normalize_text(title)
+        if not nt:
+            return None
+        author = str(data.get("author") or slims.get("Tác giả chính") or slims.get("Đồng tác giả") or "").strip()
+        publisher = str(data.get("publisher") or slims.get("Nhà XB") or "").strip()
+        na = normalize_text(author)
+        npub = normalize_text(publisher)
+        pub_year = _safe_int(data.get("publish_year") or slims.get("Năm XB"), None)
+        grade = str(data.get("grade") or "").strip()
+        volume = normalize_text(data.get("volume") or slims.get("Tập") or "")
+        curriculum = normalize_text(data.get("curriculum") or data.get("series") or slims.get("Tùng Thư") or "")
+        q_isbn = normalize_isbn(data.get("isbn"))
+        q_phash = str(data.get("cover_phash") or "").strip()
+        ed_key = f"{nt}|{na}|{npub}"
+
+        sql = (
+            "SELECT * FROM books WHERE (edition_key = ? OR normalized_title = ?) "
+            "AND COALESCE(source, '') != 'seed_cover' ORDER BY id ASC"
+        )
+        if conn is not None:
+            rows = conn.execute(sql, (ed_key, nt)).fetchall()
+        else:
+            with self.transaction() as c:
+                rows = c.execute(sql, (ed_key, nt)).fetchall()
+
+        for row in rows:
+            c = dict(row)
+            if normalize_text(c.get("title") or "") != nt:
+                continue
+            ca = normalize_text(c.get("author") or "")
+            cp = normalize_text(c.get("publisher") or "")
+            if match_partial_meta:
+                if na and ca and na != ca and (na not in ca and ca not in na):
+                    continue
+                if npub and cp and npub != cp and (npub not in cp and cp not in npub):
+                    continue
+            else:
+                if na != ca or npub != cp:
+                    continue
+            c_isbn = normalize_isbn(c.get("isbn"))
+            if q_isbn and c_isbn and c_isbn != q_isbn:
+                continue
+            c_phash = str(c.get("cover_phash") or "").strip()
+            if q_phash and c_phash and bcc.phash_distance(q_phash, c_phash) > 18:
+                continue
+            c_slims = _extract_slims_dict(c.get("slims_json"))
+            c_year = _safe_int(c.get("publish_year") or c_slims.get("Năm XB"), None)
+            if pub_year is not None and c_year is not None and int(pub_year) != int(c_year):
+                continue
+            c_grade = str(c.get("grade") or "").strip()
+            if grade and grade != "Khác" and c_grade and c_grade != "Khác" and grade != c_grade:
+                continue
+            c_vol = normalize_text(c_slims.get("Tập") or "")
+            c_curr = normalize_text(c_slims.get("Tùng Thư") or "")
+            if volume and c_vol and volume != c_vol:
+                continue
+            if curriculum and c_curr and curriculum != c_curr:
+                continue
+            return c
+        return None
+
+    def create_book(self, data: dict, *, conn: sqlite3.Connection | None = None) -> dict:
         title = str(data.get("title") or "").strip()
         if not title:
             raise ValueError("Tên sách (title) không được để trống")
-        isbn = str(data.get("isbn") or "").strip() or None
+        raw_isbn = str(data.get("isbn") or "").strip() or None
+        isbn_clean = normalize_isbn(raw_isbn) if raw_isbn else ""
+        isbn = isbn_clean or raw_isbn
         total_copies = max(0, _safe_int(data.get("total_copies"), 1))
         avail_copies = data.get("available_copies")
         avail_copies = total_copies if avail_copies in (None, "") else max(0, min(total_copies, _safe_int(avail_copies, total_copies)))
@@ -1002,6 +1629,7 @@ class LibraryDB:
         if isinstance(kt, list):
             kt = " | ".join(str(x).strip() for x in kt if str(x).strip())
         raw_slims = data.get("slims_json")
+        slims_dict = _extract_slims_dict(raw_slims)
         if isinstance(raw_slims, dict):
             slims_json_str = json.dumps(raw_slims, ensure_ascii=False)
         elif isinstance(raw_slims, str) and raw_slims.strip():
@@ -1009,6 +1637,10 @@ class LibraryDB:
         else:
             slims_json_str = "{}"
         ts = now_str()
+        source_val = str(data.get("source") or "manual").strip()
+        author_str = str(data.get("author") or "").strip()
+        publisher_str = str(data.get("publisher") or "").strip()
+        edition_key = isbn or f"{normalize_text(title)}|{normalize_text(author_str)}|{normalize_text(publisher_str)}"
 
         shelf_loc = str(data.get("shelf_location") or "").strip()
         if not shelf_loc:
@@ -1019,23 +1651,31 @@ class LibraryDB:
                 category=str(data.get("category") or "").strip(),
             )["label"]
 
-        with self.transaction() as conn:
-            cur = conn.execute(
+        def _insert(c: sqlite3.Connection):
+            if isbn_clean:
+                row_dup = c.execute(
+                    "SELECT id FROM books WHERE REPLACE(REPLACE(REPLACE(UPPER(COALESCE(isbn, '')), '-', ''), ' ', ''), '.', '') = ? LIMIT 1",
+                    (isbn_clean,),
+                ).fetchone()
+                if row_dup:
+                    raise sqlite3.IntegrityError("UNIQUE constraint failed: books.isbn")
+            cur = c.execute(
                 """
                 INSERT INTO books(
-                    isbn, title, normalized_title, author, publisher, publish_year,
+                    isbn, edition_key, title, normalized_title, author, publisher, publish_year,
                     subject, grade, category, price_vnd, currency, default_bin,
                     ppdvn_verified, source, total_copies, available_copies,
                     condition_summary, cover_image, description, page_count,
                     language, target_audience, key_topics, notes, slims_json, shelf_location, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     isbn,
+                    edition_key,
                     title,
                     normalize_text(title),
-                    str(data.get("author") or "").strip(),
-                    str(data.get("publisher") or "").strip(),
+                    author_str,
+                    publisher_str,
                     pub_year,
                     str(data.get("subject") or "Khác & Truyện").strip(),
                     str(data.get("grade") or "Khác").strip(),
@@ -1044,7 +1684,7 @@ class LibraryDB:
                     str(data.get("currency") or "VND").strip(),
                     _clean_bin(data.get("default_bin"), "PASS"),
                     1 if data.get("ppdvn_verified") else 0,
-                    str(data.get("source") or "manual").strip(),
+                    source_val,
                     total_copies,
                     avail_copies,
                     str(data.get("condition_summary") or "Tốt").strip(),
@@ -1062,60 +1702,130 @@ class LibraryDB:
                 ),
             )
             new_id = cur.lastrowid
-            self._sync_book_fts_conn(conn, new_id)
-            row = conn.execute("SELECT * FROM books WHERE id = ?", (new_id,)).fetchone()
-        self.log_event("INFO", "DB", "BOOK_CREATED", f"Thêm đầu sách: {title}", {"book_id": new_id, "isbn": isbn})
-        self._sync_book_subject_inventory(row["subject"], row["grade"])
+            if source_val != "seed_cover" and (total_copies > 0 or slims_dict):
+                synced_slims, book_codes, _ = self._sync_book_dkcb_conn(
+                    c,
+                    int(new_id),
+                    total_copies,
+                    slims_dict,
+                    allocate_missing=True,
+                    ensure_dkcb=bool(data.get("ensure_dkcb", True)),
+                    ts=ts,
+                )
+                if book_codes or synced_slims != slims_dict:
+                    c.execute(
+                        "UPDATE books SET slims_json = ? WHERE id = ?",
+                        (json.dumps(synced_slims, ensure_ascii=False), int(new_id)),
+                    )
+            self._sync_book_fts_conn(c, new_id)
+            return c.execute("SELECT * FROM books WHERE id = ?", (new_id,)).fetchone()
+
+        if conn is not None:
+            row = _insert(conn)
+        else:
+            with self.transaction(immediate=True) as c:
+                row = _insert(c)
+        self.log_event("INFO", "DB", "BOOK_CREATED", f"Thêm đầu sách: {title}", {"book_id": row["id"], "isbn": isbn})
+        self._sync_book_subject_inventory(row["subject"], row["grade"], conn=conn)
         return dict(row)
 
-    def _sync_book_subject_inventory(self, subject: str, grade: str):
+    def _sync_book_subject_inventory(self, subject: str, grade: str, *, conn: sqlite3.Connection | None = None):
         """Đồng bộ tổng số bản trong bảng `books` sang bảng kiểm kê `inventory` (12 môn x 3 khối)."""
         subj = str(subject or "").strip()
         gr = str(grade or "").strip()
         if subj not in DEFAULT_SUBJECTS or gr not in DEFAULT_GRADES:
             return
-        with self.transaction() as conn:
-            book_sum = conn.execute(
-                "SELECT COALESCE(SUM(total_copies), 0) FROM books WHERE subject = ? AND grade = ?",
+
+        def _sync(c: sqlite3.Connection):
+            book_sum = c.execute(
+                "SELECT COALESCE(SUM(total_copies), 0) FROM books "
+                "WHERE subject = ? AND grade = ? AND COALESCE(source, '') != 'seed_cover'",
                 (subj, gr),
             ).fetchone()[0]
-            cur = conn.execute(
+            cur = c.execute(
                 "SELECT quantity FROM inventory WHERE subject = ? AND grade = ?",
                 (subj, gr),
             ).fetchone()
             inv_q = int(cur["quantity"]) if cur else 0
             if int(book_sum) > inv_q:
-                conn.execute(
+                c.execute(
                     "UPDATE inventory SET quantity = ?, updated_at = ? WHERE subject = ? AND grade = ?",
                     (int(book_sum), now_str(), subj, gr),
                 )
+
+        if conn is not None:
+            _sync(conn)
+        else:
+            with self.transaction() as c:
+                _sync(c)
         self._mirror_inventory_json()
 
-    def update_book(self, book_id: int, data: dict) -> dict | None:
-        existing = self.get_book(book_id)
-        if not existing:
-            return None
-        title = str(data.get("title", existing["title"]) or "").strip()
-        if not title:
-            raise ValueError("Tên sách (title) không được để trống")
-        isbn_val = data.get("isbn", existing["isbn"])
-        isbn = re.sub(r"[^0-9Xx]", "", str(isbn_val or "").strip()).upper() or None
-        if isbn is None and existing.get("isbn"):
-            isbn = str(existing["isbn"]).strip() or None
-        total_copies = max(0, _safe_int(data.get("total_copies", existing["total_copies"]), existing["total_copies"]))
-        avail_copies = max(0, min(total_copies, _safe_int(data.get("available_copies", existing["available_copies"]), existing["available_copies"])))
-        price_vnd = _safe_int(data.get("price_vnd", existing["price_vnd"]), None)
-        pub_year = _safe_int(data.get("publish_year", existing["publish_year"]), None)
-        page_count = _safe_int(data.get("page_count", existing.get("page_count")), None)
-        kt = data.get("key_topics", existing.get("key_topics", ""))
-        if isinstance(kt, list):
-            kt = " | ".join(str(x).strip() for x in kt if str(x).strip())
+    def update_book(self, book_id: int, data: dict, *, conn: sqlite3.Connection | None = None) -> dict | None:
+        def _apply(c: sqlite3.Connection):
+            row = c.execute("SELECT * FROM books WHERE id = ?", (int(book_id),)).fetchone()
+            if not row:
+                return None
+            existing = dict(row)
+            title = str(data.get("title", existing["title"]) or "").strip()
+            if not title:
+                raise ValueError("Tên sách (title) không được để trống")
+            if "isbn" in data:
+                raw_isbn = str(data.get("isbn") or "").strip()
+                isbn = normalize_isbn(raw_isbn) or None
+            else:
+                isbn = existing.get("isbn") or None
+            author = str(data.get("author", existing["author"]) or "").strip()
+            publisher = str(data.get("publisher", existing["publisher"]) or "").strip()
+            edition_key = isbn or f"{normalize_text(title)}|{normalize_text(author)}|{normalize_text(publisher)}"
+            old_total = max(0, int(existing["total_copies"] or 0))
+            total_copies = max(0, _safe_int(data.get("total_copies", existing["total_copies"]), existing["total_copies"]))
+            if "available_copies" in data and data.get("available_copies") not in (None, ""):
+                avail_copies = max(0, min(total_copies, _safe_int(data.get("available_copies"), existing["available_copies"])))
+            else:
+                delta_copies = total_copies - old_total
+                base_avail = int(existing["available_copies"] or 0)
+                avail_copies = max(0, min(total_copies, base_avail + max(0, delta_copies)))
+            price_vnd = _safe_int(data.get("price_vnd", existing["price_vnd"]), None)
+            pub_year = _safe_int(data.get("publish_year", existing["publish_year"]), None)
+            page_count = _safe_int(data.get("page_count", existing.get("page_count")), None)
+            kt = data.get("key_topics", existing.get("key_topics", ""))
+            if isinstance(kt, list):
+                kt = " | ".join(str(x).strip() for x in kt if str(x).strip())
 
-        with self.transaction() as conn:
-            conn.execute(
+            existing_slims = _extract_slims_dict(existing.get("slims_json"))
+            if "slims_json" in data:
+                incoming_slims = _extract_slims_dict(data.get("slims_json"))
+                slims_obj = {**existing_slims, **incoming_slims}
+            else:
+                slims_obj = dict(existing_slims)
+
+            ts_now = now_str()
+            if str(existing.get("source") or "") != "seed_cover":
+                slims_obj, book_codes, _ = self._sync_book_dkcb_conn(
+                    c,
+                    int(book_id),
+                    total_copies,
+                    slims_obj,
+                    existing_slims_obj=existing_slims,
+                    allocate_missing=True,
+                    ensure_dkcb=bool(data.get("ensure_dkcb", True)),
+                    ts=ts_now,
+                )
+            else:
+                book_codes = []
+
+            if slims_obj or book_codes:
+                slims_json_out = json.dumps(slims_obj, ensure_ascii=False)
+            elif "slims_json" in data:
+                raw_sj = data.get("slims_json")
+                slims_json_out = json.dumps(raw_sj, ensure_ascii=False) if isinstance(raw_sj, (dict, list)) else str(raw_sj or "{}")
+            else:
+                slims_json_out = str(existing.get("slims_json", "{}") or "{}")
+
+            c.execute(
                 """
                 UPDATE books SET
-                    isbn=?, title=?, normalized_title=?, author=?, publisher=?, publish_year=?,
+                    isbn=?, edition_key=?, title=?, normalized_title=?, author=?, publisher=?, publish_year=?,
                     subject=?, grade=?, category=?, price_vnd=?, currency=?, default_bin=?,
                     ppdvn_verified=?, total_copies=?, available_copies=?, condition_summary=?,
                     description=?, page_count=?, language=?, target_audience=?, key_topics=?,
@@ -1124,10 +1834,11 @@ class LibraryDB:
                 """,
                 (
                     isbn,
+                    edition_key,
                     title,
                     normalize_text(title),
-                    str(data.get("author", existing["author"]) or "").strip(),
-                    str(data.get("publisher", existing["publisher"]) or "").strip(),
+                    author,
+                    publisher,
                     pub_year,
                     str(data.get("subject", existing["subject"]) or "Khác & Truyện").strip(),
                     str(data.get("grade", existing["grade"]) or "Khác").strip(),
@@ -1146,18 +1857,256 @@ class LibraryDB:
                     str(kt or "").strip(),
                     str(data.get("notes", existing["notes"]) or "").strip(),
                     str(data.get("shelf_location", existing.get("shelf_location", "")) or "").strip(),
-                    (json.dumps(data.get("slims_json"), ensure_ascii=False)
-                     if isinstance(data.get("slims_json"), (dict, list))
-                     else str(data.get("slims_json", existing.get("slims_json", "{}")) or "{}")),
-                    now_str(),
+                    slims_json_out,
+                    ts_now,
                     int(book_id),
                 ),
             )
-            self._sync_book_fts_conn(conn, int(book_id))
-            row = conn.execute("SELECT * FROM books WHERE id = ?", (int(book_id),)).fetchone()
-        self.log_event("INFO", "DB", "BOOK_UPDATED", f"Cập nhật đầu sách #{book_id}: {title}")
-        self._sync_book_subject_inventory(row["subject"], row["grade"])
-        return dict(row)
+            self._sync_book_fts_conn(c, int(book_id))
+            updated_row = c.execute("SELECT * FROM books WHERE id = ?", (int(book_id),)).fetchone()
+            return dict(updated_row)
+
+        if conn is not None:
+            result = _apply(conn)
+        else:
+            with self.transaction(immediate=True) as c:
+                result = _apply(c)
+        if result is None:
+            return None
+        self.log_event("INFO", "DB", "BOOK_UPDATED", f"Cập nhật đầu sách #{book_id}: {result['title']}")
+        self._sync_book_subject_inventory(result["subject"], result["grade"], conn=conn)
+        return result
+
+    def upsert_slims_book(
+        self,
+        book_data: dict,
+        slims_record: dict | None = None,
+        *,
+        copy_count: int | None = None,
+        copy_mode: str = "preserve_or_grow",
+        dkcb_codes: list[str] | None = None,
+        save_uid: str = "",
+        source: str = "slims",
+        default_prefix: str = "",
+    ) -> dict:
+        """Dịch vụ hợp nhất lưu/gộp/cấp ĐKCB SLiMS duy nhất, chạy trọn vẹn trong 1 transaction `immediate=True`."""
+        if copy_mode not in ("add", "set", "preserve_or_grow"):
+            raise ValueError(f"copy_mode không hợp lệ: {copy_mode!r}")
+
+        in_data = dict(book_data or {})
+        slims_in = dict(slims_record) if isinstance(slims_record, dict) else _extract_slims_dict(in_data.get("slims_json"))
+        title = str(in_data.get("title") or slims_in.get("Nhan đề (Tên sách)") or "").strip()
+        if not title:
+            raise ValueError("Tên sách (title) không được để trống")
+
+        isbn_clean = normalize_isbn(in_data.get("isbn") or slims_in.get("ISBN")) or None
+        op_key = str(save_uid or in_data.get("save_uid") or "").strip()
+        explicit_codes = collect_dkcb_codes(dkcb_codes) if dkcb_codes else []
+
+        def _alloc_summary(final_sj: dict, new_codes: list[str], next_seq: int, prefix: str, *, is_new: bool, is_replay: bool) -> dict:
+            dk_first = str(final_sj.get("Mã ĐKCB") or "").strip()
+            dk_range = str(final_sj.get("Mã Đoạn") or "").strip()
+            all_codes = collect_dkcb_codes(final_sj)
+            if is_new and not is_replay and all_codes:
+                parsed_c = [parse_dkcb_code(c) for c in all_codes]
+                if (
+                    all(p is not None for p in parsed_c)
+                    and all(
+                        p[0] == parsed_c[0][0] and p[2] == parsed_c[0][2] and p[1] == parsed_c[0][1] + idx
+                        for idx, p in enumerate(parsed_c)
+                    )
+                ):
+                    p0 = parsed_c[0]
+                    cnt_c = len(all_codes)
+                    dk_range = (
+                        f"({p0[1]:0{p0[2]}d}-{p0[1] + cnt_c - 1:0{p0[2]}d})"
+                        if cnt_c > 1
+                        else f"({p0[1]:0{p0[2]}d})"
+                    )
+            return {
+                "dkcb_prefix": prefix,
+                "dkcb_first": dk_first,
+                "dkcb_range": dk_range,
+                "dkcb_list": [] if is_replay else list(new_codes),
+                "next_dkcb_seq": int(next_seq),
+            }
+
+        with self.transaction(immediate=True) as conn:
+            cur_seq, db_prefix, _ = self._ensure_dkcb_seq_conn(conn)
+            eff_prefix = str(default_prefix or "").strip().upper() or db_prefix
+
+            # 1. Idempotency qua save_uid (book_save_ops)
+            if op_key:
+                existing_op = self.get_book_by_save_op(op_key, conn=conn)
+                if existing_op:
+                    old_op_rec = _extract_slims_dict(existing_op.get("slims_json"))
+                    new_op_rec = {**old_op_rec, **slims_in}
+                    for preserve_k in ("Mã ĐKCB", "Mã Đoạn", "Mã ĐKCB bổ sung", "Số bản"):
+                        if old_op_rec.get(preserve_k) not in (None, ""):
+                            new_op_rec[preserve_k] = old_op_rec[preserve_k]
+                    upd: dict = {"title": title, "slims_json": new_op_rec}
+                    for field in ("author", "publisher", "publish_year", "price_vnd", "page_count", "shelf_location", "subject", "grade"):
+                        if field in in_data and in_data[field] not in (None, ""):
+                            upd[field] = in_data[field]
+                    existing_isbn = normalize_isbn(existing_op.get("isbn")) or None
+                    if isbn_clean:
+                        if existing_isbn and existing_isbn != isbn_clean:
+                            raise ValueError(
+                                f"ISBN conflict for save_uid {op_key!r}: existing ISBN {existing_isbn} conflicts with {isbn_clean}"
+                            )
+                        if not existing_isbn:
+                            conflict = self.find_book_by_isbn(isbn_clean, conn=conn)
+                            if conflict and int(conflict["id"]) != int(existing_op["id"]):
+                                raise ValueError(
+                                    f"ISBN conflict for save_uid {op_key!r}: ISBN {isbn_clean} already belongs to book {int(conflict['id'])}"
+                                )
+                            upd["isbn"] = isbn_clean
+                    updated = self.update_book(int(existing_op["id"]), upd, conn=conn)
+                    result_book = updated or existing_op
+                    final_sj = _extract_slims_dict(result_book.get("slims_json"))
+                    cur_seq_now, db_prefix_now, _ = self._ensure_dkcb_seq_conn(conn)
+                    return {
+                        "book": result_book,
+                        "slims_record": final_sj,
+                        "allocated": _alloc_summary(final_sj, [], cur_seq_now, db_prefix_now, is_new=False, is_replay=True),
+                        "replayed": True,
+                        "created": False,
+                    }
+
+            # 2. Tìm trùng theo ISBN rồi fallback edition_key trong cùng transaction immediate=True
+            existing = self.find_book_by_isbn(isbn_clean, conn=conn) if isbn_clean else None
+            if existing is None and not isbn_clean:
+                existing = self.find_book_by_edition_key(
+                    {**in_data, "title": title, "slims_json": slims_in},
+                    conn=conn,
+                )
+
+            target_id = int(existing["id"]) if existing is not None else None
+            for code in explicit_codes:
+                owner = conn.execute("SELECT book_id FROM dkcb_registry WHERE dkcb = ?", (code,)).fetchone()
+                if owner is not None and owner["book_id"] is not None and int(owner["book_id"]) != (target_id or -1):
+                    raise ValueError(f"Mã ĐKCB {code} đã thuộc về đầu sách khác")
+
+            if existing is not None:
+                open_n = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM loans WHERE book_id = ? AND status IN ('BORROWED', 'OVERDUE')",
+                        (target_id,),
+                    ).fetchone()[0]
+                )
+                old_total = max(0, int(existing.get("total_copies") or 0))
+                old_rec = _extract_slims_dict(existing.get("slims_json"))
+                reg_codes = [
+                    str(r["dkcb"]).strip().upper()
+                    for r in conn.execute(
+                        "SELECT dkcb FROM dkcb_registry WHERE book_id = ? ORDER BY rowid ASC",
+                        (target_id,),
+                    ).fetchall()
+                    if str(r["dkcb"] or "").strip()
+                ]
+                before_codes = collect_dkcb_codes(old_rec, reg_codes)
+
+                if copy_mode == "add":
+                    req_cnt = max(1, int(copy_count or len(explicit_codes) or 1))
+                    if explicit_codes:
+                        overlap = len(set(explicit_codes).intersection(before_codes))
+                        new_total = old_total + max(0, req_cnt - overlap)
+                    else:
+                        new_total = old_total + req_cnt
+                elif copy_mode == "set":
+                    req_cnt = max(1, int(copy_count or 1))
+                    if req_cnt < open_n:
+                        raise ValueError(
+                            f"Không thể giảm tổng số bản ({req_cnt}) xuống dưới số đang mượn ({open_n})"
+                        )
+                    new_total = req_cnt
+                else:  # preserve_or_grow
+                    req_cnt = max(1, int(copy_count or len(explicit_codes) or 1))
+                    new_total = max(old_total, req_cnt)
+                    if new_total < open_n:
+                        raise ValueError(
+                            f"Không thể giảm tổng số bản ({new_total}) xuống dưới số đang mượn ({open_n})"
+                        )
+
+                merged_rec = {**old_rec, **slims_in}
+                for key in ("Mã ĐKCB", "Mã ĐKCB bổ sung", "Mã Đoạn"):
+                    if old_rec.get(key):
+                        merged_rec[key] = old_rec[key]
+                    else:
+                        merged_rec.pop(key, None)
+                if explicit_codes:
+                    combined_in = collect_dkcb_codes(merged_rec, explicit_codes)
+                    merged_rec["Mã ĐKCB"] = combined_in[0]
+                    if len(combined_in) > 1:
+                        merged_rec["Mã ĐKCB bổ sung"] = ", ".join(combined_in[1:])
+                    merged_rec["Mã Đoạn"] = format_dkcb_segments(combined_in)
+                merged_rec["Số bản"] = new_total
+                avail_n = max(0, new_total - open_n)
+
+                upd_payload: dict = {
+                    "title": title,
+                    "total_copies": new_total,
+                    "available_copies": avail_n,
+                    "slims_json": merged_rec,
+                }
+                for field in ("author", "publisher", "publish_year", "price_vnd", "page_count", "shelf_location", "subject", "grade"):
+                    if field in in_data and in_data[field] is not None:
+                        if in_data[field] != "" or field in ("author", "publisher"):
+                            upd_payload[field] = in_data[field]
+                if isbn_clean and not normalize_isbn(existing.get("isbn")):
+                    upd_payload["isbn"] = isbn_clean
+
+                updated = self.update_book(target_id, upd_payload, conn=conn)
+                result_book = updated or existing
+                final_sj = _extract_slims_dict(result_book.get("slims_json"))
+                after_codes = collect_dkcb_codes(final_sj)
+                new_codes = [c for c in after_codes if c not in before_codes]
+                if op_key:
+                    self.link_book_save_op(op_key, target_id, conn=conn)
+                cur_seq_now, db_prefix_now, _ = self._ensure_dkcb_seq_conn(conn)
+                return {
+                    "book": result_book,
+                    "slims_record": final_sj,
+                    "allocated": _alloc_summary(final_sj, new_codes, cur_seq_now, db_prefix_now, is_new=False, is_replay=False),
+                    "replayed": False,
+                    "created": False,
+                }
+
+            # 3. Tạo mới đầu sách + cấp phát ĐKCB nguyên tử trong cùng transaction
+            req_cnt = max(1, int(copy_count or len(explicit_codes) or 1))
+            new_slims = dict(slims_in)
+            for key in ("Mã ĐKCB", "Mã ĐKCB bổ sung", "Mã Đoạn"):
+                if not explicit_codes:
+                    new_slims.pop(key, None)
+            if explicit_codes:
+                new_slims["Mã ĐKCB"] = explicit_codes[0]
+                if len(explicit_codes) > 1:
+                    new_slims["Mã ĐKCB bổ sung"] = ", ".join(explicit_codes[1:])
+                new_slims["Mã Đoạn"] = format_dkcb_segments(explicit_codes)
+            new_slims["Số bản"] = req_cnt
+
+            create_payload = {
+                **in_data,
+                "isbn": isbn_clean,
+                "title": title,
+                "total_copies": req_cnt,
+                "available_copies": req_cnt,
+                "slims_json": new_slims,
+                "source": str(in_data.get("source") or source or "slims"),
+            }
+            created = self.create_book(create_payload, conn=conn)
+            if op_key:
+                self.link_book_save_op(op_key, int(created["id"]), conn=conn)
+            final_sj = _extract_slims_dict(created.get("slims_json"))
+            after_codes = collect_dkcb_codes(final_sj)
+            cur_seq_now, db_prefix_now, _ = self._ensure_dkcb_seq_conn(conn)
+            return {
+                "book": created,
+                "slims_record": final_sj,
+                "allocated": _alloc_summary(final_sj, after_codes, cur_seq_now, eff_prefix or db_prefix_now, is_new=True, is_replay=False),
+                "replayed": False,
+                "created": True,
+            }
 
     def delete_book(self, book_id: int) -> bool:
         existing = self.get_book(book_id)
@@ -1179,6 +2128,8 @@ class LibraryDB:
                 conn.execute("DELETE FROM books_fts WHERE book_id = ?", (int(book_id),))
             except sqlite3.OperationalError:
                 _LOG.debug("Bỏ qua lỗi (%s:904)", __name__, exc_info=True)
+            conn.execute("DELETE FROM dkcb_registry WHERE book_id = ?", (int(book_id),))
+            conn.execute("DELETE FROM book_save_ops WHERE book_id = ?", (int(book_id),))
             conn.execute("DELETE FROM books WHERE id = ?", (int(book_id),))
         self.log_event("WARNING", "DB", "BOOK_DELETED", f"Xóa đầu sách #{book_id}: {existing['title']}")
         return True
@@ -1186,7 +2137,9 @@ class LibraryDB:
     # ============================ SCANS CRUD ============================
     def record_scan(self, scan: dict) -> dict:
         ts = str(scan.get("scanned_at") or scan.get("time") or now_str())
-        uid = str(scan.get("scan_uid") or scan.get("scan_id") or f"scan_{time.time_ns()}_{os.getpid()}_{uuid.uuid4().hex[:6]}")
+        uid = str(scan.get("scan_uid") or "").strip() or str(scan.get("scan_id") or "").strip()
+        if not uid:
+            uid = f"scan_{time.time_ns()}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
         ocr_text = str(scan.get("ocr_text") or scan.get("text") or "").strip()
         bin_code = _clean_scan_bin(scan.get("bin"), "PASS")
         via = str(scan.get("via") or "").strip()
@@ -1249,7 +2202,12 @@ class LibraryDB:
                 pass
         meta_json_str = json.dumps(meta_obj, ensure_ascii=False) if meta_obj else "{}"
 
-        with self.transaction() as conn:
+        with self.transaction(immediate=True) as conn:
+            tombstoned = conn.execute(
+                "SELECT 1 FROM scan_tombstones WHERE scan_uid = ?", (uid,)
+            ).fetchone()
+            if tombstoned:
+                return {}
             conn.execute(
                 """
                 INSERT OR IGNORE INTO scans(
@@ -1318,7 +2276,10 @@ class LibraryDB:
         }
 
     def verify_scan(self, scan_id: int, expected_bin: str, teach: bool = True) -> dict | None:
-        exp = _clean_bin(expected_bin)
+        raw_exp = str(expected_bin or "").strip().upper()
+        if raw_exp not in ("1R", "2R", "PASS", "1L"):
+            raise ValueError("expected_bin không hợp lệ: chỉ chấp nhận 1R, 2R hoặc PASS")
+        exp = "1R" if raw_exp == "1L" else raw_exp
         with self.transaction() as conn:
             row = conn.execute("SELECT * FROM scans WHERE id = ?", (int(scan_id),)).fetchone()
             if not row:
@@ -1355,15 +2316,16 @@ class LibraryDB:
 
     def delete_scan(self, scan_id: int) -> bool:
         with self.transaction() as conn:
-            row = conn.execute("SELECT scan_uid FROM scans WHERE id = ?", (int(scan_id),)).fetchone()
+            row = conn.execute("SELECT scan_uid, ocr_text FROM scans WHERE id = ?", (int(scan_id),)).fetchone()
             if not row:
                 return False
             uid = str(row["scan_uid"] or "").strip()
+            fp = self._scan_row_fingerprint(row["ocr_text"])
             cur = conn.execute("DELETE FROM scans WHERE id = ?", (int(scan_id),))
             if cur.rowcount > 0 and uid:
                 conn.execute(
-                    "INSERT OR REPLACE INTO scan_tombstones(scan_uid, deleted_at) VALUES (?, ?)",
-                    (uid, now_str()),
+                    "INSERT OR REPLACE INTO scan_tombstones(scan_uid, deleted_at, row_fingerprint) VALUES (?, ?, ?)",
+                    (uid, now_str(), fp),
                 )
             return cur.rowcount > 0
 
@@ -1391,26 +2353,40 @@ class LibraryDB:
             item["linked_book"] = linked_book
             return item
 
-    def get_book_by_save_op(self, op_key: str) -> dict | None:
+    def get_book_by_save_op(self, op_key: str, *, conn: sqlite3.Connection | None = None) -> dict | None:
         key = str(op_key or "").strip()
         if not key:
             return None
-        with self.transaction() as conn:
-            row = conn.execute(
-                "SELECT b.* FROM book_save_ops o JOIN books b ON b.id = o.book_id WHERE o.op_key = ?",
-                (key,),
-            ).fetchone()
+        sql = "SELECT b.* FROM book_save_ops o JOIN books b ON b.id = o.book_id WHERE o.op_key = ?"
+        if conn is not None:
+            row = conn.execute(sql, (key,)).fetchone()
+            return dict(row) if row else None
+        with self.transaction() as c:
+            row = c.execute(sql, (key,)).fetchone()
         return dict(row) if row else None
 
-    def link_book_save_op(self, op_key: str, book_id: int) -> None:
+    def link_book_save_op(self, op_key: str, book_id: int, *, conn: sqlite3.Connection | None = None) -> None:
         key = str(op_key or "").strip()
         if not key:
             return
-        with self.transaction() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO book_save_ops(op_key, book_id, created_at) VALUES (?, ?, ?)",
-                (key, int(book_id), now_str()),
+        bid = int(book_id)
+
+        def _link(c: sqlite3.Connection) -> None:
+            row = c.execute("SELECT book_id FROM book_save_ops WHERE op_key = ?", (key,)).fetchone()
+            if row is not None:
+                if int(row["book_id"]) != bid:
+                    raise ValueError(f"Không thể liên kết lại op_key {key!r} sang đầu sách khác")
+                return
+            c.execute(
+                "INSERT INTO book_save_ops(op_key, book_id, created_at) VALUES (?, ?, ?)",
+                (key, bid, now_str()),
             )
+
+        if conn is not None:
+            _link(conn)
+        else:
+            with self.transaction(immediate=True) as c:
+                _link(c)
 
     def update_scan_metadata(self, scan_id: int, metadata: dict, merge: bool = False, mark_reviewed: bool = True) -> dict | None:
         with self.transaction() as conn:
@@ -1824,18 +2800,16 @@ class LibraryDB:
                 continue
         return ""
 
-    def save_scan_as_book(self, scan_id: int, overrides: dict = None, duplicate_action: str = "auto") -> dict | None:
-        """
-        Lưu 1 lượt quét vào Danh mục Đầu sách (bảng books) với cơ chế chống trùng lặp 3 tầng:
-          - Nếu lượt quét `scan_id` đã từng liên kết `book_id` -> chỉ cập nhật thông tin, KHÔNG cộng đúp số lượng.
-          - Nếu cùng ISBN -> cùng 1 ấn bản -> cộng +1 bản (trừ khi duplicate_action='skip_copy').
-          - Nếu cùng tên sách NHƯNG KHÁC tác giả HOẶC KHÁC NXB HOẶC KHÁC bìa (pHash distance > 18)
-            -> tạo ĐẦU SÁCH / ẤN BẢN MỚI riêng biệt (không gộp nhầm 2 cuốn khác bìa/tác giả!).
-          - Nếu cùng tên + cùng tác giả/NXB + bìa giống nhau -> cộng +1 bản vào đầu sách hiện có.
-        """
+    def _save_scan_as_book_conn(
+        self,
+        conn: sqlite3.Connection,
+        scan_id: int,
+        overrides: dict = None,
+        duplicate_action: str = "auto",
+    ) -> tuple[dict | None, bool]:
         detail = self.get_scan_detail(scan_id)
         if not detail:
-            return None
+            return None, False
         meta = detail.get("metadata") or {}
         ov = overrides or {}
         title = str(ov.get("title") or meta.get("title") or detail.get("ocr_text") or "").strip()
@@ -1848,21 +2822,15 @@ class LibraryDB:
         cats = meta.get("categories") or []
         cat_str = ", ".join(cats) if isinstance(cats, list) else str(cats)
         isbn_raw = str(ov.get("isbn") or meta.get("isbn") or "").strip()
-        isbn = re.sub(r"[^0-9Xx]", "", isbn_raw).upper() or None
+        isbn = normalize_isbn(isbn_raw) or None
         img_abs = self._resolve_scan_image_abs(detail.get("image_path") or "")
         cover_phash = detail.get("cover_phash") or (bcc.compute_cover_phash(img_abs) if img_abs else "")
-
-        nt = normalize_text(title)
-        na = normalize_text(author_str)
-        npub = normalize_text(publisher_str)
-        edition_key = isbn or f"{nt}|{na}|{npub}"
 
         highlights = meta.get("cover_highlights") or []
         hl_str = " | ".join(highlights) if isinstance(highlights, list) else str(highlights)
 
         payload = {
             "title": title,
-            "isbn": isbn,
             "author": author_str,
             "publisher": publisher_str,
             "publish_year": ov.get("publish_year") or meta.get("publish_year"),
@@ -1884,51 +2852,44 @@ class LibraryDB:
             "target_audience": meta.get("target_audience") or "",
             "key_topics": meta.get("key_topics") or [],
             "notes": meta.get("registration_no") and f"Số ĐKXB: {meta.get('registration_no')}" or "",
+            "cover_phash": cover_phash,
         }
+        if isbn is not None:
+            payload["isbn"] = isbn
+        elif "isbn" in ov:
+            payload["isbn"] = None
 
         # Trường hợp 1: Chính lượt quét này đã được lưu trước đó -> chỉ cập nhật thông tin, không cộng đúp!
         if detail.get("book_id") and duplicate_action != "new_edition":
-            existing_self = self.get_book(detail["book_id"])
+            existing_self = self.get_book(detail["book_id"], conn=conn)
             if existing_self:
+                meta_author = ", ".join(authors) if isinstance(authors, list) else str(authors or "")
+                if not str(ov.get("author") or "").strip() and not str(meta_author).strip():
+                    payload["author"] = str(existing_self.get("author") or "")
+                if not str(ov.get("publisher") or "").strip() and not str(meta.get("publisher") or "").strip():
+                    payload["publisher"] = str(existing_self.get("publisher") or "")
+                if not str(ov.get("isbn") or "").strip() and not str(meta.get("isbn") or "").strip():
+                    payload["isbn"] = existing_self.get("isbn")
                 payload["total_copies"] = existing_self["total_copies"]
                 payload["available_copies"] = existing_self["available_copies"]
-                book = self.update_book(existing_self["id"], payload)
-                with self.transaction() as conn:
-                    conn.execute(
-                        "UPDATE books SET edition_key=?, cover_phash=?, subtitle=?, cover_highlights=? WHERE id=?",
-                        (edition_key, cover_phash, str(meta.get("subtitle") or meta.get("edition_series") or ""), hl_str, book["id"]),
-                    )
-                return self.get_book(book["id"])
+                book = self.update_book(existing_self["id"], payload, conn=conn)
+                conn.execute(
+                    "UPDATE books SET cover_phash=?, subtitle=?, cover_highlights=? WHERE id=?",
+                    (cover_phash, str(meta.get("subtitle") or meta.get("edition_series") or ""), hl_str, book["id"]),
+                )
+                return self.get_book(book["id"], conn=conn), False
 
-        # Trường hợp 2: Kiểm tra trùng ấn bản hay khác ấn bản (cùng tên nhưng khác tác giả/NXB/bìa)
+        # Trường hợp 2: Kiểm tra trùng ấn bản qua find_book_by_isbn -> find_book_by_edition_key trong cùng transaction
         matched_book = None
         if duplicate_action != "new_edition":
-            with self.transaction() as conn:
-                if isbn:
-                    row = conn.execute("SELECT * FROM books WHERE isbn = ? LIMIT 1", (isbn,)).fetchone()
-                    if row:
-                        matched_book = dict(row)
-                if matched_book is None:
-                    cands = [dict(r) for r in conn.execute("SELECT * FROM books WHERE normalized_title = ?", (nt,)).fetchall()]
-                    for c in cands:
-                        ca = normalize_text(c.get("author", ""))
-                        cp = normalize_text(c.get("publisher", ""))
-                        # Nếu cả 2 đều có tác giả và KHÁC nhau -> 2 cuốn sách khác tác giả -> KHÔNG gộp!
-                        if na and ca and na != ca and (na not in ca and ca not in na):
-                            continue
-                        # Nếu cả 2 đều có NXB và KHÁC nhau -> 2 ấn bản khác NXB -> KHÔNG gộp!
-                        if npub and cp and npub != cp and (npub not in cp and cp not in npub):
-                            continue
-                        # Không gộp hai ấn bản có ISBN hợp lệ khác nhau
-                        c_isbn = re.sub(r"[^0-9Xx]", "", str(c.get("isbn") or "").strip()).upper()
-                        if isbn and c_isbn and c_isbn != isbn:
-                            continue
-                        # Nếu cả 2 đều có pHash ảnh bìa và khoảng cách Hamming > 18 -> KHÁC bìa -> KHÔNG gộp!
-                        c_phash = c.get("cover_phash") or ""
-                        if cover_phash and c_phash and bcc.phash_distance(cover_phash, c_phash) > 18:
-                            continue
-                        matched_book = c
-                        break
+            if isbn:
+                matched_book = self.find_book_by_isbn(isbn, conn=conn)
+            if matched_book is None:
+                matched_book = self.find_book_by_edition_key(
+                    payload,
+                    conn=conn,
+                    match_partial_meta=True,
+                )
 
         if matched_book is not None:
             if duplicate_action == "skip_copy":
@@ -1937,20 +2898,34 @@ class LibraryDB:
             else:
                 payload["total_copies"] = int(matched_book["total_copies"]) + 1
                 payload["available_copies"] = int(matched_book["available_copies"]) + 1
-            book = self.update_book(matched_book["id"], payload)
+            book = self.update_book(matched_book["id"], payload, conn=conn)
+            was_created = False
         else:
-            book = self.create_book(payload)
+            book = self.create_book(payload, conn=conn)
+            was_created = True
 
-        with self.transaction() as conn:
-            conn.execute(
-                "UPDATE books SET edition_key=?, cover_phash=?, subtitle=?, cover_highlights=? WHERE id=?",
-                (edition_key, cover_phash, str(meta.get("subtitle") or meta.get("edition_series") or ""), hl_str, book["id"]),
-            )
-            conn.execute(
-                "UPDATE scans SET book_id = ?, cover_phash = ? WHERE id = ?",
-                (book["id"], cover_phash, int(scan_id)),
-            )
-        return self.get_book(book["id"])
+        conn.execute(
+            "UPDATE books SET cover_phash=?, subtitle=?, cover_highlights=? WHERE id=?",
+            (cover_phash, str(meta.get("subtitle") or meta.get("edition_series") or ""), hl_str, book["id"]),
+        )
+        conn.execute(
+            "UPDATE scans SET book_id = ?, cover_phash = ? WHERE id = ?",
+            (book["id"], cover_phash, int(scan_id)),
+        )
+        return self.get_book(book["id"], conn=conn), was_created
+
+    def save_scan_as_book(self, scan_id: int, overrides: dict = None, duplicate_action: str = "auto") -> dict | None:
+        """
+        Lưu 1 lượt quét vào Danh mục Đầu sách (bảng books) với cơ chế chống trùng lặp 3 tầng:
+          - Nếu lượt quét `scan_id` đã từng liên kết `book_id` -> chỉ cập nhật thông tin, KHÔNG cộng đúp số lượng.
+          - Nếu cùng ISBN -> cùng 1 ấn bản -> cộng +1 bản (trừ khi duplicate_action='skip_copy').
+          - Nếu cùng tên sách NHƯNG KHÁC tác giả HOẶC KHÁC NXB HOẶC KHÁC bìa (pHash distance > 18)
+            -> tạo ĐẦU SÁCH / ẤN BẢN MỚI riêng biệt (không gộp nhầm 2 cuốn khác bìa/tác giả!).
+          - Nếu cùng tên + cùng tác giả/NXB + bìa giống nhau -> cộng +1 bản vào đầu sách hiện có.
+        """
+        with self.transaction(immediate=True) as conn:
+            book, _ = self._save_scan_as_book_conn(conn, scan_id, overrides=overrides, duplicate_action=duplicate_action)
+            return book
 
     def import_scans_to_books(self) -> dict:
         """Tự động đưa toàn bộ các lượt quét sách hợp lệ chưa lưu sang Danh mục Đầu sách (có chống trùng lặp thông minh)."""
@@ -1975,15 +2950,17 @@ class LibraryDB:
             if not nt or len(nt) < 3 or "khong phai sach" in nt:
                 skipped += 1
                 continue
-            before_cnt = self.health_check()["counts"]["books"]
             try:
-                self.save_scan_as_book(r["id"])
-                after_cnt = self.health_check()["counts"]["books"]
-                if after_cnt > before_cnt:
+                with self.transaction(immediate=True) as conn:
+                    book, was_created = self._save_scan_as_book_conn(conn, r["id"])
+                if not book:
+                    skipped += 1
+                elif was_created:
                     imported += 1
                 else:
                     merged += 1
-            except Exception:
+            except Exception as exc:
+                _LOG.warning("Không thể nhập lượt quét #%s sang books: %s", r.get("id"), exc, exc_info=True)
                 skipped += 1
         return {"created_titles": imported, "merged_copies": merged, "skipped": skipped}
 
@@ -2037,14 +3014,16 @@ class LibraryDB:
 
     def _mirror_inventory_json(self):
         """Đồng bộ ngược ra inventory.json để app desktop và dashboard luôn nhất quán."""
+        stack = getattr(self._local, "tx_stack", None)
+        if stack:
+            stack[-1]["pending_inventory_mirror"] = True
+            return
         try:
             inv_path = os.path.join(self.base_dir, "inventory.json")
             mat = self.get_inventory_matrix()
             out = {r["subject"]: {"10": r["g10"], "11": r["g11"], "12": r["g12"], "Khác": r["other"]} for r in mat}
-            tmp = inv_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(out, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, inv_path)
+            from booksort.core.io_utils import atomic_write_json
+            atomic_write_json(inv_path, out, indent=2)
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:1659)", __name__, exc_info=True)
 
@@ -2091,7 +3070,7 @@ class LibraryDB:
         loan_dict["due_label"] = due_label
         return loan_dict
 
-    def list_loans(self, status: str = "", q: str = "", borrower_rfid_uid: str = "") -> list:
+    def list_loans(self, status: str = "", q: str = "", borrower_rfid_uid: str = "", limit: int | None = 200) -> list:
         where = []
         params = []
         if status:
@@ -2106,6 +3085,11 @@ class LibraryDB:
             where.append("(l.borrower_name LIKE ? OR l.borrower_class LIKE ? OR l.borrower_code LIKE ? OR l.borrower_rfid_uid LIKE ? OR b.title LIKE ?)")
             params.extend([ql, ql, ql, ql, ql])
         where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        limit_sql = ""
+        query_params = list(params)
+        if limit is not None:
+            limit_sql = "LIMIT ?"
+            query_params.append(max(1, int(limit)))
         today = time.strftime("%Y-%m-%d")
         with self.transaction() as conn:
             # Tự động đánh dấu quá hạn nếu due_at < hôm nay
@@ -2120,9 +3104,9 @@ class LibraryDB:
                 JOIN books b ON b.id = l.book_id
                 {where_sql}
                 ORDER BY CASE l.status WHEN 'OVERDUE' THEN 0 WHEN 'BORROWED' THEN 1 ELSE 2 END, l.id DESC
-                LIMIT 200
+                {limit_sql}
                 """,
-                params,
+                query_params,
             ).fetchall()
         return [self._annotate_loan_due(dict(r)) for r in rows]
 
@@ -2349,13 +3333,6 @@ class LibraryDB:
         if not borrower or (not book_id and not scan_id):
             raise ValueError("Cần chọn đầu sách (hoặc lượt quét) và nhập họ tên người mượn")
 
-        # Nếu chọn sách mới quét trên băng tải -> tự động lưu thành đầu sách trong kho trước khi cho mượn
-        if not book_id and scan_id:
-            promoted = self.save_scan_as_book(scan_id)
-            if not promoted:
-                raise LookupError("Không tìm thấy lượt quét sách để cho mượn")
-            book_id = promoted["id"]
-
         due_days = max(1, min(180, _safe_int(data.get("due_days"), 14)))
         borrowed_at = now_str()
         due_at = str(data.get("due_at") or "").strip() or time.strftime(
@@ -2365,17 +3342,25 @@ class LibraryDB:
         borrower_rfid_uid = re.sub(r"[^0-9A-Za-z]", "", str(data.get("borrower_rfid_uid") or "")).upper()
         borrower_code = str(data.get("borrower_code") or "").strip() or borrower_rfid_uid
 
-        with self.transaction() as conn:
+        with self.transaction(immediate=True) as conn:
+            # Nếu chọn sách mới quét trên băng tải -> tự động lưu thành đầu sách trong kho trước khi cho mượn
+            if not book_id and scan_id:
+                promoted = self.save_scan_as_book(scan_id)
+                if not promoted:
+                    raise LookupError("Không tìm thấy lượt quét sách để cho mượn")
+                book_id = promoted["id"]
             b = conn.execute("SELECT id, title, available_copies, cover_image FROM books WHERE id = ?", (book_id,)).fetchone()
             if not b:
                 raise LookupError("Không tìm thấy đầu sách")
             if int(b["available_copies"]) <= 0:
                 raise ValueError(f"Đầu sách '{b['title']}' hiện đã hết bản có sẵn trong kho")
             borrow_img = str(data.get("borrow_image") or b["cover_image"] or "").strip()
-            conn.execute(
-                "UPDATE books SET available_copies = available_copies - 1, updated_at = ? WHERE id = ?",
+            upd = conn.execute(
+                "UPDATE books SET available_copies = available_copies - 1, updated_at = ? WHERE id = ? AND available_copies > 0",
                 (borrowed_at, book_id),
             )
+            if upd.rowcount != 1:
+                raise ValueError(f"Đầu sách '{b['title']}' hiện đã hết bản có sẵn trong kho")
             cur = conn.execute(
                 """
                 INSERT INTO loans(
@@ -2454,7 +3439,7 @@ class LibraryDB:
 
     def return_loan(self, loan_id: int, condition_after: str = "Tốt", notes: str = "") -> dict | None:
         ts = now_str()
-        with self.transaction() as conn:
+        with self.transaction(immediate=True) as conn:
             loan = conn.execute("SELECT * FROM loans WHERE id = ?", (int(loan_id),)).fetchone()
             if not loan:
                 return None
@@ -2531,6 +3516,16 @@ class LibraryDB:
             )
         self._mirror_learned_json()
 
+    def retract_user_pattern(self, text, previous, mode_key):
+        key = f"{mode_key.strip().lower()}::{_compact_pattern_key(text)}"
+        with self.transaction() as conn:
+            changed = conn.execute(
+                "DELETE FROM learned_patterns WHERE pattern_key=? AND target_bin=? AND source='user'",
+                (key, previous),
+            ).rowcount
+        if changed:
+            self._mirror_learned_json()
+
     def delete_learned(self, pattern_id: int) -> bool:
         with self.transaction() as conn:
             cur = conn.execute("DELETE FROM learned_patterns WHERE id = ?", (int(pattern_id),))
@@ -2590,47 +3585,134 @@ class LibraryDB:
             (file_key, float(mtime), int(size), ts),
         )
 
+    @staticmethod
+    def _scan_row_fingerprint(ocr_text: str) -> str:
+        norm = str(ocr_text or "").strip()
+        return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _csv_row_uid_suffix(row: dict) -> str:
+        payload = json.dumps(sorted(row.items()), ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
     def sync_legacy_files(self, force: bool = False) -> dict:
         """Đồng bộ an toàn từ scan_log.csv, inventory.json, learned_books.json, book_metadata_cache.json, debug_errors.log."""
         imported = {"scans": 0, "books": 0, "inventory": 0, "learned": 0, "events": 0}
         ts = now_str()
 
-        # 1. scan_log.csv -> scans
-        csv_path = os.path.join(self.base_dir, "scan_log.csv")
-        if os.path.isfile(csv_path):
+        # 1. scan_log.csv.1 then scan_log.csv -> scans (each file independently tracked)
+        scan_log_path = os.path.join(self.base_dir, "scan_log.csv")
+        for file_key, csv_path in (
+            ("scan_log.csv.1", scan_log_path + ".1"),
+            ("scan_log.csv", scan_log_path),
+        ):
+            if not os.path.isfile(csv_path):
+                continue
             try:
                 with self.transaction() as conn:
-                    changed, mtime, size = self._file_changed_since_sync(conn, "scan_log.csv", csv_path, force=force)
-                if changed:
-                    with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as f:
-                        rows = list(csv.DictReader(f))
-                    with self.transaction() as conn:
+                    changed, mtime, size = self._file_changed_since_sync(conn, file_key, csv_path, force=force)
+                if not changed:
+                    continue
+                rows = None
+                try:
+                    with open(csv_path, "r", encoding="utf-8-sig", errors="strict", newline="") as f:
+                        parsed_rows = list(csv.reader(f, strict=True))
+                except UnicodeDecodeError:
+                    _LOG.warning("Bỏ qua %s: lỗi mã hóa UTF-8", file_key)
+                except csv.Error:
+                    _LOG.warning("Bỏ qua %s: lỗi định dạng CSV", file_key)
+                else:
+                    if not parsed_rows or not parsed_rows[0]:
+                        _LOG.warning("Bỏ qua %s: thiếu dòng tiêu đề", file_key)
+                    else:
+                        norm_header = []
+                        seen_headers = set()
+                        header_ok = True
+                        for col in parsed_rows[0]:
+                            key = str(col).strip().lower()
+                            if not key or key in seen_headers:
+                                header_ok = False
+                                break
+                            seen_headers.add(key)
+                            norm_header.append(key)
+                        if not header_ok:
+                            _LOG.warning("Bỏ qua %s: tiêu đề trống hoặc trùng lặp", file_key)
+                        elif not (seen_headers & {"scan_id", "scan_uid", "ocr_text", "bin"}):
+                            _LOG.warning("Bỏ qua %s: thiếu cột nhận dạng hoặc nội dung scan", file_key)
+                        else:
+                            width = len(norm_header)
+                            rows = []
+                            row_ok = True
+                            for row in parsed_rows[1:]:
+                                if not row or all(str(cell).strip() == "" for cell in row):
+                                    continue
+                                if len(row) != width:
+                                    _LOG.warning("Bỏ qua %s: số cột dòng không khớp tiêu đề", file_key)
+                                    row_ok = False
+                                    break
+                                rows.append(dict(zip(norm_header, row)))
+                            if not row_ok:
+                                rows = None
+                if rows is not None:
+                    added = 0
+                    with self.transaction(immediate=True) as conn:
                         tombstones = {
                             str(tr["scan_uid"] or "").strip()
                             for tr in conn.execute("SELECT scan_uid FROM scan_tombstones").fetchall()
                         }
                         for idx, r in enumerate(rows, 1):
-                            uid = (r.get("scan_uid") or r.get("scan_id") or f"csv_{idx}_{r.get('time', '')}").strip()
-                            if uid in tombstones:
-                                continue
+                            explicit_uid = str(r.get("scan_uid") or "").strip() or str(r.get("scan_id") or "").strip()
                             conf = _safe_float(r.get("ocr_conf"), 0.0)
                             if conf > 1.0:
                                 conf /= 100.0
                             via_v = (r.get("via") or "").strip()
                             lat_v = max(0, _safe_int(r.get("t_cmd_ms") or r.get("t_ocr_ms"), 0))
                             tel = build_scan_telemetry({"via": via_v, "latency_ms": lat_v})
+                            mode_v = str(r.get("mode_key") or "").strip() or "mode1"
+                            engine_v = str(r.get("engine") or "").strip() or "hybrid"
+                            row_time = (r.get("time") or ts).strip()
+                            row_text = (r.get("ocr_text") or "").strip()
+                            row_bin = _clean_scan_bin(r.get("bin"), "PASS")
+                            if explicit_uid:
+                                uid = explicit_uid
+                            else:
+                                base_uid = str(f"csv_{idx}_{r.get('time', '')}").strip()
+                                existing = conn.execute(
+                                    "SELECT ocr_text FROM scans WHERE scan_uid = ?",
+                                    (base_uid,),
+                                ).fetchone()
+                                if existing is not None:
+                                    if str(existing["ocr_text"] or "").strip() == row_text:
+                                        uid = base_uid
+                                    else:
+                                        uid = f"{base_uid}_{self._csv_row_uid_suffix(r)}"
+                                elif base_uid in tombstones:
+                                    tomb_row = conn.execute(
+                                        "SELECT row_fingerprint FROM scan_tombstones WHERE scan_uid = ?",
+                                        (base_uid,),
+                                    ).fetchone()
+                                    tomb_fp = str((tomb_row["row_fingerprint"] if tomb_row else "") or "").strip()
+                                    if not tomb_fp or tomb_fp == self._scan_row_fingerprint(row_text):
+                                        uid = base_uid
+                                    else:
+                                        uid = f"{base_uid}_{self._csv_row_uid_suffix(r)}"
+                                else:
+                                    uid = base_uid
+                            if uid in tombstones:
+                                continue
                             cur = conn.execute(
                                 """
                                 INSERT OR IGNORE INTO scans(
                                     scan_uid, scanned_at, ocr_text, bin, via, ai_note,
-                                    ocr_conf, latency_ms, image_path, tier_hit, t0_ms, t1_ms, t2_ms
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    ocr_conf, latency_ms, image_path, tier_hit, t0_ms, t1_ms, t2_ms,
+                                    mode_key, engine
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                 """,
                                 (
                                     uid,
-                                    (r.get("time") or ts).strip(),
-                                    (r.get("ocr_text") or "").strip(),
-                                    _clean_scan_bin(r.get("bin"), "PASS"),
+                                    row_time,
+                                    row_text,
+                                    row_bin,
                                     via_v,
                                     (r.get("ai_note") or "").strip(),
                                     round(conf, 4),
@@ -2640,12 +3722,15 @@ class LibraryDB:
                                     tel["t0_ms"],
                                     tel["t1_ms"],
                                     tel["t2_ms"],
+                                    mode_v,
+                                    engine_v,
                                 ),
                             )
-                            imported["scans"] += cur.rowcount
-                        self._mark_file_synced(conn, "scan_log.csv", mtime, size, ts)
+                            added += cur.rowcount
+                        self._mark_file_synced(conn, file_key, mtime, size, ts)
+                    imported["scans"] += added
             except Exception:
-                _LOG.debug("Bỏ qua lỗi (%s:2043)", __name__, exc_info=True)
+                _LOG.debug("Bỏ qua lỗi (%s:2078)", __name__, exc_info=True)
 
         # 2. inventory.json -> inventory (chỉ cập nhật ô có giá trị > 0 khi DB đang 0)
         inv_path = os.path.join(self.base_dir, "inventory.json")
@@ -2695,6 +3780,9 @@ class LibraryDB:
                     with self.transaction() as conn:
                         for k, v in known.items():
                             if not isinstance(v, dict):
+                                continue
+                            # Operational outcomes must never be imported as PASS labels.
+                            if str(v.get("bin", "")).strip().upper() in ("REJECT", "STOP", "EMPTY"):
                                 continue
                             txt = str(v.get("text") or k).strip()
                             raw_k = str(k)
@@ -2804,7 +3892,7 @@ class LibraryDB:
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["ID", "Tên sách", "ISBN", "Người mượn", "Lớp", "Mã thẻ", "Ngày mượn", "Hạn trả", "Ngày trả", "Trạng thái", "Tình trạng khi mượn", "Tình trạng khi trả", "Ghi chú"])
-        for r in self.list_loans():
+        for r in self.list_loans(limit=None):
             w.writerow([self._csv_safe_cell(x) for x in [
                 r["id"], r["book_title"], r["book_isbn"] or "", r["borrower_name"], r["borrower_class"],
                 r["borrower_code"], r["borrowed_at"], r["due_at"], r["returned_at"] or "",
@@ -2836,8 +3924,8 @@ def close_shared_db():
         _SHARED_DB = None
     if db is not None:
         try:
-            with db.transaction() as conn:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn = db._connect()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:2237)", __name__, exc_info=True)
         db.close()

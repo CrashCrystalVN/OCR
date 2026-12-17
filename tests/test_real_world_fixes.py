@@ -1410,8 +1410,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         cur = [f1, 1]
         app._get_frame = lambda: (cur[0], cur[1])
         app._enqueue_trigger(t_trig=100.0)
+        item = app.trigger_q.get(timeout=2)
         cur[0], cur[1] = f2, 2
-        item = app.trigger_q.get_nowait()
         self.assertIsInstance(item, tuple)
         self.assertIs(item[1], f1)
         self.assertEqual(item[2], 1)
@@ -1549,11 +1549,11 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         core.MODES["mode3"]["bins"] = old_mode3_bins
         core.MODES["mode3"]["extra_prompt"] = old_mode3_extra
 
-        # 4. Firmware ESP32 V2.6.2 chống lọt sách & bù trễ AI
+        # 4. Firmware ESP32 V2.6.2 chống lọt sách & bù trễ AI (nâng cấp latch đếm hàng đợi s1LatchedCount/s2LatchedCount)
         ino_path = os.path.join(ROOT, "esp32_firmware", "esp32_firmware.ino")
         with open(ino_path, "r", encoding="utf-8") as f:
             ino_src = f.read()
-        for tok in ("s1EdgeLatched", "s2EdgeLatched", "s1UnmatchedPasses", "RESCUE_S2_FROM_S1", "PASS_REARM_COOL_MS     = 550"):
+        for tok in ("s1LatchedCount", "s2LatchedCount", "s1UnmatchedPasses", "RESCUE_S2_FROM_S1", "PASS_REARM_COOL_MS     = 550"):
             self.assertIn(tok, ino_src)
 
     def test_22_nonblocking_serial_camera_lazy_ocr_and_preview_dedup(self):
@@ -1751,7 +1751,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import ui_modern
         import book_lookup as blookup
 
-        # 1. Firmware V2.6.3 đóng vòng CB18 + dừng an toàn khi có sách phía trước / sát CB16
+        # 1. Firmware V2.6.3 đóng vòng CB18 + dừng an toàn khi có sách phía trước / sát CB15
         ino_path = os.path.join(ROOT, "esp32_firmware", "esp32_firmware.ino")
         with open(ino_path, "r", encoding="utf-8") as f:
             ino_src = f.read()
@@ -1809,7 +1809,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app._on_esp_line("REJECT_STOP_HOLD:END")
         self.assertFalse(app.conveyor_running)
         self.assertEqual(alarms, ["siren", "siren"])
-        self.assertTrue(any("CB16" in m for m in logs))
+        self.assertTrue(any("CB15" in m for m in logs))
 
         # 4. Mode 3 luật môn/lớp + extra_prompt dừng băng tải: bỏ qua web lookup 2.2s cho Toán 12 -> STOP ngay
         old_mode3_bins = dict(core.MODES["mode3"]["bins"])
@@ -2235,6 +2235,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             t_start = time.monotonic()
             app_p._enqueue_trigger(t_trig=100.0, from_esp=True)
             app_p._enqueue_trigger(t_trig=100.4, from_esp=True)
+            app_p._capture_q.join()
             app_p.trigger_q.put(None)
             worker.join(timeout=3.0)
             elapsed = time.monotonic() - t_start
@@ -2985,7 +2986,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app_enq.ai_engine = "fast"
         app_enq._get_frame = lambda: (np.zeros((64, 64, 3), dtype=np.uint8), 5)
         app_enq._enqueue_trigger(t_trig=100.0, from_esp=True)
-        enq_item = app_enq.trigger_q.get_nowait()
+        enq_item = app_enq.trigger_q.get(timeout=2)
         self.assertEqual(len(enq_item), 7)
         self.assertGreater(enq_item[6], 0.0)
 
@@ -4694,7 +4695,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
                 app._total_scans_count = 0
                 app._total_cmd_ms_sum = 0
                 app.ui_q = queue.Queue()
-                app.send_cmd = lambda *a, **kw: None
+                sent_routes = []
+                app.send_cmd = sent_routes.append
                 app.log_ai = lambda *a, **kw: None
                 app._append_scan_log = lambda *a, **kw: None
                 app._store_vision_cache = lambda *a, **kw: None
@@ -4707,10 +4709,14 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
                 ui_modern.ModernBookSortApp._commit_book_scan(
                     app, "1R", "Vật Lí 10", "OCR", "Lớp 10/1", 0.95, 25, "ok", mode4_subj="Vật Lí", mode4_grade="10"
                 )
+                self.assertEqual(app.class_rules["done"]["10/1"].get("Vật Lí", 0), 0)
+                app._on_esp_line("OP_DONE:" + sent_routes[-1].split("@")[1])
                 self.assertEqual(app.class_rules["done"]["10/1"]["Vật Lí"], 1)
                 ui_modern.ModernBookSortApp._commit_book_scan(
                     app, "1R", "Vật Lí 10", "Cloud", "Lớp 10/1", 0.96, 30, "ok", mode4_subj="Vật Lí", mode4_grade="10"
                 )
+                self.assertEqual(app.class_rules["done"]["10/1"].get("Vật Lí", 0), 1)
+                app._on_esp_line("OP_DONE:" + sent_routes[-1].split("@")[1])
                 self.assertEqual(app.class_rules["done"]["10/1"]["Vật Lí"], 2)
 
                 # Cuốn thứ 3 không cần chọn lại lớp: _refine_mode6_cloud_result tự chuyển sang 2R (10/2)
