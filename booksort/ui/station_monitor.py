@@ -7,11 +7,14 @@ import tkinter as tk
 import customtkinter as ctk
 
 from booksort.core.telemetry import infer_tier_hit
-from booksort.ui.theme import C_BG, C_CARD, C_TEXT, C_SKY, C_EMERALD, C_ROSE
+from booksort.ui.theme import (
+    C_BG, C_BORDER, C_CARD, C_EMERALD, C_HOVER, C_MUTED, C_ROSE, C_SKY, C_SURFACE, C_TEXT,
+)
 
-GOLD = "#E7C06F"
-SOFT = "#BFB6A8"
-TRACK = "#39342D"
+# Tên hằng số cũ được giữ để tương thích; giá trị nay theo bảng màu navy + mint.
+GOLD = "#5EEAD4"   # mint sáng — điểm nhấn trạng thái/đường nối
+SOFT = C_MUTED     # chữ phụ dịu
+TRACK = C_BORDER   # rãnh/đường nền
 WINDOW = 100
 
 
@@ -70,15 +73,43 @@ def station_summary(history, outcomes=None, reasons=None):
 
 
 class StationMonitor(ctk.CTkFrame):
-    def __init__(self, parent, demo=False):
+    def __init__(self, parent, demo=False, on_stats=None):
         super().__init__(parent, fg_color=C_BG, corner_radius=0)
         self.demo = demo
+        self.on_stats = on_stats
+        # Thanh tác vụ mỏng trên cùng: lối vào Thống kê, hiển thị ở cả hai bố cục.
+        self._action_bar = ctk.CTkFrame(self, fg_color=C_BG, corner_radius=0)
+        self._action_bar.pack(fill="x", padx=6, pady=(6, 0))
+        self.stats_btn = ctk.CTkButton(
+            self._action_bar, text="Thống kê", height=32, width=116, corner_radius=10,
+            fg_color=C_SURFACE, hover_color=C_HOVER, text_color=GOLD,
+            border_width=1, border_color=C_BORDER,
+            font=ctk.CTkFont("Segoe UI", 12, "bold"),
+            command=self._open_stats,
+            state="disabled" if (demo or on_stats is None) else "normal",
+        )
+        self.stats_btn.pack(side="right")
         self.canvas = tk.Canvas(self, bg=C_BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self._on_board_size)
         self.summary = station_summary([])
         self.device = None
         self._version = None
+
+    def set_stats_handler(self, on_stats):
+        """Gắn hàm mở cửa sổ Thống kê (bị vô hiệu hóa ở chế độ mô phỏng)."""
+        self.on_stats = on_stats
+        try:
+            self.stats_btn.configure(
+                state="disabled" if (self.demo or not callable(on_stats)) else "normal")
+        except Exception:
+            pass
+
+    def _open_stats(self):
+        if self.demo or not callable(self.on_stats):
+            return
+        self.on_stats()
+
 
     def _on_board_size(self, event):
         if self.device:
@@ -141,7 +172,7 @@ class StationMonitor(ctk.CTkFrame):
             if end > x:
                 c.create_line(x, y, end, y, fill=color, width=max(1, thickness * scale), capstyle="round")
 
-        label(4, h*.041, "Giám sát băng tải", 21, C_TEXT, bold=True)
+        label(4, h*.041, "Giám sát trạm phân loại", 21, C_TEXT, bold=True)
         if self.demo:
             status, color = "MÔ PHỎNG   /   Dữ liệu minh họa", GOLD
         elif not connected:
@@ -162,7 +193,7 @@ class StationMonitor(ctk.CTkFrame):
         xs = [w*t for t in (.12, .375, .63, .885)]
         cy = h*.23
         for x, end in zip(xs, xs[1:]):
-            c.create_line(x+21*scale, cy, end-21*scale, cy, fill="#685B46", width=2*scale, arrow="last")
+            c.create_line(x+21*scale, cy, end-21*scale, cy, fill="#3B5A85", width=2*scale, arrow="last")
         for i, name in enumerate(("Trạm quét", "Gạt ngăn 1", "Gạt ngăn 2", "Ngăn 3")):
             x = xs[i]
             active = i < 3 and flashes[i]
@@ -212,10 +243,10 @@ class StationMonitor(ctk.CTkFrame):
             label(w*.295, h*.735, "Chờ lượt quét có số đo", 14, SOFT, "center")
         label(w*.626, h*.618, "Nguồn quyết định", 16, bold=True)
         for i, (key, name, color) in enumerate((("T0_PHASH", "Bộ nhớ ảnh", GOLD),
-                                                ("COVER", "Bìa sách", "#FFA967"),
+                                                ("COVER", "Bìa sách", "#F0ABFC"),
                                                 ("T1_LOCAL", "AI nội bộ", C_SKY),
                                                 ("T2_CLOUD", "Cloud", C_EMERALD),
-                                                ("RULE", "Quy tắc", "#C5A3FC"),
+                                                ("RULE", "Quy tắc", "#C4B5FD"),
                                                 ("UNKNOWN", "Chưa xác định", SOFT))):
             y = h*(.655 + i*.034)
             count = data["sources"][key]
