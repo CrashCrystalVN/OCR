@@ -43,6 +43,11 @@ import firebase_sync as fbsync
 import library_db as ldb
 from booksort.data.dkcb_utils import normalize_isbn, parse_dkcb_code
 
+try:  # Mô-đun thống kê trạm dùng chung (cung cấp riêng); không làm hỏng server nếu thiếu.
+    import station_stats
+except Exception:  # pragma: no cover - phụ thuộc mô-đun ngoài
+    station_stats = None
+
 _LOG = logging.getLogger(__name__)
 
 BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
@@ -1410,7 +1415,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         is_sensitive_get = request.method == "GET" and path.startswith((
             "/api/db/", "/api/export/", "/api/loans", "/api/scans",
             "/api/rfid", "/api/books", "/api/book-search", "/api/inventory", "/api/events",
-            "/api/learned", "/api/dashboard", "/api/firebase",
+            "/api/learned", "/api/dashboard", "/api/firebase", "/api/statistics",
             "/api/digitize/", "/api/slims/",
         ))
         if not (is_write_api or is_sensitive_get):
@@ -1679,6 +1684,117 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     @app.get("/api/dashboard")
     def api_dashboard():
         return jsonify(build_dashboard_payload(target_db))
+
+    # ---------------- STATION STATISTICS (mô-đun dùng chung station_stats) ----------------
+    def _stats_filters_from_request() -> dict:
+        period = str(request.args.get("period") or "day").strip().lower() or "day"
+        return {
+            "period": period,
+            "start": str(request.args.get("start") or "").strip(),
+            "end": str(request.args.get("end") or "").strip(),
+            "q": str(request.args.get("q") or "").strip(),
+            "bin_filter": str(request.args.get("bin") or "").strip(),
+        }
+
+    def _stats_module_missing_response():
+        if station_stats is None:
+            return jsonify({"ok": False, "error": "Mô-đun thống kê station_stats chưa sẵn sàng"}), 503
+        return None
+
+    def _stats_public_row(row) -> dict:
+        """Loại bỏ image_path thô, chỉ trả URL ảnh bìa an toàn qua endpoint quét hiện có."""
+        if not isinstance(row, dict):
+            return {}
+        out = dict(row)
+        raw = out.pop("image_path", "")
+        name = os.path.basename(str(raw or "").strip())
+        drive_file_id = str(out.pop("drive_file_id", "") or "").strip()
+        out.pop("drive_url", None)
+        if name and os.path.isfile(os.path.join(scans_root, name)):
+            out["image_url"] = f"/scans/{urllib.parse.quote(name)}"
+        elif drive_file_id:
+            out["image_url"] = f"https://drive.google.com/thumbnail?id={urllib.parse.quote(drive_file_id)}&sz=w200"
+        else:
+            out["image_url"] = ""
+        return out
+
+    def _stats_public_report(filters: dict, page: int, per_page: int) -> dict:
+        report = station_stats.report(target_db, **filters, page=page, per_page=per_page)
+        if isinstance(report, dict) and isinstance(report.get("rows"), list):
+            report["rows"] = [_stats_public_row(r) for r in report["rows"]]
+        return report
+
+    def _stats_admin_ok() -> bool:
+        """Tuân thủ đúng các kiểm tra quản trị hiện có cho trang HTML Thống kê."""
+        req_pin = _required_admin_pin()
+        if not req_pin:
+            return _remote_is_local()
+        got_hdr = str(request.headers.get("X-Admin-Pin") or "").strip()
+        if got_hdr:
+            st, _msg = _verify_pin_value(got_hdr, req_pin)
+            return st == 0
+        return _pin_session_valid(str(request.cookies.get("booksort_pin") or "").strip())
+
+    @app.route("/statistics")
+    @app.route("/stats")
+    def statistics_page():
+        if not _stats_admin_ok():
+            return Response(
+                "<!doctype html><html lang='vi'><meta charset='utf-8'>"
+                "<title>Cần mã PIN Thủ thư</title>"
+                "<body style='font-family:system-ui,sans-serif;background:#0b2545;color:#e8f1f8;"
+                "margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center'>"
+                "<div><h1>Trang Thống kê cần đăng nhập</h1>"
+                "<p>Vui lòng đăng nhập bằng mã PIN Thủ thư rồi mở lại trang Thống kê.</p>"
+                "<p><a style='color:#2dd4bf' href='/admin'>Quay lại trang quản trị</a></p></div></body></html>",
+                status=401,
+                mimetype="text/html; charset=utf-8",
+            )
+        return render_template("statistics.html")
+
+    @app.get("/api/statistics")
+    def api_statistics():
+        missing = _stats_module_missing_response()
+        if missing:
+            return missing
+        try:
+            page = max(1, _safe_int(request.args.get("page"), 1))
+            per_page = max(1, min(200, _safe_int(request.args.get("per_page"), 30)))
+            report = _stats_public_report(_stats_filters_from_request(), page, per_page)
+            return jsonify({"ok": True, "report": report})
+        except ValueError as e:
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
+        except Exception:
+            _LOG.warning("Không tạo được báo cáo thống kê", exc_info=True)
+            return jsonify({"ok": False, "error": "Không tạo được báo cáo thống kê"}), 500
+
+    @app.get("/api/export/statistics.<fmt>")
+    def api_export_statistics(fmt):
+        missing = _stats_module_missing_response()
+        if missing:
+            return missing
+        fmt = str(fmt or "").strip().lower()
+        if fmt not in ("csv", "xlsx", "pdf"):
+            return jsonify({"ok": False, "error": "Định dạng xuất không hợp lệ (chỉ hỗ trợ csv/xlsx/pdf)"}), 400
+        try:
+            data = station_stats.export_bytes(target_db, fmt, **_stats_filters_from_request())
+        except ValueError as e:
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
+        except Exception:
+            _LOG.warning("Không xuất được báo cáo thống kê", exc_info=True)
+            return jsonify({"ok": False, "error": "Không xuất được tệp thống kê"}), 500
+        if not isinstance(data, (bytes, bytearray)):
+            return jsonify({"ok": False, "error": "Máy chủ trả về tệp không hợp lệ"}), 500
+        mimetypes = {
+            "csv": "text/csv; charset=utf-8",
+            "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "pdf": "application/pdf",
+        }
+        return Response(
+            bytes(data),
+            mimetype=mimetypes[fmt],
+            headers={"Content-Disposition": f'attachment; filename="booksort_thong_ke.{fmt}"'},
+        )
 
     @app.put("/api/config/mode")
     def api_update_mode_config():

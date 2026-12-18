@@ -1,0 +1,915 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Thống kê Trạm Phân loại — BookSort AI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b2545'/%3E%3Ctext x='16' y='23' font-size='19' font-weight='700' text-anchor='middle' fill='%232dd4bf'%3E%CE%A3%3C/text%3E%3C/svg%3E" />
+<style>
+  :root {
+    --navy-900: #08192e;
+    --navy-800: #0b2545;
+    --navy-700: #13315c;
+    --navy-600: #1d3f73;
+    --mint-500: #14b8a6;
+    --mint-400: #2dd4bf;
+    --mint-300: #5eead4;
+    --mint-soft: #e6fffb;
+    --bg: #f2f6fb;
+    --surface: #ffffff;
+    --surface-2: #f7fafc;
+    --line: #dbe4ef;
+    --text: #10233d;
+    --text-muted: #566b86;
+    --ok: #0f766e;
+    --warn: #b45309;
+    --danger: #b42318;
+    --info: #1d4ed8;
+    --radius: 14px;
+    --shadow: 0 1px 2px rgba(11, 37, 69, .06), 0 8px 24px rgba(11, 37, 69, .07);
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #06121f;
+      --surface: #0e2138;
+      --surface-2: #122a45;
+      --line: #21395a;
+      --text: #e8f1f8;
+      --text-muted: #9db2cc;
+      --mint-soft: #10322f;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 30px rgba(0, 0, 0, .45);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--navy-600); }
+  @media (prefers-color-scheme: dark) { a { color: var(--mint-300); } }
+  .skip {
+    position: absolute; left: -999px; top: 0; background: var(--navy-800); color: #fff;
+    padding: 10px 16px; z-index: 50; border-radius: 0 0 10px 0;
+  }
+  .skip:focus { left: 0; }
+
+  /* Header */
+  header.topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+    padding: 14px clamp(14px, 3vw, 28px);
+    background: linear-gradient(120deg, var(--navy-900), var(--navy-700) 55%, var(--mint-500));
+    color: #eaf6ff;
+    box-shadow: var(--shadow);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .brand-mark {
+    width: 42px; height: 42px; flex: 0 0 auto; border-radius: 12px;
+    background: rgba(45, 212, 191, .18);
+    border: 1px solid rgba(94, 234, 212, .45);
+    display: grid; place-items: center; color: var(--mint-300); font-weight: 800; font-size: 20px;
+  }
+  .brand-txt { min-width: 0; }
+  .brand-title { font-size: clamp(16px, 2.2vw, 20px); font-weight: 800; letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-sub { font-size: 12.5px; color: #bfe4ff; }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .btn {
+    appearance: none; cursor: pointer; font: inherit; font-size: 13.5px; font-weight: 600;
+    border-radius: 999px; padding: 9px 16px; border: 1px solid transparent;
+    display: inline-flex; align-items: center; gap: 8px; text-decoration: none; white-space: nowrap;
+    transition: transform .05s ease, background .15s ease, border-color .15s ease;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn:focus-visible { outline: 3px solid var(--mint-400); outline-offset: 2px; }
+  .btn-ghost { background: rgba(255,255,255,.10); color: #eaf6ff; border-color: rgba(255,255,255,.28); }
+  .btn-ghost:hover { background: rgba(255,255,255,.2); }
+  .btn-mint { background: var(--mint-400); color: #04251f; }
+  .btn-mint:hover { background: var(--mint-300); }
+  .btn-light { background: var(--surface); color: var(--text); border-color: var(--line); }
+  .btn-light:hover { background: var(--surface-2); }
+  .btn-primary { background: var(--navy-700); color: #fff; }
+  .btn-primary:hover { background: var(--navy-600); }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .btn[aria-pressed="true"] { background: var(--mint-400); color: #04251f; }
+
+  main { max-width: 1320px; margin: 0 auto; padding: clamp(14px, 3vw, 26px); }
+  section { margin-bottom: 20px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: clamp(14px, 2.2vw, 22px);
+  }
+  h1, h2, h3 { margin: 0 0 4px; line-height: 1.25; }
+  h2 { font-size: clamp(16px, 2vw, 19px); }
+  h3 { font-size: 15px; }
+  .section-sub { color: var(--text-muted); font-size: 13px; margin: 0 0 14px; }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+
+  /* Filters */
+  .filters-grid {
+    display: grid; gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    align-items: end;
+  }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field label { font-size: 12.5px; font-weight: 700; color: var(--text-muted); }
+  .field .hint { font-weight: 500; color: var(--text-muted); font-size: 11.5px; }
+  input, select {
+    font: inherit; font-size: 14px; color: var(--text); background: var(--surface);
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; min-width: 0;
+  }
+  input:focus-visible, select:focus-visible { outline: 3px solid var(--mint-400); outline-offset: 1px; border-color: var(--mint-500); }
+  .filter-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .filter-note { font-size: 12.5px; color: var(--text-muted); }
+
+  /* Status banner */
+  .state { border-radius: var(--radius); padding: 10px 14px; font-size: 13.5px; margin-bottom: 16px; display: none; border: 1px solid; }
+  .state.visible { display: block; }
+  .state-loading { background: var(--surface-2); border-color: var(--line); color: var(--text-muted); }
+  .state-error { background: #fef3f2; border-color: #fecdca; color: var(--danger); }
+  .state-empty { background: var(--surface-2); border-color: var(--line); color: var(--text-muted); }
+  @media (prefers-color-scheme: dark) {
+    .state-error { background: #2a1412; border-color: #5c2620; color: #ffb4ab; }
+  }
+
+  /* KPI */
+  .kpi-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 14px 16px; box-shadow: var(--shadow);
+  }
+  .kpi .lbl { font-size: 12.5px; font-weight: 700; color: var(--text-muted); text-transform: none; }
+  .kpi .val { font-size: clamp(21px, 3vw, 27px); font-weight: 800; margin-top: 6px; letter-spacing: -.4px; }
+  .kpi .sub { font-size: 12px; color: var(--text-muted); margin-top: 3px; min-height: 15px; }
+  .kpi.accent { border-top: 3px solid var(--mint-500); }
+  .kpi.warn .val { color: var(--warn); }
+  .kpi.danger .val { color: var(--danger); }
+  .kpi.ok .val { color: var(--ok); }
+
+  /* Charts */
+  .charts-grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+  @media (min-width: 980px) { .charts-grid { grid-template-columns: 1.55fr 1fr; } }
+  .chart-wrap { width: 100%; overflow-x: auto; }
+  .timeline-svg { width: 100%; height: auto; min-width: 320px; display: block; }
+  .tl-bar { fill: var(--navy-600); }
+  .tl-bar:hover { fill: var(--mint-500); }
+  .tl-axis { stroke: var(--line); stroke-width: 1; }
+  .tl-label { fill: var(--text-muted); font-size: 10px; }
+  .tl-value { fill: var(--text); font-size: 10px; font-weight: 700; }
+  .dist-list { display: flex; flex-direction: column; gap: 9px; }
+  .dist-row { display: grid; grid-template-columns: minmax(0, 34%) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+  .dist-label { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .dist-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dist-code { display: block; font-size: 10.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dist-track { background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; height: 12px; overflow: hidden; }
+  .dist-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--navy-600), var(--mint-500)); }
+  .dist-count { font-size: 12.5px; font-weight: 800; color: var(--text); min-width: 40px; text-align: right; }
+  .dist-empty { color: var(--text-muted); font-size: 13px; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  thead th {
+    text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .3px;
+    color: var(--text-muted); background: var(--surface-2); padding: 11px 12px; white-space: nowrap;
+    border-bottom: 1px solid var(--line); position: sticky; top: 0;
+  }
+  tbody td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--surface-2); }
+  .thumb {
+    width: 46px; height: 60px; border-radius: 8px; object-fit: cover; background: var(--surface-2);
+    border: 1px solid var(--line); display: block;
+  }
+  .thumb-empty { width: 46px; height: 60px; border-radius: 8px; border: 1px dashed var(--line); display: grid; place-items: center; color: var(--text-muted); font-size: 10px; text-align: center; }
+  .title-cell { max-width: 320px; }
+  .title-main { font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .muted { color: var(--text-muted); }
+  .mono { font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; border: 1px solid transparent; white-space: nowrap; }
+  .badge-ok { background: #d1fae5; color: #065f46; }
+  .badge-pending { background: #fef3c7; color: #92400e; }
+  .badge-error { background: #fee4e2; color: #912018; }
+  .badge-unknown { background: #e5e7eb; color: #374151; }
+  .badge-neutral { background: var(--surface-2); color: var(--text-muted); border-color: var(--line); }
+  @media (prefers-color-scheme: dark) {
+    .badge-ok { background: #0f3d33; color: #6ee7d3; }
+    .badge-pending { background: #3d2f10; color: #fcd34d; }
+    .badge-error { background: #3d1714; color: #ffb4ab; }
+    .badge-unknown { background: #2a3442; color: #cbd5e1; }
+  }
+
+  /* Pagination + downloads */
+  .pager { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: space-between; margin-top: 14px; }
+  .pager-info { font-size: 13px; color: var(--text-muted); }
+  .pager-ctrls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .downloads { display: flex; gap: 8px; flex-wrap: wrap; }
+
+  .defs { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+  .def { font-size: 13px; color: var(--text-muted); border-left: 3px solid var(--mint-500); padding-left: 10px; }
+  .def b { color: var(--text); }
+
+  .note {
+    margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--line);
+    color: var(--text-muted); font-size: 12.5px;
+  }
+  .note b { color: var(--text); }
+
+  footer.page-foot { text-align: center; color: var(--text-muted); font-size: 12.5px; padding: 18px 14px 30px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  @media (max-width: 700px) {
+    main { padding: 12px; }
+    .topbar { padding: 12px; }
+    .card { padding: 14px; }
+    .card-head { gap: 10px; }
+    .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+    .kpi { padding: 12px 13px; }
+    .filters-grid { grid-template-columns: 1fr 1fr; min-width: 0; }
+    .field, .filters-grid > * { min-width: 0; }
+    .table-wrap { -webkit-overflow-scrolling: touch; }
+  }
+  @media (max-width: 560px) {
+    .brand-sub { display: none; }
+    .top-actions { width: 100%; }
+    .top-actions .btn { flex: 1 1 auto; justify-content: center; }
+    .dist-row { grid-template-columns: minmax(0, 46%) minmax(0, 1fr) auto; }
+    .title-cell { max-width: 200px; }
+  }
+  @media (max-width: 400px) {
+    .filters-grid { grid-template-columns: 1fr; }
+    .kpi-grid { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Bỏ qua tới nội dung chính</a>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">Σ</div>
+    <div class="brand-txt">
+      <div class="brand-title">Thống kê Trạm Phân loại</div>
+      <div class="brand-sub">Báo cáo hiệu năng, độ chính xác và lịch sử quét — BookSort AI</div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <a class="btn btn-ghost" href="/admin" title="Quay lại Bảng điều khiển Quản trị">← Bảng điều khiển</a>
+    <button type="button" class="btn btn-ghost" id="btn-auto" aria-pressed="true">Tự động cập nhật: BẬT</button>
+    <button type="button" class="btn btn-mint" id="btn-refresh">Làm mới</button>
+  </div>
+</header>
+
+<main id="main">
+  <div class="state state-loading" id="state-loading" role="status" aria-live="polite">Đang tải dữ liệu thống kê…</div>
+  <div class="state state-error" id="state-error" role="alert"></div>
+  <div class="state state-empty" id="state-empty" role="status"></div>
+
+  <!-- FILTERS -->
+  <section class="card" aria-labelledby="filters-title">
+    <div class="card-head">
+      <div>
+        <h2 id="filters-title">Bộ lọc báo cáo</h2>
+        <p class="section-sub">Chọn kỳ, khoảng ngày, từ khóa và ngăn phân loại. Ngày để trống nghĩa là tất cả.</p>
+      </div>
+      <span class="filter-note" id="updated-at" aria-live="polite"></span>
+    </div>
+    <form id="filter-form" class="filters-grid" autocomplete="off">
+      <div class="field">
+        <label for="f-period">Kỳ thống kê</label>
+        <select id="f-period" name="period">
+          <option value="hour">Theo giờ</option>
+          <option value="day" selected>Theo ngày</option>
+          <option value="week">Theo tuần</option>
+          <option value="month">Theo tháng</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="f-start">Từ ngày <span class="hint">(bao gồm, để trống = tất cả)</span></label>
+        <input type="date" id="f-start" name="start" />
+      </div>
+      <div class="field">
+        <label for="f-end">Đến ngày <span class="hint">(bao gồm, để trống = tất cả)</span></label>
+        <input type="date" id="f-end" name="end" />
+      </div>
+      <div class="field">
+        <label for="f-q">Từ khóa</label>
+        <input type="search" id="f-q" name="q" placeholder="Tên sách, mã, ghi chú…" />
+      </div>
+      <div class="field">
+        <label for="f-bin">Ngăn phân loại</label>
+        <select id="f-bin" name="bin">
+          <option value="">Tất cả ngăn</option>
+          <option value="1R">Ngăn 1 (1R)</option>
+          <option value="2R">Ngăn 2 (2R)</option>
+          <option value="PASS">Ngăn 3 (PASS)</option>
+          <option value="REJECT">Đi lùi (REJECT)</option>
+          <option value="STOP">Dừng (STOP)</option>
+          <option value="EMPTY">Trống (EMPTY)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="f-per">Số dòng / trang</label>
+        <select id="f-per" name="per_page">
+          <option value="15">15</option>
+          <option value="30" selected>30</option>
+          <option value="50">50</option>
+          <option value="100">100</option>
+        </select>
+      </div>
+      <div class="field">
+        <span class="hint" aria-hidden="true">&nbsp;</span>
+        <div class="filter-actions">
+          <button type="submit" class="btn btn-primary">Áp dụng</button>
+          <button type="button" class="btn btn-light" id="btn-reset">Xóa lọc</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <!-- KPIs -->
+  <section aria-labelledby="kpi-title">
+    <div class="card-head">
+      <div>
+        <h2 id="kpi-title">Chỉ số tổng quan</h2>
+        <p class="section-sub">Tính trên toàn bộ lượt quét khớp bộ lọc hiện tại.</p>
+      </div>
+    </div>
+    <div class="kpi-grid" id="kpi-grid"></div>
+  </section>
+
+  <!-- CHARTS -->
+  <section class="charts-grid">
+    <div class="card" aria-labelledby="chart-tl-title">
+      <div class="card-head"><div>
+        <h2 id="chart-tl-title">Chuỗi thời gian lượt quét</h2>
+        <p class="section-sub">Số lượt quét theo từng mốc thời gian, xếp theo trình tự thời gian.</p>
+      </div></div>
+      <div class="chart-wrap" id="timeline-chart"></div>
+    </div>
+    <div class="card" aria-labelledby="chart-dist-title">
+      <div class="card-head"><div>
+        <h2 id="chart-dist-title">Phân bố theo ngăn</h2>
+        <p class="section-sub">Tỉ lệ phân loại theo mã ngăn.</p>
+      </div></div>
+      <div class="dist-list" id="dist-bins"></div>
+    </div>
+  </section>
+
+  <section class="charts-grid">
+    <div class="card" aria-labelledby="chart-subj-title">
+      <div class="card-head"><div>
+        <h2 id="chart-subj-title">Phân bố theo môn học</h2>
+        <p class="section-sub">Số lượt quét được nhận diện theo môn.</p>
+      </div></div>
+      <div class="dist-list" id="dist-subjects"></div>
+    </div>
+    <div class="card" aria-labelledby="chart-grade-title">
+      <div class="card-head"><div>
+        <h2 id="chart-grade-title">Phân bố theo khối lớp</h2>
+        <p class="section-sub">Số lượt quét theo khối lớp.</p>
+      </div></div>
+      <div class="dist-list" id="dist-grades"></div>
+    </div>
+  </section>
+
+  <section class="charts-grid">
+    <div class="card" aria-labelledby="chart-src-title">
+      <div class="card-head"><div>
+        <h2 id="chart-src-title">Nguồn nhận diện</h2>
+        <p class="section-sub">Phân bố theo nguồn/đường nhận diện (via).</p>
+      </div></div>
+      <div class="dist-list" id="dist-sources"></div>
+    </div>
+    <div class="card" aria-labelledby="chart-hw-title">
+      <div class="card-head"><div>
+        <h2 id="chart-hw-title">Sự kiện phần cứng</h2>
+        <p class="section-sub">Số sự kiện phần cứng ghi nhận theo loại.</p>
+      </div></div>
+      <div class="dist-list" id="dist-hardware"></div>
+      <p class="note">Đây là các <b>thông điệp ESP quan sát được</b> (cảm biến, servo, mất kết nối). Bộ đếm phần cứng và mốc thời gian phụ thuộc khoảng ngày đang lọc, không phụ thuộc việc tra cứu sách.</p>
+    </div>
+  </section>
+
+  <!-- HISTORY -->
+  <section class="card" aria-labelledby="history-title">
+    <div class="card-head">
+      <div>
+        <h2 id="history-title">Lịch sử quét</h2>
+        <p class="section-sub">Ảnh bìa chỉ hiển thị qua điểm cuối ảnh quét an toàn; đường dẫn ảnh gốc không được phơi bày.</p>
+      </div>
+      <div class="downloads" role="group" aria-label="Tải báo cáo">
+        <a class="btn btn-light" id="dl-csv" href="#" download>Tải CSV</a>
+        <a class="btn btn-light" id="dl-xlsx" href="#" download>Tải Excel</a>
+        <a class="btn btn-light" id="dl-pdf" href="#" download>Tải PDF</a>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table id="history-table">
+        <caption class="sr-only">Danh sách lượt quét khớp bộ lọc</caption>
+        <thead>
+          <tr>
+            <th scope="col">#</th>
+            <th scope="col">Ảnh</th>
+            <th scope="col">Thời gian</th>
+            <th scope="col">Tiêu đề</th>
+            <th scope="col">Ngăn</th>
+            <th scope="col">Nguồn</th>
+            <th scope="col">Độ trễ</th>
+            <th scope="col">Trạng thái</th>
+            <th scope="col">Ngăn mong đợi</th>
+            <th scope="col">Kiểm chứng</th>
+          </tr>
+        </thead>
+        <tbody id="history-body"></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <div class="pager-info" id="pager-info" aria-live="polite"></div>
+      <div class="pager-ctrls">
+        <button type="button" class="btn btn-light" id="btn-prev">← Trước</button>
+        <span class="pager-info" id="pager-page"></span>
+        <button type="button" class="btn btn-light" id="btn-next">Sau →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- DEFINITIONS -->
+  <section class="card" aria-labelledby="defs-title">
+    <div class="card-head"><div>
+      <h2 id="defs-title">Định nghĩa chỉ số</h2>
+      <p class="section-sub">Cách hiểu thống nhất cho toàn bộ báo cáo.</p>
+    </div></div>
+    <div class="defs">
+      <div class="def"><b>Tổng lượt quét</b> — số lượt quét ghi nhận trong kỳ lọc.</div>
+      <div class="def"><b>Đã phân loại</b> — lượt quét thành công đã xác nhận.</div>
+      <div class="def"><b>Chờ xử lý</b> — lượt quét đang chờ ESP/thiết bị phản hồi.</div>
+      <div class="def"><b>Lỗi</b> — lượt quét thất bại.</div>
+      <div class="def"><b>Không rõ</b> — lượt quét không có bằng chứng nhận diện.</div>
+      <div class="def"><b>Đã kiểm chứng</b> — lượt quét đã được đối chiếu.</div>
+      <div class="def"><b>Sai nhãn</b> — chỉ tính khi đã kiểm chứng và sai so với ngăn mong đợi.</div>
+      <div class="def"><b>Tỉ lệ lỗi</b> — phần trăm lượt quét lỗi trên tổng.</div>
+      <div class="def"><b>Đã nhận diện</b> — lượt quét có kết quả OCR không trống.</div>
+      <div class="def"><b>Tỉ lệ nhận diện</b> — phần trăm lượt quét có nội dung nhận diện trên tổng.</div>
+      <div class="def"><b>Độ trễ trung bình → lệnh</b> — thời gian trung bình từ đầu lượt quét tới khi ra lệnh (avg_ms).</div>
+      <div class="def"><b>P95 độ trễ → lệnh</b> — mốc thời gian mà 95% lượt quét ra lệnh nhanh hơn hoặc bằng (p95_ms).</div>
+      <div class="def"><b>Nhận diện TB → OCR</b> — thời gian trung bình từ kích hoạt tới khi nhận diện xong (ocr_avg_ms).</div>
+      <div class="def"><b>P95 nhận diện → OCR</b> — mốc mà 95% lượt nhận diện xong nhanh hơn hoặc bằng (ocr_p95_ms).</div>
+      <div class="def"><b>Sự kiện phần cứng</b> — bộ đếm <b>thông điệp ESP quan sát được</b>; số đếm và mốc thời gian phụ thuộc khoảng ngày lọc, không phụ thuộc tra cứu sách.</div>
+      <div class="def"><b>Lượt/phút</b> — số lượt quét trên mỗi phút vận hành quan sát được.</div>
+      <div class="def"><b>Thời gian chạy</b> — tổng thời gian trạm vận hành trong kỳ.</div>
+      <div class="def"><b>Thời gian dừng</b> — tổng thời gian trạm dừng trong kỳ.</div>
+    </div>
+  </section>
+</main>
+
+<footer class="page-foot">BookSort AI — Thống kê Trạm Phân loại. Dữ liệu chỉ mang tính vận hành nội bộ.</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var state = { period: "day", start: "", end: "", q: "", bin: "", page: 1, per_page: 30, pages: 1 };
+  var autoRefresh = true;
+  var timer = null;
+  var inFlight = null;
+  var AUTO_MS = 30000;
+
+  var el = function (id) { return document.getElementById(id); };
+  var loading = el("state-loading");
+  var errorBox = el("state-error");
+  var emptyBox = el("state-empty");
+
+  function setState(which, msg) {
+    loading.classList.toggle("visible", which === "loading");
+    errorBox.classList.toggle("visible", which === "error");
+    emptyBox.classList.toggle("visible", which === "empty");
+    if (which === "error" && msg) { errorBox.textContent = msg; }
+    if (which === "empty" && msg) { emptyBox.textContent = msg; }
+    if (which === "none" || which === "loading") { errorBox.textContent = ""; emptyBox.textContent = ""; }
+  }
+
+  function params(includePage) {
+    var p = new URLSearchParams();
+    p.set("period", state.period || "day");
+    if (state.start) { p.set("start", state.start); }
+    if (state.end) { p.set("end", state.end); }
+    if (state.q) { p.set("q", state.q); }
+    if (state.bin) { p.set("bin", state.bin); }
+    if (includePage) {
+      p.set("page", String(state.page));
+      p.set("per_page", String(state.per_page));
+    }
+    return p;
+  }
+
+  function num(v) { return typeof v === "number" && isFinite(v) ? v : (v == null ? null : Number(v)); }
+  function fmtInt(v) { var n = num(v); return n == null || isNaN(n) ? "—" : Math.round(n).toLocaleString("vi-VN"); }
+  function fmtPct(v) { var n = num(v); return n == null || isNaN(n) ? "—" : (Math.round(n * 10) / 10).toLocaleString("vi-VN") + "%"; }
+  function fmtMs(v) { var n = num(v); return n == null || isNaN(n) ? "—" : Math.round(n).toLocaleString("vi-VN") + " ms"; }
+  function fmtRate(v) { var n = num(v); return n == null || isNaN(n) ? "—" : (Math.round(n * 10) / 10).toLocaleString("vi-VN") + " /phút"; }
+  function fmtDur(v) {
+    var n = num(v);
+    if (n == null || isNaN(n)) { return "—"; }
+    n = Math.round(n);
+    if (n < 60) { return n + " giây"; }
+    if (n < 3600) { return Math.floor(n / 60) + " phút " + (n % 60) + " giây"; }
+    var h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60);
+    return h + " giờ " + m + " phút";
+  }
+  function txt(v) { return v == null ? "" : String(v); }
+
+  // Normalize a label->count map or list into ordered [label, count] pairs.
+  function asCounts(v) {
+    var out = [];
+    if (Array.isArray(v)) {
+      v.forEach(function (item, i) {
+        if (item && typeof item === "object") {
+          var lab = item.label != null ? item.label : (item.name != null ? item.name : (item.key != null ? item.key : (item.t != null ? item.t : i)));
+          var c = item.count != null ? item.count : (item.value != null ? item.value : item.total);
+          out.push([String(lab), num(c) || 0]);
+        } else {
+          out.push([String(i), num(item) || 0]);
+        }
+      });
+    } else if (v && typeof v === "object") {
+      Object.keys(v).forEach(function (k) { out.push([k, num(v[k]) || 0]); });
+    }
+    return out;
+  }
+
+  function statusClass(s) {
+    var t = txt(s).toLowerCase();
+    if (t.indexOf("ok") >= 0 || t.indexOf("class") >= 0 || t.indexOf("success") >= 0 || t.indexOf("xác") >= 0 || t.indexOf("đạt") >= 0) { return "badge-ok"; }
+    if (t.indexOf("pend") >= 0 || t.indexOf("chờ") >= 0 || t.indexOf("wait") >= 0) { return "badge-pending"; }
+    if (t.indexOf("err") >= 0 || t.indexOf("fail") >= 0 || t.indexOf("lỗi") >= 0) { return "badge-error"; }
+    if (t.indexOf("unknown") >= 0 || t.indexOf("không") >= 0) { return "badge-unknown"; }
+    return "badge-neutral";
+  }
+
+  // Nhãn trạng thái tiếng Việt thống nhất cho KPI và lịch sử quét.
+  // Trạng thái chuẩn: classified, error, pending, unknown (lỗi dùng số ít "error").
+  var STATUS_LABELS = {
+    classified: "Đã phân loại",
+    success: "Đã phân loại",
+    ok: "Đã phân loại",
+    pending: "Chờ xử lý",
+    waiting: "Chờ xử lý",
+    error: "Lỗi",
+    errors: "Lỗi",
+    unknown: "Không rõ"
+  };
+  function statusLabel(s) {
+    var raw = txt(s);
+    return STATUS_LABELS[raw.toLowerCase()] || raw || "—";
+  }
+
+  // Nhãn tiếng Việt cho nguồn/đường nhận diện (via) trên biểu đồ.
+  var SOURCE_LABELS = {
+    local: "Cục bộ",
+    cloud: "Đám mây",
+    unknown: "Không rõ"
+  };
+  function sourceLabel(code) {
+    var raw = txt(code);
+    if (!raw) { return "—"; }
+    return SOURCE_LABELS[raw.toLowerCase()] || raw;
+  }
+
+  // Tên thân thiện tiếng Việt cho mã sự kiện phần cứng quan sát từ ESP.
+  var HARDWARE_LABELS = {
+    SENSOR_TR1: "Cảm biến kích (TR1)",
+    SENSOR_1R: "Cảm biến ngăn 1R",
+    SENSOR_2R: "Cảm biến ngăn 2R",
+    SERVO_1: "Động cơ Servo 1",
+    SERVO_2: "Động cơ Servo 2",
+    DISCONNECT: "Mất kết nối ESP"
+  };
+  function hardwareLabel(code) {
+    var raw = txt(code);
+    if (!raw) { return "—"; }
+    return HARDWARE_LABELS[raw.toUpperCase()] || raw;
+  }
+
+  function kpiCard(lbl, val, sub, cls) {
+    var d = document.createElement("div");
+    d.className = "kpi" + (cls ? " " + cls : "");
+    var l = document.createElement("div"); l.className = "lbl"; l.textContent = lbl;
+    var v = document.createElement("div"); v.className = "val"; v.textContent = val;
+    var s = document.createElement("div"); s.className = "sub"; s.textContent = sub || "";
+    d.appendChild(l); d.appendChild(v); d.appendChild(s);
+    return d;
+  }
+
+  function renderKpis(r) {
+    var grid = el("kpi-grid");
+    grid.textContent = "";
+    var cards = [
+      ["Tổng lượt quét", fmtInt(r.total), "", "accent"],
+      ["Đã phân loại", fmtInt(r.classified), "", "ok"],
+      ["Chờ xử lý", fmtInt(r.pending), "", ""],
+      ["Lỗi", fmtInt(r.errors), fmtPct(r.error_pct) + " tỉ lệ lỗi", "danger"],
+      ["Không rõ", fmtInt(r.unknown), "", ""],
+      ["Đã kiểm chứng", fmtInt(r.verified), "", ""],
+      ["Sai nhãn", fmtInt(r.wrong), fmtPct(r.wrong_pct) + " trên đã kiểm chứng", "warn"],
+      ["Đã nhận diện", fmtInt(r.recognized), fmtPct(r.recognition_pct) + " tỉ lệ nhận diện", "accent"],
+      ["Độ trễ TB → lệnh", fmtMs(r.avg_ms), "từ đầu tới khi ra lệnh", ""],
+      ["P95 độ trễ → lệnh", fmtMs(r.p95_ms), "95% lượt nhanh hơn hoặc bằng", ""],
+      ["Nhận diện TB → OCR", fmtMs(r.ocr_avg_ms), "từ kích hoạt tới khi nhận diện", ""],
+      ["P95 nhận diện → OCR", fmtMs(r.ocr_p95_ms), "95% lượt nhận diện nhanh hơn hoặc bằng", ""],
+      ["Lượt / phút", fmtRate(r.per_min), "trên mỗi phút chạy", ""],
+      ["Thời gian chạy", fmtDur(r.running_s), "", ""],
+      ["Thời gian dừng", fmtDur(r.stopped_s), "", ""]
+    ];
+    cards.forEach(function (c) { grid.appendChild(kpiCard(c[0], c[1], c[2], c[3])); });
+  }
+
+  function renderTimeline(entries) {
+    var box = el("timeline-chart");
+    box.textContent = "";
+    if (!entries.length) {
+      var p = document.createElement("p"); p.className = "dist-empty"; p.textContent = "Không có dữ liệu chuỗi thời gian.";
+      box.appendChild(p); return;
+    }
+    var W = 760, H = 260, padL = 42, padR = 12, padT = 16, padB = 46;
+    var plotW = W - padL - padR, plotH = H - padT - padB;
+    var max = 1;
+    entries.forEach(function (e) { if (e[1] > max) { max = e[1]; } });
+    var n = entries.length;
+    var slot = plotW / n;
+    var barW = Math.max(2, Math.min(46, slot * 0.62));
+
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("class", "timeline-svg");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Biểu đồ cột số lượt quét theo thời gian, tổng " + entries.length + " mốc.");
+
+    var axis = document.createElementNS(ns, "line");
+    axis.setAttribute("x1", padL); axis.setAttribute("y1", padT + plotH);
+    axis.setAttribute("x2", padL + plotW); axis.setAttribute("y2", padT + plotH);
+    axis.setAttribute("class", "tl-axis");
+    svg.appendChild(axis);
+
+    var step = Math.max(1, Math.ceil(n / 12));
+    entries.forEach(function (e, i) {
+      var x = padL + i * slot + (slot - barW) / 2;
+      var h = Math.max(1, (e[1] / max) * plotH);
+      var y = padT + plotH - h;
+      var rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", x.toFixed(1)); rect.setAttribute("y", y.toFixed(1));
+      rect.setAttribute("width", barW.toFixed(1)); rect.setAttribute("height", h.toFixed(1));
+      rect.setAttribute("rx", "3"); rect.setAttribute("class", "tl-bar");
+      var ttl = document.createElementNS(ns, "title");
+      ttl.textContent = e[0] + ": " + e[1].toLocaleString("vi-VN") + " lượt";
+      rect.appendChild(ttl);
+      svg.appendChild(rect);
+      if (e[1] > 0 && n <= 24) {
+        var vv = document.createElementNS(ns, "text");
+        vv.setAttribute("x", (x + barW / 2).toFixed(1)); vv.setAttribute("y", (y - 3).toFixed(1));
+        vv.setAttribute("text-anchor", "middle"); vv.setAttribute("class", "tl-value");
+        vv.textContent = String(e[1]);
+        svg.appendChild(vv);
+      }
+      if (i % step === 0) {
+        var lb = document.createElementNS(ns, "text");
+        lb.setAttribute("x", (x + barW / 2).toFixed(1)); lb.setAttribute("y", (padT + plotH + 14).toFixed(1));
+        lb.setAttribute("text-anchor", "middle"); lb.setAttribute("class", "tl-label");
+        lb.textContent = e[0];
+        svg.appendChild(lb);
+      }
+    });
+    box.appendChild(svg);
+  }
+
+  function renderDist(containerId, counts, emptyMsg, labelFn) {
+    var box = el(containerId);
+    box.textContent = "";
+    if (!counts.length) {
+      var p = document.createElement("p"); p.className = "dist-empty"; p.textContent = emptyMsg;
+      box.appendChild(p); return;
+    }
+    var max = 1;
+    counts.forEach(function (e) { if (e[1] > max) { max = e[1]; } });
+    counts.forEach(function (e) {
+      var raw = e[0];
+      var shown = labelFn ? labelFn(raw) : raw;
+      var row = document.createElement("div"); row.className = "dist-row";
+      var lb = document.createElement("div"); lb.className = "dist-label";
+      lb.title = shown === raw ? raw : (shown + " (" + raw + ")");
+      var nm = document.createElement("span"); nm.className = "dist-name"; nm.textContent = shown;
+      lb.appendChild(nm);
+      if (shown !== raw && raw) {
+        var cd = document.createElement("span"); cd.className = "dist-code"; cd.textContent = raw;
+        lb.appendChild(cd);
+      }
+      var track = document.createElement("div"); track.className = "dist-track";
+      var fill = document.createElement("div"); fill.className = "dist-fill";
+      fill.style.width = Math.max(2, (e[1] / max) * 100).toFixed(1) + "%";
+      track.appendChild(fill);
+      var cnt = document.createElement("div"); cnt.className = "dist-count"; cnt.textContent = e[1].toLocaleString("vi-VN");
+      row.appendChild(lb); row.appendChild(track); row.appendChild(cnt);
+      box.appendChild(row);
+    });
+  }
+
+  function renderRows(rows) {
+    var body = el("history-body");
+    body.textContent = "";
+    rows.forEach(function (row) {
+      var tr = document.createElement("tr");
+
+      var tdId = document.createElement("td"); tdId.className = "mono"; tdId.textContent = fmtInt(row.id);
+      tr.appendChild(tdId);
+
+      var tdImg = document.createElement("td");
+      var url = txt(row.image_url);
+      if (url) {
+        var img = document.createElement("img");
+        img.className = "thumb"; img.loading = "lazy"; img.alt = "Ảnh bìa lượt quét " + txt(row.id);
+        img.src = url;
+        img.addEventListener("error", function () {
+          var ph = document.createElement("div");
+          ph.className = "thumb-empty"; ph.textContent = "Không có ảnh";
+          if (img.parentNode) { img.parentNode.replaceChild(ph, img); }
+        });
+        tdImg.appendChild(img);
+      } else {
+        var ph0 = document.createElement("div"); ph0.className = "thumb-empty"; ph0.textContent = "Không có ảnh";
+        tdImg.appendChild(ph0);
+      }
+      tr.appendChild(tdImg);
+
+      var tdTime = document.createElement("td"); tdTime.className = "mono muted"; tdTime.textContent = txt(row.scanned_at) || "—";
+      tr.appendChild(tdTime);
+
+      var tdTitle = document.createElement("td"); tdTitle.className = "title-cell";
+      var tm = document.createElement("div"); tm.className = "title-main"; tm.textContent = txt(row.title) || "(không có tiêu đề)";
+      tdTitle.appendChild(tm);
+      tr.appendChild(tdTitle);
+
+      var tdBin = document.createElement("td"); var b1 = document.createElement("span"); b1.className = "badge badge-neutral"; b1.textContent = txt(row.bin) || "—"; tdBin.appendChild(b1);
+      tr.appendChild(tdBin);
+
+      var tdVia = document.createElement("td"); tdVia.className = "muted"; tdVia.textContent = txt(row.via) || "—";
+      tr.appendChild(tdVia);
+
+      var tdLat = document.createElement("td"); tdLat.className = "mono"; tdLat.textContent = fmtMs(row.latency_ms);
+      tr.appendChild(tdLat);
+
+      var tdStatus = document.createElement("td");
+      var rawStatus = txt(row.status);
+      var b2 = document.createElement("span"); b2.className = "badge " + statusClass(rawStatus);
+      b2.textContent = statusLabel(rawStatus);
+      if (rawStatus) { b2.title = rawStatus; }
+      tdStatus.appendChild(b2);
+      tr.appendChild(tdStatus);
+
+      var tdExp = document.createElement("td"); tdExp.className = "muted"; tdExp.textContent = txt(row.expected_bin) || "—";
+      tr.appendChild(tdExp);
+
+      var tdVer = document.createElement("td");
+      var ver = row.verified === true || row.verified === 1 || row.verified === "1";
+      var b3 = document.createElement("span"); b3.className = "badge " + (ver ? "badge-ok" : "badge-neutral");
+      b3.textContent = ver ? "Đã kiểm chứng" : "Chưa";
+      tdVer.appendChild(b3);
+      tr.appendChild(tdVer);
+
+      body.appendChild(tr);
+    });
+  }
+
+  function renderPager(r) {
+    state.pages = Math.max(1, num(r.pages) || 1);
+    state.page = Math.max(1, num(r.page) || 1);
+    var total = num(r.total) || 0;
+    var startRow = total === 0 ? 0 : (state.page - 1) * state.per_page + 1;
+    var endRow = Math.min(total, state.page * state.per_page);
+    el("pager-info").textContent = "Hiển thị " + startRow.toLocaleString("vi-VN") + "–" + endRow.toLocaleString("vi-VN") + " trên " + total.toLocaleString("vi-VN") + " lượt quét";
+    el("pager-page").textContent = "Trang " + state.page + " / " + state.pages;
+    el("btn-prev").disabled = state.page <= 1;
+    el("btn-next").disabled = state.page >= state.pages;
+  }
+
+  function renderAll(r) {
+    renderKpis(r);
+    renderTimeline(asCounts(r.timeline));
+    renderDist("dist-bins", asCounts(r.bins), "Không có dữ liệu ngăn.");
+    renderDist("dist-subjects", asCounts(r.subjects), "Không có dữ liệu môn học.");
+    renderDist("dist-grades", asCounts(r.grades), "Không có dữ liệu khối lớp.");
+    renderDist("dist-sources", asCounts(r.sources), "Không có dữ liệu nguồn nhận diện.", sourceLabel);
+    renderDist("dist-hardware", asCounts(r.hardware), "Không có sự kiện phần cứng.", hardwareLabel);
+    var rows = Array.isArray(r.rows) ? r.rows : [];
+    renderRows(rows);
+    renderPager(r);
+    var hasData = (num(r.total) || 0) > 0;
+    setState(hasData ? "none" : "empty", hasData ? "" : "Chưa có lượt quét nào khớp bộ lọc hiện tại.");
+    var stamp = el("updated-at");
+    stamp.textContent = "Cập nhật lúc " + new Date().toLocaleTimeString("vi-VN");
+    updateDownloads();
+  }
+
+  function updateDownloads() {
+    el("dl-csv").href = "/api/export/statistics.csv?" + params(false).toString();
+    el("dl-xlsx").href = "/api/export/statistics.xlsx?" + params(false).toString();
+    el("dl-pdf").href = "/api/export/statistics.pdf?" + params(false).toString();
+  }
+
+  function load(showLoader) {
+    if (inFlight) { try { inFlight.abort(); } catch (e) {} }
+    inFlight = ("AbortController" in window) ? new AbortController() : null;
+    if (showLoader) { setState("loading"); }
+    var url = "/api/statistics?" + params(true).toString();
+    var opts = { headers: { "Accept": "application/json" }, credentials: "same-origin" };
+    if (inFlight) { opts.signal = inFlight.signal; }
+    fetch(url, opts).then(function (resp) {
+      if (resp.status === 401 || resp.status === 403) {
+        throw new Error("Phiên quản trị không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại tại Bảng điều khiển rồi tải lại trang.");
+      }
+      if (!resp.ok) { throw new Error("Máy chủ trả về mã " + resp.status + "."); }
+      return resp.json();
+    }).then(function (data) {
+      if (!data || data.ok !== true || !data.report) {
+        throw new Error((data && data.error) ? String(data.error) : "Dữ liệu thống kê không hợp lệ.");
+      }
+      renderAll(data.report);
+    }).catch(function (err) {
+      if (err && err.name === "AbortError") { return; }
+      setState("error", (err && err.message) ? err.message : "Không tải được dữ liệu thống kê.");
+    }).finally(function () { inFlight = null; });
+  }
+
+  function readFilters() {
+    state.period = el("f-period").value || "day";
+    state.start = el("f-start").value || "";
+    state.end = el("f-end").value || "";
+    state.q = el("f-q").value.trim();
+    state.bin = el("f-bin").value || "";
+    state.per_page = parseInt(el("f-per").value, 10) || 30;
+  }
+
+  el("filter-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    readFilters();
+    state.page = 1;
+    load(true);
+  });
+
+  el("btn-reset").addEventListener("click", function () {
+    el("f-period").value = "day";
+    el("f-start").value = "";
+    el("f-end").value = "";
+    el("f-q").value = "";
+    el("f-bin").value = "";
+    el("f-per").value = "30";
+    readFilters();
+    state.page = 1;
+    load(true);
+  });
+
+  el("btn-refresh").addEventListener("click", function () { load(true); });
+  el("btn-prev").addEventListener("click", function () { if (state.page > 1) { state.page -= 1; load(true); } });
+  el("btn-next").addEventListener("click", function () { if (state.page < state.pages) { state.page += 1; load(true); } });
+
+  el("btn-auto").addEventListener("click", function () {
+    autoRefresh = !autoRefresh;
+    this.setAttribute("aria-pressed", autoRefresh ? "true" : "false");
+    this.textContent = "Tự động cập nhật: " + (autoRefresh ? "BẬT" : "TẮT");
+    schedule();
+  });
+
+  function userBusy() {
+    var a = document.activeElement;
+    if (!a) { return false; }
+    var tag = (a.tagName || "").toLowerCase();
+    return tag === "input" || tag === "select" || tag === "textarea";
+  }
+
+  function schedule() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (!autoRefresh) { return; }
+    timer = setInterval(function () {
+      if (document.hidden || userBusy()) { return; }
+      load(false);
+    }, AUTO_MS);
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && autoRefresh) { load(false); }
+  });
+
+  // Initial load
+  readFilters();
+  load(true);
+  schedule();
+})();
+</script>
+</body>
+</html>

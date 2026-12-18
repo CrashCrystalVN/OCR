@@ -13,6 +13,7 @@ import serial.tools.list_ports
 import app_gui_ocr as core
 import gemini_vision as gv
 import library_db as ldb
+import station_events
 from booksort.hardware.esp32_protocol import (
     ROUTING_OP_CMDS,
     encode_serial_cmd,
@@ -128,6 +129,10 @@ class SerialHardwareMixin:
                 self._serial_tx_fail_streak = 0
                 self.ui_q.put(("esp_pill", (f"ESP32: {port}", C_EMERALD, True)))
                 self.log_esp(f"Đã kết nối {port} @ {baud}")
+                try:
+                    station_events.note_connected()
+                except Exception:
+                    _LOG.debug("Bỏ qua lỗi telemetry kết nối", exc_info=True)
                 threading.Thread(target=self._serial_reader, args=(ser, reader_done), daemon=True).start()
                 time.sleep(0.3)
                 if not getattr(self, "_closing", False) and seq == getattr(self, "_serial_connect_seq", seq):
@@ -151,6 +156,10 @@ class SerialHardwareMixin:
         with self.ser_lock:
             ser = self.ser
             self.ser = None
+        try:
+            station_events.note_disconnect()
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi telemetry ngắt kết nối", exc_info=True)
         self.conveyor_running = False
         self._invalidate_pending_captures()
         self._reset_route_tracking("DISCONNECT_SERIAL")
@@ -256,6 +265,10 @@ class SerialHardwareMixin:
         finally:
             if reader_done is not None:
                 reader_done.set()
+        try:
+            station_events.note_disconnect()
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi telemetry đóng cổng đọc", exc_info=True)
         self.ui_q.put(("serial_closed", ser))
 
     def _play_pc_alarm(self, kind: str = "siren") -> bool:
@@ -312,6 +325,16 @@ class SerialHardwareMixin:
     def _finish_route(self, op, completed, reason: str = ""):
         if op and hasattr(self, "_station_outcomes"):
             self.ui_q.put(("route_outcome", (op, bool(completed), time.monotonic(), reason)))
+        if op and not completed:
+            # Persist an explicit PC-side failure (SERIAL_WRITE_FAIL,
+            # QUEUE_CLEARED:*, SEND_FAILED, OP_FAIL ...).  ``note_route``
+            # de-duplicates by op uid, so a firmware OP_FAIL line already seen
+            # through ``note_line`` is never stored twice.  Telemetry must never
+            # break the serial path, so errors are swallowed here.
+            try:
+                station_events.note_route(op, False)
+            except Exception:
+                _LOG.debug("Bỏ qua lỗi telemetry ROUTE_FAIL", exc_info=True)
         self._prune_expired_route_pending()
         tracker = get_route_tracker(self)
         with tracker.lock:
@@ -348,6 +371,11 @@ class SerialHardwareMixin:
             commit_mode4_inventory(self, inv_res[0], inv_res[1])
 
     def _on_esp_line(self, clean):
+        try:
+            station_events.note_line(clean)
+            station_events.note_motion(station_events.motion_from_line(clean))
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi telemetry dòng serial", exc_info=True)
         if hasattr(self, "_station_outcomes"):
             motion = None
             if clean.startswith("SENSORS:"):
@@ -866,7 +894,12 @@ class SerialHardwareMixin:
                     self._prune_serial_status_locked(tx_q)
                 tx_q.put(item)
                 return True
-        return self._write_serial_cmd_sync(item)
+        sent = self._write_serial_cmd_sync(item)
+        if not sent:
+            op = str(cmd).partition("@")[2]
+            if op:
+                self._finish_route(op, False, reason="SEND_FAILED")
+        return sent
 
     def _invalidate_pending_captures(self):
         self._discard_before = time.monotonic()

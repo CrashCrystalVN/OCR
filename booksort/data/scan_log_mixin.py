@@ -4,6 +4,7 @@
 import csv
 import hashlib
 import io
+import json
 import tempfile
 import uuid
 import os
@@ -322,6 +323,46 @@ def _scan_identity(scan):
     return uid
 
 
+def _station_metadata(scan, metadata):
+    """Merge station timing/routing fields into the scan metadata for the DB write.
+
+    Preserves the caller's metadata (dict or JSON string) and never mutates the
+    scan or the metadata input. ``station_ocr_ms`` is only written when the scan
+    actually carries ``t_ocr``; no fallback timing is invented. ``station_queued``
+    and ``station_route_uid`` are only written when an ``op_id`` exists, so events
+    can be matched through the operation even when ``scan_uid`` is already set.
+    """
+    additions = {}
+    t_ocr = scan.get("t_ocr")
+    if t_ocr is not None:
+        try:
+            additions["station_ocr_ms"] = int(t_ocr)
+        except (TypeError, ValueError):
+            pass
+    operation = str(scan.get("op_id") or "").strip()
+    if operation:
+        additions["station_queued"] = bool(scan.get("queued"))
+        additions["station_route_uid"] = "op_" + hashlib.sha256(
+            operation.encode("utf-8")
+        ).hexdigest()
+    if not additions:
+        return metadata
+    if isinstance(metadata, dict):
+        merged = dict(metadata)
+        merged.update(additions)
+        return merged
+    if isinstance(metadata, str):
+        try:
+            parsed = json.loads(metadata)
+        except (TypeError, ValueError):
+            return metadata
+        if not isinstance(parsed, dict):
+            return metadata
+        parsed.update(additions)
+        return json.dumps(parsed, ensure_ascii=False)
+    return additions
+
+
 def _save_scan_image(uid, crop):
     if crop is None or not getattr(crop, "size", 0):
         return ""
@@ -462,7 +503,13 @@ class ScanLoggingMixin:
                     "t1_ms": int(scan.get("t1_ms", 0) or 0),
                     "t2_ms": int(scan.get("t2_ms", 0) or 0),
                     "shelf_location": shelf_loc,
-                    "metadata_json": scan.get("metadata") or scan.get("metadata_json") or scan.get("search_meta") or {},
+                    "metadata_json": _station_metadata(
+                        scan,
+                        scan.get("metadata")
+                        or scan.get("metadata_json")
+                        or scan.get("search_meta")
+                        or {},
+                    ),
                 })
                 if isinstance(rec, dict):
                     try:

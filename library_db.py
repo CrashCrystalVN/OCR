@@ -59,6 +59,10 @@ VALID_CONDITIONS = ("Tốt", "Cấn góc nhẹ", "Tróc bìa", "Rách / Hư hạ
 
 SCHEMA_VERSION = 6
 
+# Nhật ký telemetry trạm (STATION_STATS) sinh ra rất thường xuyên; phải được GIỮ LẠI khi
+# DB prune `system_events` để không bị đẩy khỏi cửa sổ retention bởi lưu lượng lớn.
+STATION_STATS_CATEGORY = "STATION_STATS"
+
 _SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -182,6 +186,7 @@ CREATE TABLE IF NOT EXISTS system_events (
 
 CREATE INDEX IF NOT EXISTS idx_events_time ON system_events(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_cat ON system_events(category);
+CREATE INDEX IF NOT EXISTS idx_events_cat_time ON system_events(category, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS sync_state (
     file_key  TEXT PRIMARY KEY,
@@ -752,16 +757,24 @@ class LibraryDB:
         }
 
     def prune_old_events(self, keep_last: int = 1000) -> int:
-        """Giữ lại tối đa `keep_last` nhật ký hệ thống mới nhất để giữ DB luôn gọn nhẹ."""
+        """Giữ lại tối đa `keep_last` nhật ký hệ thống mới nhất để giữ DB luôn gọn nhẹ.
+
+        Nhật ký telemetry trạm (STATION_STATS) được loại khỏi CẢ mốc cắt (cutoff) LẪN câu lệnh
+        xóa, nên dù sinh ra dày đặc cũng không bị prune và không đẩy nhật ký thường ra khỏi
+        cửa sổ retention.
+        """
         keep = max(50, int(keep_last))
         with self.transaction() as conn:
             cutoff = conn.execute(
-                "SELECT id FROM system_events ORDER BY id DESC LIMIT 1 OFFSET ?",
-                (keep - 1,),
+                "SELECT id FROM system_events WHERE category <> ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                (STATION_STATS_CATEGORY, keep - 1),
             ).fetchone()
             if not cutoff:
                 return 0
-            cur = conn.execute("DELETE FROM system_events WHERE id < ?", (int(cutoff["id"]),))
+            cur = conn.execute(
+                "DELETE FROM system_events WHERE category <> ? AND id < ?",
+                (STATION_STATS_CATEGORY, int(cutoff["id"])),
+            )
             return int(cur.rowcount or 0)
 
     def log_event(self, level: str, category: str, code: str, message: str, details: dict = None):
@@ -963,8 +976,8 @@ class LibraryDB:
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM system_events ORDER BY id DESC LIMIT ?",
-                    (lim,),
+                    "SELECT * FROM system_events WHERE category <> ? ORDER BY id DESC LIMIT ?",
+                    (STATION_STATS_CATEGORY, lim),
                 ).fetchall()
             return [dict(r) for r in rows]
 
