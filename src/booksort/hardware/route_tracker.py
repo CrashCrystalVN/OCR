@@ -237,18 +237,18 @@ def _emit_route_log(app, msg: str):
         try:
             app._log_route_event(msg)
             return
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             pass
     if hasattr(app, "log_esp"):
         try:
             app.log_esp(msg)
             return
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             pass
     if hasattr(app, "log_ai"):
         try:
             app.log_ai(msg)
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             pass
 
 

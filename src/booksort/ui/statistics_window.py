@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import time
 import queue
+import sqlite3
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -707,7 +708,7 @@ class StatisticsWindow(ctk.CTkToplevel):
                 if db is not None and hasattr(db, "release_thread_connection"):
                     try:
                         db.release_thread_connection()
-                    except Exception:
+                    except (sqlite3.Error, AttributeError, RuntimeError):
                         pass
 
         threading.Thread(target=work, daemon=True, name="stats-report").start()
@@ -1014,7 +1015,7 @@ class StatisticsWindow(ctk.CTkToplevel):
                 if db is not None and hasattr(db, "release_thread_connection"):
                     try:
                         db.release_thread_connection()
-                    except Exception:
+                    except (sqlite3.Error, AttributeError, RuntimeError):
                         pass
 
         threading.Thread(target=work, daemon=True, name="stats-export").start()
@@ -1060,7 +1061,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         if callable(callback):
             try:
                 callback()
-            except Exception:
+            except (tk.TclError, RuntimeError, AttributeError):
                 pass
 
 

@@ -39,7 +39,7 @@ def get_openrouter_spend(api_key: str) -> float:
                 return float(budgets[0]["spend_usd"])
             if "usage" in data:
                 return float(data["usage"])
-    except Exception:
+    except (requests.RequestException, ValueError, TypeError, KeyError, IndexError):
         pass
     return -1.0
 

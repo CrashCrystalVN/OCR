@@ -20,7 +20,7 @@ Hệ thống tích hợp phần cứng băng tải + servo (ESP32-S3), thị gi�
 | `src/booksort/runtime/` | `process_manager.py`, `undo_restore.py`. |
 | `esp32_firmware/` | Firmware ESP32-S3 **V2.8.0** (FIFO 2 trạm, debounce, checksum `*XX`, watchdog 5s, E-stop GPIO13). |
 | `benchmarks/` | `runner.py` (schema v1.0 tách `exact_match` vs `ocr_readability`), `synthetic_gen.py` (16 ảnh bìa không bản quyền), `verify_dataset.py` (SHA-256), `manifest.json`, `legacy/`. |
-| `tests/` | **50 file test (`545 passed, 58 subtests passed`, coverage `65%`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` và kiểm chứng 89/89 route Flask (`test_web_route_parity.py`). |
+| `tests/` | **51 file test (`549 passed, 58 subtests passed`, coverage `65.32%`, sàn CI `65%`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` và kiểm chứng 89/89 route Flask (`test_web_route_parity.py`). |
 
 ## 2. Cấu hình, Secrets & Dữ liệu runtime
 
@@ -64,7 +64,7 @@ python benchmarks/runner.py --dataset synthetic --offline --out benchmarks/resul
 python benchmarks/verify_dataset.py
 ```
 
-- **CI ([.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/codeql.yml](.github/workflows/codeql.yml)):** mọi GitHub Action khóa theo commit SHA (`node24`), gồm `lint` (Ruff nghiêm + ratchet `BLE001=493 / S110=25 / total=518`), `security` (`pip-audit --strict`), `test` (`pytest tests/ --cov=booksort` + `verify_assets.py`), `firmware` (khóa `esp32:esp32@3.3.13`), và **CodeQL** (`security-extended` cho Python).
+- **CI ([.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/codeql.yml](.github/workflows/codeql.yml)):** mọi GitHub Action khóa theo commit SHA (`node24`), gồm `lint` (Ruff nghiêm + ratchet `BLE001=415 / S110=0 / total=415`), `security` (`pip-audit --strict`), `test` (`pytest tests/ --cov=booksort --cov-fail-under=65` + `verify_assets.py`), `firmware` (khóa `esp32:esp32@3.3.13`), và **CodeQL** (`security-extended` cho Python).
 - **Tách dependency:** `requirements.txt` (runtime), `requirements.lock` (khóa SHA-256 bằng `uv pip compile --generate-hashes`), `requirements-dev.txt` (lint/test/audit/pyinstaller), `requirements-train.txt` (`matplotlib` cho vẽ sơ đồ & huấn luyện).
 - **Lỗ hổng đã nâng cấp:** từ **212 advisory** trên bộ pin cũ xuống **0 lỗi có bản vá** (duy nhất `CVE-2026-137940` ở `pillow==13.0.0` chưa có fix upstream, chỉ ảnh hưởng `PIL.ImageMath` không được dùng trong repo — đã ghi hạn xem lại `2027-01-31` trong CI).
 

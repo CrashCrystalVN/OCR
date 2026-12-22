@@ -1963,7 +1963,7 @@ class ClassificationPipelineMixin:
                     meta_payload["subject"] = det_s
                 if not meta_payload.get("grade") and det_g and det_g != "Khác":
                     meta_payload["grade"] = det_g
-            except Exception:
+            except (ImportError, ValueError, TypeError, AttributeError):
                 pass
         scan = {
             "id": self.scan_seq,

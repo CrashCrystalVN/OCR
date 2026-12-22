@@ -934,7 +934,7 @@ class CatalogRepoMixin:
                         subj_val = det_s
                     if (not grade_val or grade_val == "Khác") and det_g and det_g != "Khác":
                         grade_val = det_g
-                except Exception:
+                except (ImportError, ValueError, TypeError, AttributeError):
                     pass
             if not grade_val or grade_val == "Khác":
                 m_g = re.search(r"\b(1[0-2]|[1-9])\b", raw_title)

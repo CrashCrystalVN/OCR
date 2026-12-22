@@ -242,7 +242,7 @@ def load_app_config(config_path: str = None) -> dict:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 cfg.update(loaded)
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi (%s:180)", __name__, exc_info=True)
     sec_path = secrets_file_for_config(path)
     if os.path.exists(sec_path):
@@ -253,7 +253,7 @@ def load_app_config(config_path: str = None) -> dict:
                 for sk in SECRET_CONFIG_KEYS:
                     if sk in sec_loaded and str(sec_loaded.get(sk) or "").strip():
                         cfg[sk] = str(sec_loaded.get(sk)).strip()
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi (%s:191)", __name__, exc_info=True)
     for sk, env_name in _SECRET_ENV_MAP.items():
         env_v = str(os.environ.get(env_name) or "").strip()
@@ -302,7 +302,7 @@ def _save_app_config_unlocked(config_path: str, updates: dict, allow_clear_secre
                 old_sec = json.load(sf)
             if isinstance(old_sec, dict):
                 sec_data.update(old_sec)
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi (%s:251)", __name__, exc_info=True)
 
     # Chỉ đọc secrets từ đĩa (KHÔNG nạp từ biến môi trường os.environ để tránh ghi secret tạm xuống đĩa).
@@ -327,7 +327,7 @@ def _save_app_config_unlocked(config_path: str, updates: dict, allow_clear_secre
             else:
                 merged = dict(disk_secrets)
                 merged.update(updates or {})
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             merged = dict(disk_secrets)
             merged.update(updates or {})
     else:
@@ -361,7 +361,7 @@ def prewarm_gemini_connection() -> None:
     """Mở sẵn kết nối HTTPS/TLS tới Google Gemini API để lượt quét đầu không bị trễ bắt tay TLS."""
     try:
         _GEMINI_SESSION.head("https://generativelanguage.googleapis.com/", timeout=4.0)
-    except Exception:
+    except (requests.RequestException, OSError):
         _LOG.debug("Bỏ qua lỗi (%s:281)", __name__, exc_info=True)
 
 
@@ -369,7 +369,7 @@ def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> No
     """Mở sẵn kết nối HTTPS/TLS tới OpenRouter API (chỉ gửi POST làm ấm trả phí khi prewarm_cloud_on_startup=True)."""
     try:
         _GEMINI_SESSION.head(OPENROUTER_MODELS_LIST_URL, timeout=4.0)
-    except Exception:
+    except (requests.RequestException, OSError):
         _LOG.debug("Bỏ qua lỗi (%s:289)", __name__, exc_info=True)
     if str(os.environ.get("BOOKSORT_DISABLE_PREWARM") or "").strip() == "1":
         return
@@ -424,7 +424,7 @@ def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> No
                 "messages": [{"role": "user", "content": "OK"}],
             }
             _GEMINI_SESSION.post(OPENROUTER_API_URL, headers=headers, json=payload, timeout=5.0)
-    except Exception:
+    except (requests.RequestException, OSError):
         _LOG.debug("Bỏ qua lỗi (%s:343)", __name__, exc_info=True)
 
 
@@ -754,7 +754,7 @@ def parse_gemini_response(raw_text: str, bins_dict: dict = None) -> dict:
                 if isinstance(parsed, dict):
                     data = parsed
                     parsed_json_obj = True
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 data = {}
         if not parsed_json_obj:
             for candidate in reversed(re.findall(r"\{[^{}]*\}", cleaned, flags=re.S)):
@@ -764,7 +764,7 @@ def parse_gemini_response(raw_text: str, bins_dict: dict = None) -> dict:
                         data = parsed
                         parsed_json_obj = True
                         break
-                except Exception:
+                except (json.JSONDecodeError, ValueError, TypeError):
                     continue
 
     is_book_flag = _parse_bool_flag(data.get("la_sach") if "la_sach" in data else data.get("is_book"))
@@ -1170,7 +1170,7 @@ def classify_image_with_gemini(
         if status_code == 400 and ("thinkingConfig" in gen_cfg or "responseSchema" in gen_cfg):
             try:
                 err_txt = str((resp.json() or {}).get("error", {}).get("message", "") or getattr(resp, "text", ""))
-            except Exception:
+            except (ValueError, TypeError, KeyError, AttributeError):
                 err_txt = str(getattr(resp, "text", "") or "")
             err_l = err_txt.lower()
             if "thinking" in err_l or "schema" in err_l or "responseschema" in err_l:
@@ -1191,13 +1191,13 @@ def classify_image_with_gemini(
                                 resp = _post_payload(low_tc_cfg, req_timeout=max(0.8, rem_t2))
                                 raw_status = getattr(resp, "status_code", 500)
                                 status_code = int(raw_status) if raw_status is not None else 500
-                except Exception:
+                except (requests.RequestException, OSError, ValueError, TypeError):
                     _LOG.debug("Bỏ qua lỗi (%s:947)", __name__, exc_info=True)
 
         elapsed_ms = int((time.time() - t_call) * 1000)
         try:
             resp_json = resp.json()
-        except Exception:
+        except (ValueError, TypeError):
             resp_json = None
 
         if status_code >= 400:

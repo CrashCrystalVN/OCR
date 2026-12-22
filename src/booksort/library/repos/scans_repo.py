@@ -122,7 +122,7 @@ class ScansRepoMixin:
                     meta_obj["subject"] = det_s
                 if (not meta_obj.get("grade") or meta_obj.get("grade") == "Khác") and det_g and det_g != "Khác":
                     meta_obj["grade"] = det_g
-            except Exception:
+            except (ImportError, ValueError, TypeError, AttributeError):
                 pass
         meta_json_str = json.dumps(meta_obj, ensure_ascii=False) if meta_obj else "{}"
 

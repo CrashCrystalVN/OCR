@@ -3,6 +3,7 @@
 
 import re
 import queue
+import sqlite3
 import threading
 import time
 import uuid
@@ -131,7 +132,7 @@ class SerialHardwareMixin:
                 self.log_esp(f"Đã kết nối {port} @ {baud}")
                 try:
                     station_events.note_connected()
-                except Exception:
+                except (AttributeError, RuntimeError, ValueError, TypeError):
                     _LOG.debug("Bỏ qua lỗi telemetry kết nối", exc_info=True)
                 threading.Thread(target=self._serial_reader, args=(ser, reader_done), daemon=True).start()
                 time.sleep(0.3)
@@ -158,7 +159,7 @@ class SerialHardwareMixin:
             self.ser = None
         try:
             station_events.note_disconnect()
-        except Exception:
+        except (AttributeError, RuntimeError, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi telemetry ngắt kết nối", exc_info=True)
         self.conveyor_running = False
         self._invalidate_pending_captures()
@@ -171,7 +172,7 @@ class SerialHardwareMixin:
                     item = tx_q.get_nowait()
                     if item is None:
                         drained_none = True
-                except Exception:
+                except queue.Empty:
                     break
             if drained_none:
                 tx_q.put(None)
@@ -183,12 +184,12 @@ class SerialHardwareMixin:
                 try:
                     if hasattr(s, "cancel_read"):
                         s.cancel_read()
-                except Exception:
+                except (OSError, AttributeError, ValueError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi (%s:cancel_read)", __name__, exc_info=True)
                 try:
                     if hasattr(s, "cancel_write"):
                         s.cancel_write()
-                except Exception:
+                except (OSError, AttributeError, ValueError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi (%s:112)", __name__, exc_info=True)
                 if ev is not None:
                     try:
@@ -200,7 +201,7 @@ class SerialHardwareMixin:
                         if getattr(self, "_serial_resync_port", None) is s:
                             self._serial_resync_port = None
                         s.close()
-                except Exception:
+                except (OSError, AttributeError, ValueError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi (%s:116)", __name__, exc_info=True)
 
             self._serial_close_thread = threading.Thread(target=_close_bg, args=(ser, reader_done), daemon=True)
@@ -272,7 +273,7 @@ class SerialHardwareMixin:
                 reader_done.set()
         try:
             station_events.note_disconnect()
-        except Exception:
+        except (AttributeError, RuntimeError, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi telemetry đóng cổng đọc", exc_info=True)
         self.ui_q.put(("serial_closed", ser))
 
@@ -290,12 +291,12 @@ class SerialHardwareMixin:
             try:
                 self.log_esp(msg)
                 return
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass
         if hasattr(self, "log_ai"):
             try:
                 self.log_ai(msg)
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass
 
     def _prune_expired_route_pending(self, now=None) -> int:
@@ -337,7 +338,7 @@ class SerialHardwareMixin:
                 _is_manual_fail = _cmd_base.startswith("MANUAL_")
                 if not _is_manual_fail:
                     station_events.note_route(op, False)
-            except Exception:
+            except (AttributeError, RuntimeError, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi telemetry ROUTE_FAIL", exc_info=True)
         self._prune_expired_route_pending()
         tracker = get_route_tracker(self)
@@ -378,7 +379,7 @@ class SerialHardwareMixin:
         try:
             station_events.note_line(clean)
             station_events.note_motion(station_events.motion_from_line(clean))
-        except Exception:
+        except (AttributeError, RuntimeError, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi telemetry dòng serial", exc_info=True)
         if hasattr(self, "_station_outcomes"):
             motion = None
@@ -500,7 +501,7 @@ class SerialHardwareMixin:
             self._play_pc_alarm("siren")
             try:
                 ldb.get_db().log_event("WARNING", "HARDWARE", err_code, msg)
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:203)", __name__, exc_info=True)
             self.send_cmd("STATUS")
         elif clean == "WARN:REJECT_TOO_FAR":
@@ -541,7 +542,7 @@ class SerialHardwareMixin:
             self.log_esp(dbg)
             try:
                 ldb.get_db().log_event("WARNING", "HARDWARE", "ERR_HW_FIFO_TIMEOUT", dbg, {"bin": slot})
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:237)", __name__, exc_info=True)
             self.send_cmd("STATUS")
         elif clean.startswith("WARN:SENSOR_STUCK_"):
@@ -558,7 +559,7 @@ class SerialHardwareMixin:
                 self._play_pc_alarm("siren")
             try:
                 ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_SENSOR_JAM", dbg, {"sensor": sname})
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:254)", __name__, exc_info=True)
         elif clean in ("DOOR:OPEN", "DOOR:CLOSED"):
             is_open = (clean == "DOOR:OPEN")
@@ -579,7 +580,7 @@ class SerialHardwareMixin:
                         "INFO", "RFID", "RFID_TAP",
                         f"Quét thẻ RFID UID={uid}", {"uid": uid},
                     )
-                except Exception:
+                except (sqlite3.Error, OSError, ValueError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi ghi log RFID (%s)", __name__, exc_info=True)
         elif clean.startswith("STATE:SAFETY_STOP:"):
             reason = clean.split(":", 2)[2].strip() or "UNKNOWN"

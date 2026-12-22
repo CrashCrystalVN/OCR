@@ -776,7 +776,7 @@ def _render_pdf(data):
         _pdf_footers(writer)
         try:
             doc.subset_fonts()
-        except Exception:
+        except (RuntimeError, ValueError, OSError):
             pass
         return doc.tobytes(garbage=3, deflate=True)
     finally:

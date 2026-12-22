@@ -1808,7 +1808,7 @@ class ModernBookSortApp(
                             try:
                                 if mgr_win.winfo_exists():
                                     tap_cb(uid, tag)
-                            except Exception:
+                            except (tk.TclError, RuntimeError, TypeError, AttributeError):
                                 pass
                 elif kind == "call":
                     if callable(payload):

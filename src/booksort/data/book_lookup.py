@@ -232,7 +232,7 @@ class BookMetadataCache:
                             continue
                         clean[k] = v
                     self.data = clean
-            except Exception:
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
                 self.data = {}
 
     def _write_disk_locked(self, from_timer: bool = False) -> bool:
@@ -307,7 +307,7 @@ class BookMetadataCache:
             if self._save_timer is not None:
                 try:
                     self._save_timer.cancel()
-                except Exception:
+                except (AttributeError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi (%s:218)", __name__, exc_info=True)
                 self._save_timer = None
             if self._dirty:
@@ -506,7 +506,7 @@ def lookup_google_books(
         _provider_circuit_note("google_books", False, 0, 0.0, get_fn)
         err = dbglog.log_debug_error("ERR_GBOOKS_TIMEOUT", f"Google Books API quá thời gian ({timeout}s)", level="WARNING", query=q[:50])
         return {"ok": False, "found": False, "status": 408, "latency_ms": int((time.time() - t0) * 1000), "error": err}
-    except Exception as e:
+    except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
         _provider_circuit_note("google_books", False, 0, 0.0, get_fn)
         err = dbglog.log_debug_error("ERR_GBOOKS_NET", "Lỗi tra cứu Google Books API", level="WARNING", query=q[:50], err=e)
         return {"ok": False, "found": False, "status": 0, "latency_ms": int((time.time() - t0) * 1000), "error": err}
@@ -602,7 +602,7 @@ def lookup_ppdvn(
             cached = cache_obj.get(cache_key)
             if isinstance(cached, dict) and cached.get("ok"):
                 return dict(cached, from_cache=True)
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             cache_obj = None
 
     if not _provider_circuit_allows("ppdvn", get_fn):
@@ -786,7 +786,7 @@ def lookup_ppdvn(
         _provider_circuit_note("ppdvn", False, 0, 0.0, get_fn)
         err = dbglog.log_debug_error("ERR_PPDVN_TIMEOUT", f"Cổng PPDVN quá thời gian ({timeout}s)", level="WARNING", query=q[:50])
         return {"ok": False, "found": False, "status": 408, "latency_ms": int((time.time() - t0) * 1000), "error": err}
-    except Exception as e:
+    except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
         _provider_circuit_note("ppdvn", False, 0, 0.0, get_fn)
         err = dbglog.log_debug_error("ERR_PPDVN_NET", "Lỗi kết nối cổng PPDVN", level="WARNING", query=q[:50], err=e)
         return {"ok": False, "found": False, "status": 0, "latency_ms": int((time.time() - t0) * 1000), "error": err}
@@ -1273,7 +1273,7 @@ def _retry_after_seconds(resp) -> float:
         if val is None:
             val = headers.get("retry-after", "") if hasattr(headers, "get") else ""
         return max(0.0, float(str(val).strip())) if str(val).strip() else 0.0
-    except Exception:
+    except (ValueError, TypeError):
         return 0.0
 
 
@@ -1678,7 +1678,7 @@ def lookup_official_vn_price(
         for f in futs:
             try:
                 all_cands.extend(f.result())
-            except Exception:
+            except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError, OSError):
                 _LOG.debug("Bỏ qua lỗi (%s:1161)", __name__, exc_info=True)
 
     if not all_cands:
@@ -1764,7 +1764,7 @@ def _fetch_tiki_product_detail(
         cached = cache_obj.get(cache_key)
         if isinstance(cached, dict) and cached:
             return dict(cached)
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         cache_obj = None
     lk = _get_tiki_detail_lock(pid)
     with lk:
@@ -1935,7 +1935,7 @@ def lookup_slims_web_match(
                 out_cw = dict(cached_web)
                 out_cw["from_cache"] = True
                 return out_cw
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             web_cache_key = ""
 
     eff_to = min(max(1.0, float(timeout or 2.2)), 5.0)
@@ -2105,7 +2105,7 @@ def lookup_slims_web_match(
                 continue
             try:
                 cands.extend(f.result())
-            except Exception:
+            except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError, OSError):
                 _LOG.debug("Bỏ qua lỗi (%s:1483)", __name__, exc_info=True)
         try:
             meta_res = f_meta.result() or {}
@@ -2127,7 +2127,7 @@ def lookup_slims_web_match(
             meta_res = {}
         try:
             ol_res = (f_ol.result() or {}) if f_ol is not None else {}
-        except Exception:
+        except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError, OSError):
             ol_res = {}
 
     # So khớp trực quan ảnh bìa với tối đa 3 ứng viên hàng đầu
@@ -2293,12 +2293,12 @@ def _extract_ai_json(raw_txt: str):
     try:
         parsed = json.loads(cleaned)
         return parsed[0] if isinstance(parsed, list) and parsed else parsed
-    except Exception:
+    except (json.JSONDecodeError, ValueError, TypeError):
         m_js = re.search(r"\{.*\}", cleaned, flags=re.S)
         if m_js:
             try:
                 return json.loads(m_js.group(0))
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 return None
     return None
 
@@ -2994,7 +2994,7 @@ def vietnam_book_search(
                             "link": f"https://tiki.vn/{it.get('url_path', '')}",
                         }
                     )
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OSError):
             pass
         if cache_obj is not None:
             try:
@@ -3066,7 +3066,7 @@ def vietnam_book_search(
                     )
                     if bt:
                         res.append({"source": "GoogleBooks", "title": bt, "snippet": meta, "link": ""})
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OSError):
             pass
         if cache_obj is not None:
             try:
@@ -3110,7 +3110,7 @@ def vietnam_book_search(
                     )
                     if bt:
                         res.append({"source": "OpenLibrary", "title": bt, "snippet": meta, "link": ""})
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OSError):
             pass
         return res
 
@@ -3143,7 +3143,7 @@ def vietnam_book_search(
                     if p
                 )
                 res.append({"source": "PPDVN", "title": bt, "snippet": meta, "link": ""})
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OSError):
             pass
         return res
 
@@ -3185,7 +3185,7 @@ def vietnam_book_search(
             for fut in done:
                 try:
                     raw_results.extend(fut.result() or [])
-                except Exception:
+                except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                     pass
     finally:
         for fut in pending:
@@ -3243,7 +3243,7 @@ def vietnam_book_search(
                 ]
                 if extra_parts:
                     top_n[0]["snippet"] = " | ".join(extra_parts)
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, IndexError):
             pass
 
     # Fallback DuckDuckGo HTML khi thiếu kết quả hoặc thiếu ISBN / giá bìa
@@ -3271,7 +3271,7 @@ def vietnam_book_search(
                     s_txt = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", snips[idx]))).strip() if idx < len(snips) else ""
                     if t_txt or s_txt:
                         top_n.append({"source": "DuckDuckGo", "title": t_txt, "snippet": s_txt, "link": "", "score": 0.5})
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OSError):
             pass
 
     if use_cache and cache_obj is not None and cache_key:

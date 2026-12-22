@@ -133,7 +133,7 @@ class InvoiceBatchManager:
         except Exception:
             try:
                 seq_conn.execute("ROLLBACK")
-            except Exception:
+            except sqlite3.Error:
                 pass
             raise
         finally:
@@ -315,7 +315,7 @@ class InvoiceBatchManager:
                 if os.path.isfile(self.state_path):
                     try:
                         self._state = self._load_state()
-                    except Exception:
+                    except (OSError, json.JSONDecodeError, ValueError, TypeError):
                         pass
                 eff_prefix = str(prefix or self._state.get("dkcb_prefix") or "GK").strip().upper() or "GK"
                 seq_db = os.path.join(self.base_dir, "dkcb_sequence.sqlite")
@@ -339,7 +339,7 @@ class InvoiceBatchManager:
                 except Exception:
                     try:
                         seq_conn.execute("ROLLBACK")
-                    except Exception:
+                    except sqlite3.Error:
                         pass
                     raise
                 finally:

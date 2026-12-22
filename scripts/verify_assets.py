@@ -36,7 +36,7 @@ def sha256_file(path: str) -> str:
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
+    except (AttributeError, OSError, ValueError):
         pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--generate", action="store_true", help="Ghi lại checksum cho các asset đang có")

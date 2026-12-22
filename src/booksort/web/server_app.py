@@ -45,7 +45,7 @@ from booksort.library.dkcb_utils import normalize_isbn, parse_dkcb_code
 
 try:  # Mô-đun thống kê trạm dùng chung (cung cấp riêng); không làm hỏng server nếu thiếu.
     from booksort.data import station_stats as station_stats
-except Exception:  # pragma: no cover - phụ thuộc mô-đun ngoài
+except ImportError:  # pragma: no cover - phụ thuộc mô-đun ngoài
     station_stats = None
 
 _LOG = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ def _read_csv_rows(path):
     try:
         with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
             return list(csv.DictReader(f))
-    except Exception:
+    except (OSError, csv.Error, UnicodeError):
         return []
 
 
@@ -111,7 +111,7 @@ def _load_runtime_cfg(base_dir: str = BASE_DIR) -> dict:
     try:
         from booksort.vision import gemini_vision as gv
         return gv.load_app_config(cfg_path)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError):
         raw_cfg = _read_json(cfg_path, {})
         sec_cfg = _read_json(os.path.join(base_dir, "secrets.local.json"), {})
         if isinstance(raw_cfg, dict) and isinstance(sec_cfg, dict):
@@ -137,7 +137,7 @@ def _write_config_atomic_fallback(cfg_path: str, cfg_data: dict) -> bool:
     try:
         from booksort.vision import gemini_vision as gv
         keys = tuple(getattr(gv, "SECRET_CONFIG_KEYS", fallback_keys)) + ("serper_api_key",)
-    except Exception:
+    except (ImportError, AttributeError, TypeError):
         keys = fallback_keys
     for sk in keys:
         if sk == "admin_pin":
@@ -147,7 +147,7 @@ def _write_config_atomic_fallback(cfg_path: str, cfg_data: dict) -> bool:
     try:
         from booksort.core.io_utils import atomic_write_json
         return bool(atomic_write_json(cfg_path, public_cfg, indent=2, ensure_ascii=False))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError):
         _LOG.warning("Không ghi được config.json dự phòng (%s)", cfg_path, exc_info=True)
         return False
 
@@ -220,7 +220,7 @@ def _normalize_class_quota_rules(raw_rules) -> dict:
     try:
         from booksort.ocr import core as core
         return core.normalize_class_quota_rules(raw_rules)
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         import copy
         defaults = {
             "active_class": "10/1",
@@ -249,7 +249,7 @@ def _normalize_subject_rules(raw_rules) -> dict:
     try:
         from booksort.ocr import core as core
         return core.normalize_subject_rules(raw_rules)
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         choices = (
             "Toán", "Ngữ Văn", "Tiếng Anh", "Vật Lí", "Hóa Học", "Sinh Học",
             "Lịch Sử", "Địa Lí", "GDKT & PL", "Tin Học", "Công Nghệ",
@@ -272,7 +272,7 @@ def _normalize_custom_rules(raw_rules) -> dict:
     try:
         from booksort.ocr import core as core
         defaults = dict(core.DEFAULT_CUSTOM_RULES)
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         defaults = {
             "bin1_name": "Sách Ngoại Ngữ", "bin1_desc": "",
             "bin2_name": "Sách Nâng Cao & Luyện Thi", "bin2_desc": "",
@@ -289,7 +289,7 @@ def _resolve_mode_info(raw_cfg: dict) -> dict:
         from booksort.ocr import core as core
         modes_src = core.MODES
         subj_choices = list(getattr(core, "SUBJECT_MODE_CHOICES", []))
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         modes_src = _DEFAULT_MODE_DEFS
         subj_choices = [
             "Toán", "Ngữ Văn", "Tiếng Anh", "Vật Lí", "Hóa Học", "Sinh Học",
@@ -391,7 +391,7 @@ def _sanitized_config(base_dir: str = BASE_DIR) -> dict:
     try:
         from booksort.vision import gemini_vision as gv
         m3_or_model = getattr(gv, "DEFAULT_MODE3_OPENROUTER_MODEL", "google/gemma-4-26b-a4b-it")
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         m3_or_model = "google/gemma-4-26b-a4b-it"
     return {
         "active_mode": resolved["mode_info"]["key"],
@@ -561,7 +561,7 @@ def _load_seed_cover_index(base_dir: str) -> list[dict]:
         return []
     try:
         mt = os.path.getmtime(manifest_p)
-    except Exception:
+    except OSError:
         return []
     cached = _SEED_COVER_CACHE.get(manifest_p)
     if cached and abs(cached[0] - mt) < 1e-6:
@@ -754,7 +754,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
                         th = _clean_th(item.get("thumbnail_url") or "")
                         if th:
                             return th
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:tiki)", __name__, exc_info=True)
         return ""
 
@@ -777,7 +777,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
                     th = _clean_th(links.get("thumbnail") or links.get("smallThumbnail") or "")
                     if th:
                         return th
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:google_cover)", __name__, exc_info=True)
         return ""
 
@@ -798,7 +798,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
                         th = _clean_th(f"https://covers.openlibrary.org/b/id/{cid}-M.jpg")
                         if th:
                             return th
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:ol_cover)", __name__, exc_info=True)
         return ""
 
@@ -1425,7 +1425,7 @@ def ensure_dashboard_running(host: str = "127.0.0.1", port: int = 8080, open_bro
                     start_server_thread(srv, backend)
                     try:
                         fbsync.schedule_judge_live_push()
-                    except Exception:
+                    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                         _LOG.debug("Bỏ qua lỗi (%s:2475)", __name__, exc_info=True)
                 except OSError:
                     _LOG.debug("Bỏ qua lỗi (%s:2477)", __name__, exc_info=True)
