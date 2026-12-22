@@ -28,7 +28,8 @@ booksort/
     └── export_bp.py             # Flask Blueprint cho /api/export/*.csv và /api/export/slims*.xlsx
 ```
 
-* `ui_modern.py` đã được rút gọn từ **7.861 dòng** xuống còn **~5583 dòng**, chỉ giữ phần dựng giao diện CustomTkinter và kết hợp 4 Mixin (`SerialHardwareMixin`, `CameraPreviewMixin`, `ClassificationPipelineMixin`, `ScanLoggingMixin`).
+* `ui_modern.py` hiện có **6.406 dòng** (sau khi bổ sung tính năng SLiMS/RFID/thống kê sau lần tách 4 Mixin từ 7.861 dòng xuống ~5.583 dòng trước đây), kết hợp 4 Mixin (`SerialHardwareMixin`, `CameraPreviewMixin`, `ClassificationPipelineMixin`, `ScanLoggingMixin`).
+* `dashboard_server.py` hiện có **3.426 dòng** (78 route Flask); sẽ được tách thành các Blueprint theo miền dùng `WebAppContext` trong đợt tái cấu trúc `src/booksort/`.
 * Không còn định nghĩa trùng `_SERIAL_CRITICAL_CMDS` hay hằng số màu rải rác; toàn bộ dùng chung từ `booksort.hardware.esp32_protocol` và `booksort.ui.theme`.
 
 ## 2. Luồng AI phân tầng & Telemetry

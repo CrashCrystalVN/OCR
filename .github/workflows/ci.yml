@@ -15,7 +15,19 @@ jobs:
           python-version: "3.12"
       - run: pip install ruff==0.6.9
       - run: ruff check . --select F,E9,E722 --ignore F401
-      - run: ruff check . --select BLE,S110 --statistics --exit-zero
+      - name: Check BLE/S110 ratchet
+        run: python scripts/check_lint_ratchet.py --baseline .ruff-ble-s110-baseline.json
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit
+      - name: Scan Python dependencies for known CVEs
+        run: pip-audit -r requirements.txt --strict --desc
 
   test:
     runs-on: windows-latest
@@ -27,19 +39,19 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements-dev.txt
       - run: python scripts/verify_assets.py
-      - run: python -m unittest discover -s tests -v
-        # Bắt buộc: test fail = CI đỏ (không còn continue-on-error)
+      - name: Run full pytest suite (loads tests/conftest.py isolation)
+        run: python -m pytest tests/ -q --tb=short
 
   firmware:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/setup-arduino-cli@v1
-      - name: Install ESP32 core
+      - name: Install pinned ESP32 core (3.3.x LTS)
         run: |
           arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32@3.3.13 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
       - name: Compile ESP32-S3 firmware
         run: arduino-cli compile --fqbn esp32:esp32:esp32s3 --warnings default esp32_firmware
