@@ -38,7 +38,7 @@ import logging
 
 _LOG = logging.getLogger(__name__)
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT_CSV = os.path.join(BASE_DIR, "benchmark_slims_full_20_results.csv")
 TMP_DIR = os.path.join(BASE_DIR, "scratch_slims_full_20")
 os.makedirs(TMP_DIR, exist_ok=True)

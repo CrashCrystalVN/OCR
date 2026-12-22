@@ -201,7 +201,7 @@ def save_confusion_matrix_png(cm: dict, out_path: str):
 
 def main():
     ap = argparse.ArgumentParser(description="Chấm thực nghiệm băng tải thật (Confusion Matrix + F1 + Ràng buộc thời gian)")
-    ap.add_argument("--csv", default="real_conveyor_template.csv", help="File CSV kết quả chạy thật đã điền cột expected_bin")
+    ap.add_argument("--csv", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "real_conveyor_template.csv"), help="File CSV kết quả chạy thật đã điền cột expected_bin")
     ap.add_argument("--speed-trials", nargs="*", type=float, default=[], help="Các lần bấm giờ (giây) cho đoạn băng distance-cm")
     ap.add_argument("--distance-cm", type=float, default=100.0, help="Đoạn đường đo vận tốc (cm, mặc định 100)")
     ap.add_argument("--capture-delay-ms", type=int, default=0)

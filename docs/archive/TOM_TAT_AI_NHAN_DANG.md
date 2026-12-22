@@ -1,3 +1,5 @@
+> **[LƯU TRỮ]** Tài liệu này là bản tóm tắt lịch sử, số liệu có thể đã lỗi thời. Xem [README.md](../../README.md) để có thông tin hiện hành.
+
 # TÓM TẮT PHẦN AI NHẬN DẠNG & PHÂN LOẠI SÁCH (BOOKSORT AI)
 
 Tài liệu tóm tắt ngắn gọn luồng nhận dạng và phân loại sách từ ảnh camera trên băng tải, đối chiếu trực tiếp từ mã nguồn dự án (`app_gui_ocr.py`, `ui_modern.py`, `gemini_vision.py`, `book_lookup.py`).

@@ -1,26 +1,27 @@
 # BookSort AI - dependency đã khóa phiên bản cố định (Python 3.12)
-# Cài PyTorch theo GPU/CUDA nếu cần; bản CPU mặc định dùng pin bên dưới:
-#   pip install -r requirements.txt
-numpy==1.26.4
+# Đã nâng cấp các gói có lỗ hổng theo pip-audit (2026-12-22).
+# Cài đặt tái lập kèm kiểm tra hash:
+#   pip install --require-hashes -r requirements.lock
+numpy>=1.26.4,<2.1
 opencv-python==4.10.0.84
-pillow==10.4.0
+pillow==13.0.0
 easyocr==1.7.2
 customtkinter==5.2.2
-Flask==3.0.3
-requests==2.32.3
+Flask==3.1.3
+waitress==3.0.2
+requests==2.33.0
 pyserial==3.5
 openpyxl==3.1.5
 python-docx==1.1.2
 pymupdf==1.24.11
-pypdf==5.0.0
+pypdf>=6.21.4,<7
 scikit-learn==1.5.1
 scikit-image==0.24.0
 google-generativeai==0.8.3
 ollama==0.3.3
-cryptography==43.0.1
+cryptography>=50.0.0,<51
 rapidocr-onnxruntime==1.3.24
 pygrabber==0.2
 comtypes==1.4.8
-torch==2.5.1
-torchvision==0.20.1
-matplotlib==3.9.2
+torch>=2.13.0,<3
+torchvision>=0.28.0,<1

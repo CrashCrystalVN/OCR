@@ -72,5 +72,13 @@ exported_ocr_model/*.pth
 *.lock.tmp
 
 *.lock
+!requirements.lock
 
 slims_cover_cache.json
+
+# Runtime JSON & snapshot sinh tự động (giữ local, không commit)
+inventory.json
+learned_books.json
+book_metadata_cache.json
+firebase_hosting/catalog_snapshot.json
+firebase_hosting_judge/judge_snapshot.json

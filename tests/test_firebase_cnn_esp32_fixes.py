@@ -15,7 +15,7 @@ if ROOT not in sys.path:
 
 import firebase_sync as fbsync
 import library_db as ldb
-from training_easyocr import train_cover_cnn as tcnn
+from training_easyocr.archive import train_cover_cnn as tcnn
 
 
 class TestFirebaseAdminExport(unittest.TestCase):

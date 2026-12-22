@@ -4810,7 +4810,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import threading
         import cv2
         import ui_modern
-        import training_easyocr.train_5h_master as m5
+        import training_easyocr.archive.train_5h_master as m5
 
         # 1. Không bắt nhầm 'hoahoc' bên trong 'khoahoc' & nhận diện môn liên môn/tiểu học ở Mode 5
         for ttl in ("Khoa học 4", "Khoa học tự nhiên 7", "Đạo đức 1", "Tự nhiên và Xã hội 1", "Lịch sử và Địa lí 6"):

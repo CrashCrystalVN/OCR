@@ -1,3 +1,5 @@
+> **[LƯU TRỮ]** Tài liệu này là bản tóm tắt lịch sử, số liệu có thể đã lỗi thời. Xem [README.md](../../README.md) để có thông tin hiện hành.
+
 # Tóm tắt mã nguồn ESP32-S3 (BookSort AI)
 
 Tài liệu này tổng hợp vị trí các file mã nguồn liên quan đến **ESP32-S3** và tóm tắt chức năng dựa trực tiếp trên mã nguồn hiện có trong workspace `%USERPROFILE%\Downloads\OCR`.

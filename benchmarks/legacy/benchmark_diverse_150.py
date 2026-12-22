@@ -28,7 +28,7 @@ import app_gui_ocr as core
 import debug_logger as dbglog
 import gemini_vision as gv
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT_CSV = os.path.join(BASE_DIR, "benchmark_diverse_150_results.csv")
 
 SCANS_META = {

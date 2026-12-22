@@ -17,7 +17,7 @@ EXE_PATH = os.path.join(BASE_DIR, "dist", "BookSortAI", "BookSortAI.exe")
 
 def build_exe(output_root=None):
     if not os.path.isfile(ICO_PATH):
-        subprocess.run([sys.executable, os.path.join(BASE_DIR, "generate_app_icon.py")], check=True)
+        subprocess.run([sys.executable, os.path.join(BASE_DIR, "scripts", "generate_app_icon.py")], check=True)
 
     pt_dir = os.path.join(BASE_DIR, "platform-tools")
     extra_datas = []

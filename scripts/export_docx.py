@@ -19,7 +19,7 @@ from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Cm, Pt, RGBColor
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _setup_khkt_document() -> Document:
@@ -337,7 +337,7 @@ if __name__ == "__main__":
         embed_diagrams=False,
     )
     f3 = convert_markdown_to_docx(
-        os.path.join(BASE_DIR, "PHIEU_KHAI_BAO_AI_PHU_LUC_7.md"),
+        os.path.join(BASE_DIR, "docs", "reports", "PHIEU_KHAI_BAO_AI_PHU_LUC_7.md"),
         os.path.join(BASE_DIR, "PHU_LUC_7_KHAI_BAO_AI.docx"),
         add_cover=False,
         embed_diagrams=False,

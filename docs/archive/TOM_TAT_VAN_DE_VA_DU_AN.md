@@ -1,3 +1,5 @@
+> **[LƯU TRỮ]** Tài liệu này là bản tóm tắt lịch sử, số liệu có thể đã lỗi thời. Xem [README.md](../../README.md) để có thông tin hiện hành.
+
 # TÓM TẮT DỰ ÁN & VẤN ĐỀ HIỆN TẠI — BookSortAI
 
 ## 1. Tổng quan dự án

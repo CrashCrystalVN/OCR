@@ -1,3 +1,5 @@
+> **[LƯU TRỮ]** Tài liệu này là bản tóm tắt lịch sử, số liệu có thể đã lỗi thời. Xem [README.md](../../README.md) để có thông tin hiện hành.
+
 # TỔNG QUAN DỰ ÁN: BOOKSORT AI
 **Hệ thống Băng tải Phân loại Sách Tự động & Chuyển đổi số Thư viện**
 

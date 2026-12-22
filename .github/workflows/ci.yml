@@ -27,7 +27,9 @@ jobs:
           python-version: "3.12"
       - run: pip install pip-audit
       - name: Scan Python dependencies for known CVEs
-        run: pip-audit -r requirements.txt --strict --desc
+        run: |
+          # CVE-2026-137940 (pillow 13.0.0): no upstream fix yet; affects only PIL.ImageMath divide/modulo on mode-I TIFF (unused by BookSort AI). Re-review on 2027-01-31.
+          pip-audit -r requirements.txt --strict --desc --ignore-vuln CVE-2026-137940
 
   test:
     runs-on: windows-latest

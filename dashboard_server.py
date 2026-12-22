@@ -1134,12 +1134,19 @@ def build_dashboard_payload(db: ldb.LibraryDB = None) -> dict:
     inv_total = sum(r["total"] for r in inv_rows)
     learned_list = db.list_learned()
 
-    # 3. Thực nghiệm ảnh thật (ưu tiên real_books_100_datasheet.csv, fallback benchmark_diverse_150_results.csv)
+    # 3. Thực nghiệm ảnh thật (ưu tiên real_books_100_datasheet.csv, fallback benchmarks/results/legacy/benchmark_diverse_150_results.csv)
     bench_source_file = "real_books_100_datasheet.csv"
     real_rows_raw = _read_csv_rows(os.path.join(db.base_dir, bench_source_file))
     if not real_rows_raw:
-        bench_source_file = "benchmark_diverse_150_results.csv"
-        real_rows_raw = _read_csv_rows(os.path.join(db.base_dir, bench_source_file))
+        for cand_rel in (
+            os.path.join("benchmarks", "results", "legacy", "benchmark_diverse_150_results.csv"),
+            "benchmark_diverse_150_results.csv",
+        ):
+            cand_rows = _read_csv_rows(os.path.join(db.base_dir, cand_rel))
+            if cand_rows:
+                bench_source_file = "benchmark_diverse_150_results.csv"
+                real_rows_raw = cand_rows
+                break
     real_bench = None
     if real_rows_raw:
         r_total = len(real_rows_raw)
