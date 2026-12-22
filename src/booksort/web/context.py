@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hmac
+import ipaddress
 import logging
 import os
 import secrets
@@ -155,12 +156,62 @@ class WebAppContext:
         return self.pin_session_valid(str(request.cookies.get("booksort_pin") or "").strip()), 200
 
     @staticmethod
+    def _extract_hostname(raw_host: str) -> str:
+        raw = str(raw_host or "").strip()
+        if not raw or "," in raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+            return ""
+        try:
+            parsed = urllib.parse.urlsplit(f"//{raw}")
+            if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+                return ""
+            _ = parsed.port  # validate port range / syntax
+            host = (parsed.hostname or "").strip().lower()
+        except ValueError:
+            return ""
+        return host
+
+    @staticmethod
+    def _is_ip_literal(hostname: str) -> bool:
+        try:
+            ipaddress.ip_address(hostname)
+            return True
+        except ValueError:
+            return False
+
+    def host_allowed(self, allow_ip_literals: bool = False) -> bool:
+        """Allow loopback hosts, BOOKSORT_ALLOWED_HOSTS, and (only when PIN is set) raw IP literals."""
+        hostname = self._extract_hostname(str(request.host or ""))
+        if not hostname:
+            return False
+        allowed = {"127.0.0.1", "localhost", "::1"}
+        extra_raw = str(os.environ.get("BOOKSORT_ALLOWED_HOSTS") or "")
+        for item in extra_raw.split(","):
+            cand = self._extract_hostname(item)
+            if cand and cand != "*":
+                allowed.add(cand)
+        if hostname in allowed:
+            return True
+        if allow_ip_literals and self._is_ip_literal(hostname):
+            return True
+        return False
+
+    @staticmethod
     def origin_allowed() -> bool:
+        sec_fetch = str(request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch == "cross-site":
+            return False
         origin = str(request.headers.get("Origin") or "").strip()
         if not origin:
             return True
+        if origin.lower() == "null":
+            return False
         try:
-            return urllib.parse.urlsplit(origin).netloc.lower() == str(request.host or "").lower()
+            parsed = urllib.parse.urlsplit(origin)
+            if parsed.scheme.lower() not in ("http", "https"):
+                return False
+            if parsed.username or parsed.password:
+                return False
+            return parsed.netloc.lower() == str(request.host or "").strip().lower()
         except ValueError:
             return False
 

@@ -105,6 +105,67 @@ class TestDashboardSecurity(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_origin_and_host_rebinding_protection_without_and_with_pin(self):
+        with tempfile.TemporaryDirectory() as td:
+            db, app = self._new_app(td, pin="")
+            try:
+                client = app.test_client()
+                # Cross-origin / null / cross-site writes blocked even when no PIN is configured
+                self.assertEqual(
+                    client.post("/api/digitize/scan_image", json={}, headers={"Origin": "https://evil.example"}).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client.post("/api/db/backup", headers={"Origin": "https://evil.example"}).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client.post("/api/db/backup", headers={"Origin": "null"}).status_code,
+                    403,
+                )
+                self.assertEqual(
+                    client.post("/api/db/backup", headers={"Sec-Fetch-Site": "cross-site"}).status_code,
+                    403,
+                )
+                backups_dir = os.path.join(td, "backups")
+                self.assertFalse(os.path.isdir(backups_dir) and os.listdir(backups_dir))
+
+                # DNS rebinding / foreign Host blocked even on loopback without PIN
+                for bad_host in ("evil.example", "evil.example:8080", "127.0.0.1.evil.example:8080", "192.168.1.50:8080", "[::1]@evil.example"):
+                    self.assertEqual(
+                        client.get("/api/books", headers={"Host": bad_host}).status_code,
+                        403,
+                        bad_host,
+                    )
+                self.assertEqual(client.get("/api/public/catalog", headers={"Host": "evil.example"}).status_code, 403)
+
+                # Legitimate loopback Host + matching Origin still work
+                self.assertEqual(client.get("/api/books", headers={"Host": "127.0.0.1:8080"}).status_code, 200)
+                self.assertEqual(
+                    client.post(
+                        "/api/db/backup",
+                        headers={"Host": "127.0.0.1:8080", "Origin": "http://127.0.0.1:8080"},
+                    ).status_code,
+                    201,
+                )
+            finally:
+                db.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            db, app = self._new_app(td, pin="2468")
+            try:
+                client = app.test_client()
+                hdr = {"X-Admin-Pin": "2468"}
+                # With PIN set, raw LAN IP literals work, unknown domain names stay blocked
+                self.assertEqual(client.get("/api/books", headers={**hdr, "Host": "192.168.1.50:8080"}).status_code, 200)
+                self.assertEqual(client.get("/api/books", headers={**hdr, "Host": "rebind.evil.example:8080"}).status_code, 403)
+                # Explicit reverse-proxy domain works when configured via BOOKSORT_ALLOWED_HOSTS
+                with patch.dict(os.environ, {"BOOKSORT_ALLOWED_HOSTS": "library.local"}, clear=False):
+                    self.assertEqual(client.get("/api/books", headers={**hdr, "Host": "library.local"}).status_code, 200)
+                    self.assertEqual(client.get("/api/books", headers={**hdr, "Host": "other.local"}).status_code, 403)
+            finally:
+                db.close()
+
     def test_scan_auth_rate_limit_and_judge_image_whitelist(self):
         with tempfile.TemporaryDirectory() as td:
             db, app = self._new_app(td, pin="2468")

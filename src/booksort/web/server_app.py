@@ -1294,7 +1294,12 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     @app.before_request
     def _admin_security_guard():
         path = request.path or "/"
+        req_pin = ctx.required_admin_pin()
+        if not ctx.host_allowed(allow_ip_literals=bool(req_pin)):
+            return jsonify({"ok": False, "error": "Host không hợp lệ (bị từ chối để chống DNS rebinding)"}), 403
         is_write_api = request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith("/api/")
+        if is_write_api and not ctx.origin_allowed():
+            return jsonify({"ok": False, "error": "Nguồn yêu cầu không hợp lệ (Origin bị từ chối)"}), 403
         is_sensitive_get = request.method == "GET" and path.startswith((
             "/api/db/", "/api/export/", "/api/loans", "/api/scans",
             "/api/rfid", "/api/books", "/api/book-search", "/api/inventory", "/api/events",
@@ -1306,7 +1311,6 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             return None
         if path == "/api/admin/login":
             return None
-        req_pin = ctx.required_admin_pin()
         if not req_pin:
             if not ctx.remote_is_local():
                 return jsonify({"ok": False, "error": "Server chưa cấu hình mã PIN quản trị (BOOKSORT_ADMIN_PIN). Từ chối truy cập từ mạng LAN."}), 403
@@ -1316,15 +1320,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             st, err_msg = ctx.verify_pin_value(got_hdr, req_pin)
             if st:
                 return jsonify({"ok": False, "error": err_msg}), st
-            if is_write_api and not ctx.origin_allowed():
-                return jsonify({"ok": False, "error": "Nguồn yêu cầu không hợp lệ (Origin bị từ chối)"}), 403
             return None
         if ctx.pin_session_valid(str(request.cookies.get("booksort_pin") or "").strip()):
-            if is_write_api:
-                if not ctx.origin_allowed():
-                    return jsonify({"ok": False, "error": "Nguồn yêu cầu không hợp lệ (Origin bị từ chối)"}), 403
-                if str(request.headers.get("X-Requested-With") or "").strip() != "BookSortAI":
-                    return jsonify({"ok": False, "error": "Thiếu header X-Requested-With cho yêu cầu ghi dữ liệu"}), 403
+            if is_write_api and str(request.headers.get("X-Requested-With") or "").strip() != "BookSortAI":
+                return jsonify({"ok": False, "error": "Thiếu header X-Requested-With cho yêu cầu ghi dữ liệu"}), 403
             return None
         return jsonify({"ok": False, "error": "Cần mã PIN Thủ thư hợp lệ để truy cập thao tác quản trị"}), 401
 

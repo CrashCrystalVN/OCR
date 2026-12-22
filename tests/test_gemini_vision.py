@@ -392,12 +392,17 @@ class TestGeminiVisionCore(unittest.TestCase):
 
     def test_local_core_pipeline_no_regression_and_no_easyocr_import(self):
         # CNN tests may have imported torch already. Measure the actual cold import.
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src_dir = os.path.join(root, "src")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         check = subprocess.run(
             [sys.executable, "-B", "-c",
              "import sys; from booksort.ocr import core; from booksort.vision import gemini_vision; "
              "core.fast_rule('Toan 10', 'mode1'); "
              "sys.exit(int(any(m in sys.modules for m in ('easyocr', 'torch'))))"],
-            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            cwd=root,
+            env=env,
             capture_output=True, timeout=30,
         )
         self.assertEqual(check.returncode, 0, check.stderr or b"Heavy model imported on startup")

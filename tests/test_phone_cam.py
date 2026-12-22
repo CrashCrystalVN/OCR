@@ -104,45 +104,51 @@ class TestPhoneCamServer(unittest.TestCase):
     def test_adb_usb_tunnel_states_and_commands(self):
         from types import SimpleNamespace
 
-        # 1. Xác nhận adb.exe đã có sẵn trong platform-tools/
-        found = pcs.find_adb_executable()
-        self.assertIsNotNone(found)
-        self.assertTrue(os.path.isfile(found))
+        # 1. Kiểm tra find_adb_executable() phát hiện được adb.exe trong BOOKSORT_DATA_DIR/platform-tools/
+        with tempfile.TemporaryDirectory() as fake_data_dir:
+            fake_pt = os.path.join(fake_data_dir, "platform-tools")
+            os.makedirs(fake_pt, exist_ok=True)
+            fake_adb = os.path.join(fake_pt, "adb.exe")
+            with open(fake_adb, "wb") as fh:
+                fh.write(b"MZ-fake-adb")
+            with patch.dict(os.environ, {"BOOKSORT_DATA_DIR": fake_data_dir}, clear=False):
+                found = pcs.find_adb_executable()
+            self.assertEqual(found, os.path.abspath(fake_adb))
 
-        # 2. Chưa cắm thiết bị -> trả hướng dẫn tiếng Việt rõ ràng
-        res_none = pcs.setup_adb_usb_tunnel(
-            adb_path=found,
-            auto_download=False,
-            run_fn=lambda cmd: SimpleNamespace(returncode=0, stdout="List of devices attached\n\n", stderr=""),
-        )
-        self.assertFalse(res_none["ok"])
-        self.assertIn("Gỡ lỗi USB", res_none["error"])
+            # 2. Chưa cắm thiết bị -> trả hướng dẫn tiếng Việt rõ ràng
+            res_none = pcs.setup_adb_usb_tunnel(
+                adb_path=found,
+                auto_download=False,
+                run_fn=lambda cmd: SimpleNamespace(returncode=0, stdout="List of devices attached\n\n", stderr=""),
+            )
+            self.assertFalse(res_none["ok"])
+            self.assertIn("Gỡ lỗi USB", res_none["error"])
 
-        # 3. Đang ở trạng thái unauthorized -> nhắc bấm Cho phép trên điện thoại
-        res_unauth = pcs.setup_adb_usb_tunnel(
-            adb_path=found,
-            auto_download=False,
-            run_fn=lambda cmd: SimpleNamespace(returncode=0, stdout="List of devices attached\nR58M123\tunauthorized\n", stderr=""),
-        )
-        self.assertFalse(res_unauth["ok"])
-        self.assertIn("Cho phép gỡ lỗi USB", res_unauth["error"])
+            # 3. Đang ở trạng thái unauthorized -> nhắc bấm Cho phép trên điện thoại
+            res_unauth = pcs.setup_adb_usb_tunnel(
+                adb_path=found,
+                auto_download=False,
+                run_fn=lambda cmd: SimpleNamespace(returncode=0, stdout="List of devices attached\nR58M123\tunauthorized\n", stderr=""),
+            )
+            self.assertFalse(res_unauth["ok"])
+            self.assertIn("Cho phép gỡ lỗi USB", res_unauth["error"])
 
-        # 4. Thiết bị đã cấp quyền -> chạy đúng reverse & am start mở trình duyệt
-        seen_cmds = []
+            # 4. Thiết bị đã cấp quyền -> chạy đúng reverse & am start mở trình duyệt
+            seen_cmds = []
 
-        def fake_run(cmd):
-            seen_cmds.append(cmd)
-            if cmd[1:] == ["devices"]:
-                return SimpleNamespace(returncode=0, stdout="List of devices attached\nR58M123\tdevice\n", stderr="")
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
+            def fake_run(cmd):
+                seen_cmds.append(cmd)
+                if cmd[1:] == ["devices"]:
+                    return SimpleNamespace(returncode=0, stdout="List of devices attached\nR58M123\tdevice\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        res_ok = pcs.setup_adb_usb_tunnel(http_port=8444, open_on_phone=True, adb_path=found, auto_download=False, run_fn=fake_run)
-        self.assertTrue(res_ok["ok"])
-        self.assertEqual(res_ok["serial"], "R58M123")
-        self.assertEqual(res_ok["phone_url"], "http://localhost:8444/")
-        self.assertTrue(res_ok["opened_on_phone"])
-        self.assertEqual(seen_cmds[1][1:], ["-s", "R58M123", "reverse", "tcp:8444", "tcp:8444"])
-        self.assertEqual(seen_cmds[2][1:4], ["-s", "R58M123", "shell"])
+            res_ok = pcs.setup_adb_usb_tunnel(http_port=8444, open_on_phone=True, adb_path=found, auto_download=False, run_fn=fake_run)
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["serial"], "R58M123")
+            self.assertEqual(res_ok["phone_url"], "http://localhost:8444/")
+            self.assertTrue(res_ok["opened_on_phone"])
+            self.assertEqual(seen_cmds[1][1:], ["-s", "R58M123", "reverse", "tcp:8444", "tcp:8444"])
+            self.assertEqual(seen_cmds[2][1:4], ["-s", "R58M123", "shell"])
 
         # 5. download_official_adb kiểm tra SHA-256 tùy chọn và tính toàn vẹn ZIP
         with tempfile.TemporaryDirectory() as td:
