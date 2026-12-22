@@ -6,8 +6,8 @@ import socket
 import tempfile
 import unittest
 
-import dashboard_server as dash
-import library_db as ldb
+from booksort.web import server_app as dash
+from booksort.library import db as ldb
 from booksort.core.circuit_breaker import CloudCircuitBreaker
 from booksort.core.telemetry import infer_tier_hit
 from booksort.vision.cloud_client import CloudVisionClient
@@ -130,7 +130,7 @@ class TestArchitectureP2(unittest.TestCase):
             srv_sock.close()
 
     def test_modern_app_mixin_decomposition_and_export_bp(self):
-        import ui_modern as uim
+        from booksort.ui import desktop_app as uim
         from booksort.data import ScanLoggingMixin
         from booksort.hardware import CameraPreviewMixin, SERIAL_CRITICAL_CMDS, SerialHardwareMixin
         from booksort.vision import ClassificationPipelineMixin
@@ -153,7 +153,7 @@ class TestArchitectureP2(unittest.TestCase):
 
     def test_save_app_config_protects_existing_secrets_from_empty_overwrite(self):
         import json
-        import gemini_vision as gv
+        from booksort.vision import gemini_vision as gv
 
         with tempfile.TemporaryDirectory() as td:
             cfg_p = os.path.join(td, "config.json")
@@ -185,7 +185,7 @@ class TestArchitectureP2(unittest.TestCase):
     def test_roi_ignores_bright_window_glare(self):
         import cv2
         import numpy as np
-        import app_gui_ocr as core
+        from booksort.ocr import core as core
 
         img = np.full((360, 640, 3), (75, 78, 82), dtype=np.uint8)
         # Cửa sổ chói trắng bên phải

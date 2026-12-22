@@ -4,9 +4,9 @@ import os
 import tempfile
 import unittest
 
-import dashboard_server as dash
-import drive_cache_sync as dsync
-import library_db as ldb
+from booksort.web import server_app as dash
+from booksort.data import drive_cache_sync as dsync
+from booksort.library import db as ldb
 
 
 class _FakeClock:

@@ -28,7 +28,7 @@ class ScanDelivery(unittest.TestCase):
             patch.object(log.core, "SCAN_LOG_FILE", str(self.root / "log.csv")),
             patch.object(log.core, "SCANS_DIR", str(self.root / "scans")),
             patch.object(log.core.dbglog, "log_debug_error"),
-            patch("firebase_sync.schedule_judge_live_push"),
+            patch("booksort.data.firebase_sync.schedule_judge_live_push"),
             patch.object(log, "time", Mock(strftime=Mock(return_value="20261217_000001"))),
         ]:
             target.start()
@@ -874,7 +874,7 @@ class ScanDelivery(unittest.TestCase):
         self.assertEqual(len(cache[str(rotated_path)]), 2)
 
     def test_learn_store_retract_user_pattern_normalizes_mode_key(self):
-        from app_gui_ocr import LearnStore
+        from booksort.ocr.core import LearnStore
         store = LearnStore(str(self.root / "learned_books.json"))
         store.add("Toán 10", "1R", src="user", mode_key="mode1")
         self.assertIsNotNone(store.lookup("Toán 10", mode_key="mode1"))

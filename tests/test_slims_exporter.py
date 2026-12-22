@@ -5,9 +5,9 @@ import unittest
 
 import openpyxl
 
-import dashboard_server
-import library_db
-import slims_exporter as sx
+from booksort.web import server_app as dashboard_server
+from booksort.library import db as library_db
+from booksort.library import slims_exporter as sx
 
 
 class TestSlimsExporter(unittest.TestCase):
@@ -86,7 +86,7 @@ class TestSlimsExporter(unittest.TestCase):
                 db.create_book({"title": "Vật lí 10", "subject": "Vật Lí", "grade": "10", "total_copies": 2})
                 db.record_scan({"ocr_text": "Toán 10 tập 1", "bin": "1R", "via": "Fast-Rule", "ocr_conf": 0.95})
 
-                import library_digitization as ldig
+                from booksort.library import digitization as ldig
                 mgr = ldig.InvoiceBatchManager(td)
                 with mgr._lock:
                     mgr._state["items"] = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
@@ -168,7 +168,7 @@ class TestSlimsExporter(unittest.TestCase):
                 self.assertNotIn("#REF!", v)
 
     def test_sanitize_curriculum_year_bounds(self):
-        import library_digitization as ld
+        from booksort.library import digitization as ld
         self.assertEqual(ld._sanitize_curriculum_year("1994", "ct2006"), "")
         self.assertEqual(ld._sanitize_curriculum_year("2018", "ct2006"), "2018")
         self.assertEqual(ld._sanitize_curriculum_year("2015", "ct2018"), "")
@@ -176,7 +176,7 @@ class TestSlimsExporter(unittest.TestCase):
 
     def test_occluded_kntt_front_cover_matches_invoice(self):
         import numpy as np
-        import library_digitization as ld
+        from booksort.library import digitization as ld
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         res = ld.digitize_book_image(
             img_bgr=dummy_img,
@@ -203,7 +203,7 @@ class TestSlimsExporter(unittest.TestCase):
 
     def test_ct2006_rejects_1994_and_accepts_web_price(self):
         import numpy as np
-        import library_digitization as ld
+        from booksort.library import digitization as ld
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         res = ld.digitize_book_image(
             img_bgr=dummy_img,
@@ -239,7 +239,7 @@ class TestSlimsExporter(unittest.TestCase):
         import io
         import numpy as np
         from openpyxl import load_workbook
-        import library_digitization as ld
+        from booksort.library import digitization as ld
 
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         front = ld.digitize_book_image(
@@ -294,7 +294,7 @@ class TestSlimsExporter(unittest.TestCase):
 
     def test_garbled_local_ocr_with_slash_does_not_override_vision_title(self):
         import numpy as np
-        import library_digitization as ld
+        from booksort.library import digitization as ld
 
         self.assertEqual(ld.parse_cip_text("pan navding / tig cho t&k"), {})
 

@@ -12,9 +12,9 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-import app_gui_ocr as core
-import library_db as ldb
-import ui_modern as ui
+from booksort.ocr import core as core
+from booksort.library import db as ldb
+from booksort.ui import desktop_app as ui
 from booksort.hardware.serial_mixin import ROUTE_PENDING_TTL_S
 from booksort.vision.classification_mixin import _effective_class_rules
 

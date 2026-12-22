@@ -3,9 +3,9 @@ import os
 import tempfile
 import unittest
 
-import library_db
-import library_digitization as ld
-import slims_exporter as sx
+from booksort.library import db as library_db
+from booksort.library import digitization as ld
+from booksort.library import slims_exporter as sx
 
 
 class TestAccessionExport(unittest.TestCase):

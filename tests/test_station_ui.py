@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock
 
-from ui_modern import ModernBookSortApp
+from booksort.ui.desktop_app import ModernBookSortApp
 
 
 class StationTests(unittest.TestCase):

@@ -6,7 +6,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-import app_gui_ocr as core
+from booksort.ocr import core as core
 from booksort.vision import local_models
 
 

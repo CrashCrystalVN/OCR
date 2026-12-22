@@ -17,8 +17,8 @@ def main():
     if "--cpu" in sys.argv:
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
     import cv2, numpy as np, torch
-    import ui_modern as ui
-    import app_gui_ocr as core
+    from booksort.ui import desktop_app as ui
+    from booksort.ocr import core as core
     from booksort.vision.local_models import load_reader
     from types import SimpleNamespace
     from audit import scenario_image

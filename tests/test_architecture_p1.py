@@ -7,8 +7,8 @@ import tempfile
 import time
 import unittest
 
-import dashboard_server as dash
-import library_db as ldb
+from booksort.web import server_app as dash
+from booksort.library import db as ldb
 from booksort.core.telemetry import build_scan_telemetry, infer_tier_hit, summarize_telemetry
 from booksort.runtime.process_manager import DashboardProcessManager
 

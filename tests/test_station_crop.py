@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import app_gui_ocr as core
+from booksort.ocr import core as core
 
 
 class StationCropTests(unittest.TestCase):

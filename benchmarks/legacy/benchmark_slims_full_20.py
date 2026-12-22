@@ -30,9 +30,9 @@ import cv2
 import numpy as np
 import requests
 
-import book_lookup as blookup
-import gemini_vision as gv
-import library_digitization as ld
+from booksort.data import book_lookup as blookup
+from booksort.vision import gemini_vision as gv
+from booksort.library import digitization as ld
 from booksort.core.shelf_locator import resolve_shelf_location
 import logging
 

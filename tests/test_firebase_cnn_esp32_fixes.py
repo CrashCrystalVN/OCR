@@ -13,8 +13,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import firebase_sync as fbsync
-import library_db as ldb
+from booksort.data import firebase_sync as fbsync
+from booksort.library import db as ldb
 from training_easyocr.archive import train_cover_cnn as tcnn
 
 

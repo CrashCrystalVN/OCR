@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-import ui_modern as ui
-import app_gui_ocr as core
+from booksort.ui import desktop_app as ui
+from booksort.ocr import core as core
 
 
 class OcrReached(Exception):

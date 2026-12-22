@@ -2,8 +2,8 @@ import shutil
 import tempfile
 import unittest
 
-import dashboard_server as ds
-import library_db as ldb
+from booksort.web import server_app as ds
+from booksort.library import db as ldb
 from booksort.core.config import collect_app_config
 
 

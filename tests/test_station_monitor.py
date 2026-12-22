@@ -41,11 +41,11 @@ class StationMonitorTests(unittest.TestCase):
 
     def test_demo_runs_before_database_and_device_setup(self):
         from unittest.mock import patch
-        import booksort_launcher as launcher
+        from booksort.ui import launcher
 
         with patch.object(launcher.sys, "argv", ["BookSortAI.exe", "--demo"]), \
                 patch.object(launcher.multiprocessing, "freeze_support"), \
-                patch.object(launcher, "_resolve_data_dir", side_effect=AssertionError("real data")), \
+                patch.object(launcher, "resolve_data_dir", side_effect=AssertionError("real data")), \
                 patch("booksort.ui.station_monitor.show_demo") as demo:
             launcher.main()
             demo.assert_called_once_with()

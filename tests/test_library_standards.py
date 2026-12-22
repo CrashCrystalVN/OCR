@@ -7,10 +7,10 @@ import unittest
 
 import openpyxl
 
-import dashboard_server
-import library_db as ldb
-import library_standards as lstd
-import slims_exporter as sx
+from booksort.web import server_app as dashboard_server
+from booksort.library import db as ldb
+from booksort.library import standards as lstd
+from booksort.library import slims_exporter as sx
 
 
 class TestLibraryStandards(unittest.TestCase):
@@ -82,7 +82,7 @@ class TestLibraryStandards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = ldb.LibraryDB(os.path.join(tmp, "test.db"), base_dir=tmp)
             try:
-                import library_digitization as ld
+                from booksort.library import digitization as ld
                 mgr = ld.InvoiceBatchManager(tmp)
                 with mgr._lock:
                     mgr._state["items"] = [dict(it) for it in sx.INVOICE_00013695_ITEMS]
@@ -128,7 +128,7 @@ class TestLibraryStandards(unittest.TestCase):
 
     def test_edition_mismatch_and_ai_author_fallback(self):
         import numpy as np
-        import library_digitization as ld
+        from booksort.library import digitization as ld
 
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         # 1) Sách bản 2022 giá 17000 không được bị ghi đè thành 2026 / 11400 từ hóa đơn 2026
@@ -176,7 +176,7 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertEqual(res_front["author"], "Nguyễn Thiện Minh")
 
     def test_lookup_official_vn_price_mocked(self):
-        import book_lookup as bl
+        from booksort.data import book_lookup as bl
 
         class _MockResp:
             def __init__(self, status_code, payload):
@@ -360,7 +360,7 @@ class TestLibraryStandards(unittest.TestCase):
 
     def test_edition_mismatch_and_ai_author_fallback_dup2(self):
         import numpy as np
-        import library_digitization as ld
+        from booksort.library import digitization as ld
 
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         # 1) Sách bản 2022 giá 17000 không được bị ghi đè thành 2026 / 11400 từ hóa đơn 2026
@@ -408,7 +408,7 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertEqual(res_front["author"], "Nguyễn Thiện Minh")
 
     def test_lookup_official_vn_price_mocked_dup2(self):
-        import book_lookup as bl
+        from booksort.data import book_lookup as bl
 
         class _MockResp:
             def __init__(self, status_code, payload):
@@ -488,7 +488,7 @@ class TestLibraryStandards(unittest.TestCase):
 
     def test_voucher_xlsx_docx_and_dktq_lookup(self):
         import zipfile
-        import slims_exporter as sx
+        from booksort.library import slims_exporter as sx
 
         # 1) Excel voucher
         wb = openpyxl.Workbook()
@@ -582,7 +582,7 @@ class TestLibraryStandards(unittest.TestCase):
 
     def test_edition_mismatch_and_ai_author_fallback_dup3(self):
         import numpy as np
-        import library_digitization as ld
+        from booksort.library import digitization as ld
 
         dummy_img = np.zeros((10, 10, 3), dtype=np.uint8)
         # 1) Sách bản 2022 giá 17000 không được bị ghi đè thành 2026 / 11400 từ hóa đơn 2026
@@ -630,7 +630,7 @@ class TestLibraryStandards(unittest.TestCase):
         self.assertEqual(res_front["author"], "Nguyễn Thiện Minh")
 
     def test_lookup_official_vn_price_mocked_dup3(self):
-        import book_lookup as bl
+        from booksort.data import book_lookup as bl
 
         class _MockResp:
             def __init__(self, status_code, payload):

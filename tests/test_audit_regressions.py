@@ -13,17 +13,17 @@ from unittest.mock import Mock, patch
 import numpy as np
 from openpyxl import load_workbook
 
-import book_lookup as bl
-import dashboard_server
-import gemini_vision as gv
-import library_db as ldb
-import library_digitization as ld
-import library_standards as lstd
-import slims_exporter as sx
-import station_exports as sexp
-import station_stats as ss
+from booksort.data import book_lookup as bl
+from booksort.web import server_app as dashboard_server
+from booksort.vision import gemini_vision as gv
+from booksort.library import db as ldb
+from booksort.library import digitization as ld
+from booksort.library import standards as lstd
+from booksort.library import slims_exporter as sx
+from booksort.data import station_exports as sexp
+from booksort.data import station_stats as ss
 from booksort.core.config import collect_app_config
-from booksort.data.dkcb_utils import parse_dkcb_code
+from booksort.library.dkcb_utils import parse_dkcb_code
 from booksort.data.scan_log_mixin import ScanLoggingMixin
 from booksort.hardware.esp32_protocol import parse_esp_status_line
 from booksort.vision.slims_bg_worker import BackgroundSlimsPool

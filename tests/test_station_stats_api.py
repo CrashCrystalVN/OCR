@@ -50,9 +50,9 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-import dashboard_server  # noqa: E402
-import library_db as ldb  # noqa: E402
-import station_stats  # noqa: E402
+from booksort.web import server_app as dashboard_server  # noqa: E402
+from booksort.library import db as ldb  # noqa: E402
+from booksort.data import station_stats as station_stats  # noqa: E402
 
 
 REQUIRED_KEYS = (

@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import requests
 
-import gemini_vision as gv
+from booksort.vision import gemini_vision as gv
 from booksort.core.shelf_locator import resolve_shelf_location
 import logging
 

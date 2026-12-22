@@ -20,10 +20,10 @@ os.environ.setdefault("BOOKSORT_DISABLE_REAL_DB_LOG", "1")
 def _cleanup_pytest_data_dir():
     try:
         import sys
-        ldb = sys.modules.get("library_db")
+        ldb = sys.modules.get("booksort.library.db")
         if ldb is not None and hasattr(ldb, "close_shared_db"):
             ldb.close_shared_db()
-        dbg = sys.modules.get("debug_logger")
+        dbg = sys.modules.get("booksort.core.debug_logger")
         if dbg is not None:
             logger = getattr(dbg, "_LOGGER", None)
             if logger is not None:

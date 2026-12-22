@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import station_events as se
+from booksort.data import station_events as se
 
 
 @pytest.fixture(autouse=True)
@@ -249,9 +249,8 @@ def test_events_persist_through_library_db(monkeypatch):
         def log_event(self, level, category, code, message, details=None):
             calls.append((level, category, code, message, details))
 
-    fake = types.ModuleType("library_db")
-    fake.get_db = lambda: _Db()
-    monkeypatch.setitem(sys.modules, "library_db", fake)
+    import booksort.library.db as _real_ldb
+    monkeypatch.setattr(_real_ldb, "get_db", lambda: _Db())
 
     bus = se.EventBus()
     try:
@@ -275,9 +274,8 @@ def test_route_fail_persists_through_library_db(monkeypatch):
         def log_event(self, level, category, code, message, details=None):
             calls.append((level, category, code, message, details))
 
-    fake = types.ModuleType("library_db")
-    fake.get_db = lambda: _Db()
-    monkeypatch.setitem(sys.modules, "library_db", fake)
+    import booksort.library.db as _real_ldb
+    monkeypatch.setattr(_real_ldb, "get_db", lambda: _Db())
 
     bus = se.EventBus()
     try:

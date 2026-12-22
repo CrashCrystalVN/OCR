@@ -16,11 +16,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import dashboard_server as dash
-import library_db as ldb
-import library_digitization as ld
-import slims_exporter as sx
-from booksort.data import dkcb_utils
+from booksort.web import server_app as dash
+from booksort.library import db as ldb
+from booksort.library import digitization as ld
+from booksort.library import slims_exporter as sx
+from booksort.library import dkcb_utils
 
 
 class TestP0DkcbAndWebDedup(unittest.TestCase):

@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import library_db as ldb
-import ui_modern as ui
+from booksort.library import db as ldb
+from booksort.ui import desktop_app as ui
 
 
 class ConveyorRegression(unittest.TestCase):
@@ -177,7 +177,7 @@ class ConveyorRegression(unittest.TestCase):
         a._io_thread.start()
         a._ai_thread = threading.Thread(target=lambda: (time.sleep(.05), a._io_q.put(({}, None, ""))))
         a._ai_thread.start()
-        with patch("dashboard_server.stop_dashboard_server"), patch.object(ui.phone_cam, "stop_phone_cam_servers"), \
+        with patch("booksort.web.server_app.stop_dashboard_server"), patch.object(ui.phone_cam, "stop_phone_cam_servers"), \
                 patch("booksort.vision.slims_bg_worker.get_slims_bg_pool"), \
                 patch.object(ldb, "close_shared_db", side_effect=lambda: order.append("close")):
             a.on_close()
@@ -272,13 +272,13 @@ class LibraryRegression(unittest.TestCase):
         self.assertEqual(second["total_copies"], 1)
 
     def test_parallel_slims_same_uid(self):
-        import library_digitization as ld
+        from booksort.library import digitization as ld
         rows = self.parallel(lambda db: ld.save_slims_book_to_db(db, {"title":"Test"}, save_uid="same"))
         self.assertEqual(rows[0]["id"], rows[1]["id"])
         self.assertEqual(self.db._connect().execute("SELECT count(*) FROM books").fetchone()[0], 1)
 
     def test_parallel_copies_and_registry(self):
-        import library_digitization as ld
+        from booksort.library import digitization as ld
         def save(db, code):
             return ld.save_slims_book_to_db(db, {"title":"Test", "isbn":"9780306406157"},
                                             {"dkcb_first":code}, save_uid=code)
@@ -308,7 +308,7 @@ class LibraryRegression(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text(encoding="utf8"))[data["subject"]]["10"], 1)
 
     def test_web_slims_repeat(self):
-        import dashboard_server
+        from booksort.web import server_app as dashboard_server
         client = dashboard_server.create_app(self.db).test_client()
         body = {"slims_record":{"title":"Repeat"}, "save_uid":"request1"}
         rows = [client.post("/api/slims/save_record", json=body).get_json() for _ in range(2)]
@@ -316,7 +316,7 @@ class LibraryRegression(unittest.TestCase):
         self.assertEqual(rows[0]["allocated"]["dkcb_first"], rows[1]["allocated"]["dkcb_first"])
 
     def test_late_isbn_and_resave(self):
-        import library_digitization as ld
+        from booksort.library import digitization as ld
         a = ld.save_slims_book_to_db(self.db, {"title":"Sample"}, save_uid="a")
         b = ld.save_slims_book_to_db(self.db, {"title":"Sample", "isbn":"9780306406157"}, save_uid="a")
         self.assertEqual((a["id"], "9780306406157"), (b["id"], b["isbn"]))
@@ -326,7 +326,7 @@ class LibraryRegression(unittest.TestCase):
         self.assertEqual((book["author"], book["edition_key"]), ("Author", "9780140328721"))
 
     def test_existing_isbn_web_save_uses_request_uid(self):
-        import dashboard_server
+        from booksort.web import server_app as dashboard_server
         client = dashboard_server.create_app(self.db).test_client()
         for idx, isbn in enumerate(["9780306406157", "9780140328721"]):
             book = self.db.create_book({"title":"Book", "isbn":isbn})

@@ -44,7 +44,7 @@ except ImportError:
     mobilenet_v3_small = None
 
 sys.path.insert(0, os.getcwd())
-import app_gui_ocr as core
+from booksort.ocr import core as core
 try:
     import easyocr
 except ImportError:

@@ -18,11 +18,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import dashboard_server as dash
-import firebase_sync as fbsync
-import gemini_vision as gv
-import library_db as ldb
-import library_digitization as ld
+from booksort.web import server_app as dash
+from booksort.data import firebase_sync as fbsync
+from booksort.vision import gemini_vision as gv
+from booksort.library import db as ldb
+from booksort.library import digitization as ld
 
 
 def _jpeg_with_exif_and_trailer() -> bytes:
@@ -107,8 +107,8 @@ class TestP0P1Hardening(unittest.TestCase):
                 cache_seen.append(path)
 
         with patch.object(gv, "load_app_config", side_effect=fake_load), \
-             patch("book_lookup.BookMetadataCache", FakeCache), \
-             patch("book_lookup.get_default_cache", side_effect=AssertionError("Không được dùng cache toàn cục")), \
+             patch("booksort.data.book_lookup.BookMetadataCache", FakeCache), \
+             patch("booksort.data.book_lookup.get_default_cache", side_effect=AssertionError("Không được dùng cache toàn cục")), \
              patch.object(ld, "digitize_book_image", return_value={"title": "Sách kiểm thử", "isbn": ""}):
             r = self.client.post("/api/digitize/scan_image", json={"ocr_text": "Sách kiểm thử"})
         self.assertEqual(r.status_code, 200)
@@ -150,7 +150,7 @@ class TestP0P1Hardening(unittest.TestCase):
 
         raw = _jpeg_with_exif_and_trailer()
         fake_cmp = {"ok": True, "damage_score": 0.0, "regions": [], "fog_warning": False, "compare_saved": False}
-        with patch("book_condition_compare.compare_book_condition", return_value=fake_cmp):
+        with patch("booksort.library.condition_compare.compare_book_condition", return_value=fake_cmp):
             r = self.client.post(
                 f"/api/loans/{loan['id']}/compare-return",
                 data={"image": (io.BytesIO(raw), "return.jpg")},

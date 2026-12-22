@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 import numpy as np
-from ui_modern import ModernBookSortApp
+from booksort.ui.desktop_app import ModernBookSortApp
 from booksort.vision import classification_mixin as pipeline
 from booksort.ui.station_monitor import station_summary, source_group
 
@@ -159,8 +159,8 @@ class StationReliability(unittest.TestCase):
         import tempfile
         import json
         from pathlib import Path
-        import library_db
-        from app_gui_ocr import LearnStore
+        from booksort.library import db as library_db
+        from booksort.ocr.core import LearnStore
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "learned_books.json")
             db = library_db.LibraryDB(str(Path(folder, "library.db")), folder)

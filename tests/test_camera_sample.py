@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 import numpy as np
-import ui_modern as ui
+from booksort.ui import desktop_app as ui
 
 
 class CameraSampleTests(unittest.TestCase):

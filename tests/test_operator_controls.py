@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
-import ui_modern as ui
+from booksort.ui import desktop_app as ui
 
 
 class OperatorControls(unittest.TestCase):
@@ -34,7 +34,7 @@ class OperatorControls(unittest.TestCase):
         self.keys = {x.args[0]: x.args[1] for x in a.root.bind.call_args_list}
         self.event = SimpleNamespace(widget=None, keysym="1", state=0)
 
-    @patch("ui_modern.messagebox")
+    @patch("booksort.ui.desktop_app.messagebox")
     def test_no_old_frames_in_slims(self, dialogs):
         a = self.app
         a._active_page = "slims"
@@ -44,7 +44,7 @@ class OperatorControls(unittest.TestCase):
         self.keys["<space>"](self.event)
         a._run_slims_scan_async.assert_not_called()
 
-    @patch("ui_modern.messagebox")
+    @patch("booksort.ui.desktop_app.messagebox")
     def test_slims_one_job_per_camera_frame(self, dialogs):
         a = self.app
         a._slims_scan_camera()
@@ -209,8 +209,8 @@ class OperatorControls(unittest.TestCase):
             on_partial({"title": title})
             return {"title": title}
 
-        with patch("library_digitization.InvoiceBatchManager") as manager, \
-                patch("library_digitization.digitize_book_image", side_effect=classify), \
+        with patch("booksort.library.digitization.InvoiceBatchManager") as manager, \
+                patch("booksort.library.digitization.digitize_book_image", side_effect=classify), \
                 patch.object(ui.gv, "load_app_config", return_value={}):
             manager.return_value.get_state.return_value = {}
             for index in range(1, 3):

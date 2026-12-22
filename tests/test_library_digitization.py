@@ -4,9 +4,9 @@ import unittest
 
 import pymupdf
 
-import dashboard_server
-import library_db
-import library_digitization as ld
+from booksort.web import server_app as dashboard_server
+from booksort.library import db as library_db
+from booksort.library import digitization as ld
 
 
 class TestLibraryDigitization(unittest.TestCase):
@@ -207,8 +207,8 @@ class TestLibraryDigitization(unittest.TestCase):
 
     def test_slims_fixes_price_parse_title_keep_isbn_lookup_and_merge(self):
         import numpy as np
-        import book_lookup as bl
-        import slims_exporter as sx
+        from booksort.data import book_lookup as bl
+        from booksort.library import slims_exporter as sx
 
         # 1. Parse giá đa định dạng
         self.assertEqual(ld._parse_price_vnd_safe("24.000 đ"), 24000)
@@ -288,7 +288,7 @@ class TestLibraryDigitization(unittest.TestCase):
 
     def test_toan11_kntt_invoice_price_and_chief_author_override_and_google_threshold(self):
         import numpy as np
-        import book_lookup as bl
+        from booksort.data import book_lookup as bl
 
         # 1. Chặn sách tham khảo 'Học Tốt Toán 11'
         self.assertEqual(bl._score_book_match("Toán 11", "Học Tốt Toán 11"), 0.0)
@@ -330,7 +330,7 @@ class TestLibraryDigitization(unittest.TestCase):
     def test_cover_similarity_web_match_and_ai_web_enrich(self):
         import cv2
         import numpy as np
-        import book_lookup as bl
+        from booksort.data import book_lookup as bl
 
         # 1. Tạo 2 ảnh bìa giả lập: xanh dương (giống ảnh chụp) và đỏ (khác bìa)
         cam_img = np.zeros((160, 120, 3), dtype=np.uint8)
@@ -424,7 +424,7 @@ class TestLibraryDigitization(unittest.TestCase):
 
     def test_gdqp10_grade_merge_invoice_fast_path_and_google_filter(self):
         import numpy as np
-        import book_lookup as bl
+        from booksort.data import book_lookup as bl
 
         # 1. Google Books chặn sách rác 'Cẩm nang pháp luật chuyên ngành quốc phòng...'
         class _FakeResp:
@@ -465,7 +465,7 @@ class TestLibraryDigitization(unittest.TestCase):
     def test_save_slims_book_to_db_duplicate_isbn_fallback(self):
         import tempfile
         import os
-        import library_db as ldb
+        from booksort.library import db as ldb
 
         with tempfile.TemporaryDirectory() as tmp:
             db = ldb.LibraryDB(os.path.join(tmp, "test.db"))

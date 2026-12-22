@@ -215,7 +215,7 @@ def evaluate_predictions(
 
 def _offline_synthetic_predict(item: dict[str, Any]) -> dict[str, Any]:
     """Đánh giá offline bằng fast_rule + slims_fast_extract trên gợi ý OCR tổng hợp (0 gọi mạng)."""
-    import app_gui_ocr as core
+    from booksort.ocr import core as core
     from booksort.vision.slims_fast_extract import extract_structured_fields_from_snippets
 
     if not item.get("is_book"):

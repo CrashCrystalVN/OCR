@@ -1,8 +1,8 @@
 import unittest
 import numpy as np
 
-import library_digitization as ld
-import slims_exporter as sx
+from booksort.library import digitization as ld
+from booksort.library import slims_exporter as sx
 
 
 class TestCt2006AndReprintEditionGuard(unittest.TestCase):
@@ -246,7 +246,7 @@ class TestCt2006AndReprintEditionGuard(unittest.TestCase):
         self.assertIn("lookup", events)
 
     def test_canonicalize_ocr_title_and_bg_sub_roi(self):
-        import app_gui_ocr as core
+        from booksort.ocr import core as core
 
         self.assertEqual(
             core.canonicalize_ocr_title("tiếng anh suces sachhocsinh 10"),

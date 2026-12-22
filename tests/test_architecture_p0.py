@@ -6,10 +6,10 @@ import os
 import tempfile
 import unittest
 
-import app_gui_ocr as core
-import gemini_vision as gv
-import library_db as ldb
-import ui_modern as uim
+from booksort.ocr import core as core
+from booksort.vision import gemini_vision as gv
+from booksort.library import db as ldb
+from booksort.ui import desktop_app as uim
 from booksort.core.circuit_breaker import CloudCircuitBreaker
 from booksort.core.config import collect_app_config
 from booksort.core.io_utils import atomic_write_json
@@ -155,7 +155,7 @@ class TestArchitectureP0(unittest.TestCase):
         self.assertEqual(hw_items[-1]["rfid"], {"ready": True, "enabled": True})
 
     def test_rfid_tags_db_and_rest_api(self):
-        import dashboard_server as dash
+        from booksort.web import server_app as dash
 
         with tempfile.TemporaryDirectory() as td:
             db_path = os.path.join(td, "test_rfid.db")

@@ -11,8 +11,8 @@ import cv2
 import numpy as np
 from cryptography import x509
 
-import camera_utils as cu
-import phone_cam_server as pcs
+from booksort.hardware import camera_utils as cu
+from booksort.hardware import phone_cam_server as pcs
 
 
 class TestPhoneCamServer(unittest.TestCase):

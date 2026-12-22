@@ -11,8 +11,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import book_lookup as bl
-import gemini_vision as gv
+from booksort.data import book_lookup as bl
+from booksort.vision import gemini_vision as gv
 
 
 class _Resp:
@@ -88,7 +88,7 @@ class TestLookupSlimsOptimizations(unittest.TestCase):
             self.assertEqual(pre_jpeg, b"fake-jpeg-bytes")
 
     def test_slims_cover_dhash_cache_persists_to_disk(self):
-        import library_digitization as ld
+        from booksort.library import digitization as ld
         with tempfile.TemporaryDirectory() as td:
             with patch.object(bl, "BOOK_CACHE_FILE", os.path.join(td, "book_metadata_cache.json")):
                 ld.clear_slims_cover_cache()
@@ -139,7 +139,7 @@ class TestLookupSlimsOptimizations(unittest.TestCase):
             self.assertEqual(len(hits), n_after_first, "Lần tra không ảnh phải lấy từ cache, không gọi mạng lại")
 
     def test_match_signature_cache_returns_isolated_dict(self):
-        import slims_exporter as sx
+        from booksort.library import slims_exporter as sx
         s1 = sx._match_signature("Toán 10 Kết nối tri thức")
         self.assertEqual(s1.get("subj"), "toan")
         s1["subj"] = "hacked"

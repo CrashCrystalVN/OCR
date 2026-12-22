@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import firebase_sync as fbs
+from booksort.data import firebase_sync as fbs
 
 
 class TestFirebasePiiPagination(unittest.TestCase):

@@ -26,11 +26,11 @@ import requests
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
-import app_gui_ocr as core
-import book_lookup as blookup
-import gemini_vision as gv
-import library_digitization as ld
-import slims_exporter as sx
+from booksort.ocr import core as core
+from booksort.data import book_lookup as blookup
+from booksort.vision import gemini_vision as gv
+from booksort.library import digitization as ld
+from booksort.library import slims_exporter as sx
 
 OUT_CSV = os.path.join(ROOT, "benchmark_slims_vn_20_results.csv")
 TMP_DIR = os.path.join(ROOT, "scratch_slims_vn_20")

@@ -18,9 +18,9 @@ import cv2
 import numpy as np
 import requests
 
-import app_gui_ocr as core
-import camera_utils as cu
-import gemini_vision as gv
+from booksort.ocr import core as core
+from booksort.hardware import camera_utils as cu
+from booksort.vision import gemini_vision as gv
 
 
 def _make_book_frame(width=640, height=480):
@@ -58,7 +58,7 @@ class TestGeminiVisionCore(unittest.TestCase):
 
         self.assertIn("booksort_launcher.py", local_bat)
         self.assertNotIn("ui_gemini.py", local_bat)
-        self.assertIn("dashboard_server.py", dash_bat)
+        self.assertIn("booksort.web.cli", dash_bat)
         self.assertFalse(os.path.exists(os.path.join(base, "ui_gemini.py")))
         self.assertFalse(os.path.exists(os.path.join(base, "run_gemini.bat")))
 
@@ -394,10 +394,10 @@ class TestGeminiVisionCore(unittest.TestCase):
         # CNN tests may have imported torch already. Measure the actual cold import.
         check = subprocess.run(
             [sys.executable, "-B", "-c",
-             "import sys, app_gui_ocr as core, gemini_vision; "
+             "import sys; from booksort.ocr import core; from booksort.vision import gemini_vision; "
              "core.fast_rule('Toan 10', 'mode1'); "
              "sys.exit(int(any(m in sys.modules for m in ('easyocr', 'torch'))))"],
-            cwd=os.path.dirname(os.path.abspath(core.__file__)),
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             capture_output=True, timeout=30,
         )
         self.assertEqual(check.returncode, 0, check.stderr or b"Heavy model imported on startup")
@@ -548,8 +548,8 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         self.assertIn("số lớp", prompt)
 
         root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        ui_path = os.path.join(root_dir, "ui_modern.py")
-        cls_path = os.path.join(root_dir, "booksort", "vision", "classification_mixin.py")
+        ui_path = os.path.join(root_dir, "src", "booksort", "ui", "desktop_app.py")
+        cls_path = os.path.join(root_dir, "src", "booksort", "vision", "classification_mixin.py")
         with open(ui_path, "r", encoding="utf-8") as f:
             ui_src = f.read()
         with open(cls_path, "r", encoding="utf-8") as f:
@@ -561,8 +561,8 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
 
     def test_mode3_prompt_ui_extra_prompt_and_cloud_refinement(self):
         import types
-        import book_lookup as blookup
-        import ui_modern as uim
+        from booksort.data import book_lookup as blookup
+        from booksort.ui import desktop_app as uim
 
         m3_prompt = gv.build_gemini_vision_prompt("mode3", dict(core.DEFAULT_CUSTOM_RULES))
         self.assertIn("Nhà xuất bản", m3_prompt)
@@ -601,8 +601,8 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         self.assertEqual(seen_ppdvn_timeouts, [2.2, 7.0])
 
         root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        ui_path = os.path.join(root_dir, "ui_modern.py")
-        cls_path = os.path.join(root_dir, "booksort", "vision", "classification_mixin.py")
+        ui_path = os.path.join(root_dir, "src", "booksort", "ui", "desktop_app.py")
+        cls_path = os.path.join(root_dir, "src", "booksort", "vision", "classification_mixin.py")
         with open(ui_path, "r", encoding="utf-8") as f:
             ui_src = f.read()
         with open(cls_path, "r", encoding="utf-8") as f:
@@ -980,7 +980,7 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         import queue
         import threading
         import time
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         sent_cmds = []
         dummy_frame = _make_book_frame(width=320, height=240)
@@ -1042,8 +1042,8 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         import json
         from unittest.mock import patch
         import cv2
-        import app_gui_ocr as core
-        import ui_modern
+        from booksort.ocr import core as core
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Mode 3 với model decision-1 mặc định tự chuyển sang google/gemma-4-26b-a4b-it (cả app lẫn API)
         app = ui_modern.ModernBookSortApp.__new__(ui_modern.ModernBookSortApp)

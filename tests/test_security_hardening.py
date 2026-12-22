@@ -15,10 +15,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import dashboard_server as dash
-import drive_cache_sync as dsync
-import gemini_vision as gv
-import library_db as ldb
+from booksort.web import server_app as dash
+from booksort.data import drive_cache_sync as dsync
+from booksort.vision import gemini_vision as gv
+from booksort.library import db as ldb
 from booksort.core.io_utils import atomic_write_json, file_lock
 
 
@@ -268,7 +268,7 @@ class TestDataIntegrity(unittest.TestCase):
                 db.close()
 
     def test_firebase_cloud_loan_payload_masks_pii(self):
-        import firebase_sync as fbs
+        from booksort.data import firebase_sync as fbs
         masked = fbs._mask_loan_pii({
             "id": 1, "borrower_name": "Nguyễn Văn An", "borrower_code": "HS001",
             "borrower_class": "10A1", "borrower_phone": "0901234567",
@@ -290,7 +290,7 @@ class TestDataIntegrity(unittest.TestCase):
         self.assertTrue(masked["borrower_name"].endswith("***"))
 
     def test_sync_to_firestore_batches_writes_and_masks_loans(self):
-        import firebase_sync as fbs
+        from booksort.data import firebase_sync as fbs
         from types import SimpleNamespace
 
         db = SimpleNamespace(
@@ -377,7 +377,7 @@ class TestDataIntegrity(unittest.TestCase):
 class TestFirmwareAndProtocolSafety(unittest.TestCase):
     def test_serial_checksum_roundtrip_and_rejects_tampering(self):
         import importlib.util as _ilu
-        _spec = _ilu.spec_from_file_location("esp32_protocol_test", os.path.join(ROOT, "booksort", "hardware", "esp32_protocol.py"))
+        _spec = _ilu.spec_from_file_location("esp32_protocol_test", os.path.join(ROOT, "src", "booksort", "hardware", "esp32_protocol.py"))
         _mod = _ilu.module_from_spec(_spec)
         _spec.loader.exec_module(_mod)
         decode_serial_cmd, encode_serial_cmd = _mod.decode_serial_cmd, _mod.encode_serial_cmd
@@ -397,9 +397,9 @@ class TestFirmwareAndProtocolSafety(unittest.TestCase):
             pins = f.read()
         with open(os.path.join(ROOT, "esp32_firmware", "esp32_firmware.ino"), "r", encoding="utf-8") as f:
             ino = f.read()
-        with open(os.path.join(ROOT, "booksort", "hardware", "serial_mixin.py"), "r", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "src", "booksort", "hardware", "serial_mixin.py"), "r", encoding="utf-8") as f:
             mixin = f.read()
-        with open(os.path.join(ROOT, "servo_calibrator.py"), "r", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "src", "booksort", "hardware", "servo_calibrator.py"), "r", encoding="utf-8") as f:
             calib = f.read()
         self.assertIn("PIN_ESTOP", pins)
         self.assertIn("pinMode(PIN_ESTOP, INPUT_PULLUP)", ino)

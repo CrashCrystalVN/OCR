@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import station_stats  # noqa: E402
+from booksort.data import station_stats as station_stats  # noqa: E402
 
 EMPTY = station_stats.EMPTY_METRIC
 
@@ -426,9 +426,8 @@ def test_export_bytes_delegates_all_rows(monkeypatch):
         captured["fmt"] = fmt
         return f"{fmt}-bytes".encode("utf-8")
 
-    fake = types.ModuleType("station_exports")
-    fake.render = render
-    monkeypatch.setitem(sys.modules, "station_exports", fake)
+    import booksort.data.station_exports as _real_se
+    monkeypatch.setattr(_real_se, "render", render)
 
     out = station_stats.export_bytes(db, "xlsx", page=2, per_page=1)
     assert out == b"xlsx-bytes"
@@ -444,7 +443,9 @@ def test_export_bytes_delegates_all_rows(monkeypatch):
 def test_export_requires_module(monkeypatch):
     db = FakeDB()
     add_scan(db, "2026-12-10 10:00:00", uid="a")
-    monkeypatch.setitem(sys.modules, "station_exports", None)
+    import booksort.data as _bd
+    monkeypatch.setitem(sys.modules, "booksort.data.station_exports", None)
+    monkeypatch.delattr(_bd, "station_exports", raising=False)
     with pytest.raises(RuntimeError):
         station_stats.export_bytes(db, "csv")
 

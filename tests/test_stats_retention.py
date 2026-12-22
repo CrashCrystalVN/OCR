@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from library_db import LibraryDB, STATION_STATS_CATEGORY  # noqa: E402
+from booksort.library.db import LibraryDB, STATION_STATS_CATEGORY  # noqa: E402
 
 
 def _ts(offset=0):

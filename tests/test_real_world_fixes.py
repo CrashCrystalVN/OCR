@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import app_gui_ocr as core
+from booksort.ocr import core as core
 
 _PREV_DISABLE_REAL_DB = None
 
@@ -93,7 +93,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_3_hybrid_mode_skips_gemini_when_strong_and_rescues_when_empty(self):
         # Import cục bộ để không ảnh hưởng kiểm tra cách ly easyocr trong test_gemini_vision
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
         # Kiểm tra logic nhánh Hybrid bằng mock nhẹ không cần mở cửa sổ GUI
         app = ui_modern.ModernBookSortApp.__new__(ui_modern.ModernBookSortApp)
         app.ai_engine = "hybrid"
@@ -156,8 +156,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             self.assertEqual(app.last_scan["via"], "Fast-Rule")
 
     def test_4_auto_offline_circuit_breaker_and_esp32_safety_alerts(self):
-        import ui_modern
-        import dashboard_server as dash
+        from booksort.ui import desktop_app as ui_modern
+        from booksort.web import server_app as dash
 
         app = ui_modern.ModernBookSortApp.__new__(ui_modern.ModernBookSortApp)
         app.ai_engine = "hybrid"
@@ -225,7 +225,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_5_ocr_garbage_diacritics_latency_budget_and_structured_errors(self):
         import time
-        import debug_logger as dbglog
+        from booksort.core import debug_logger as dbglog
 
         # 1. Loại bỏ ký tự rác (@, ~, ^) và khôi phục dấu tiếng Việt cho NXB/Tác giả/Tên sách
         cleaned = core.fix_ocr_typos("@ngu van 10 ~ nha xuat ban giao duc viet nam ^ tong chu bien")
@@ -268,7 +268,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_6_deskew_tilted_cover_mode3_subject_grade_and_gemini_cross_backend_fallback(self):
         import cv2
-        import gemini_vision as gv
+        from booksort.vision import gemini_vision as gv
 
         # 1. Tạo ảnh khung bìa sách nghiêng 25° có cạnh dài & dòng chữ -> estimate_skew_angle phải phát hiện và rotate_bound_bgr giữ nguyên
         canvas = np.full((360, 360, 3), 240, dtype=np.uint8)
@@ -319,7 +319,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_7_visual_phash_session_cache_and_undo_snapshot_integrity(self):
         import cv2
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         app = ui_modern.ModernBookSortApp.__new__(ui_modern.ModernBookSortApp)
         app.ai_engine = "hybrid"
@@ -385,14 +385,14 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
         # Kiểm tra công cụ Undo tồn tại; snapshot backup là dữ liệu local không commit (nếu có thì hợp lệ)
         snap_dir = os.path.join(ROOT, "backups", "snapshot_pre_opt_20261124")
-        self.assertTrue(os.path.isfile(os.path.join(ROOT, "undo_restore.py")))
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "src", "booksort", "runtime", "undo_restore.py")))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "UNDO_RESTORE.bat")))
         if os.path.isdir(snap_dir):
             self.assertTrue(len(os.listdir(snap_dir)) > 0)
 
     def test_8_reading_order_small_tilt_portrait_roi_and_tracked_phash_cache(self):
         import cv2
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Thứ tự đọc tự nhiên Y->X và sửa từ dính/nhầm trên bìa nghiêng nhẹ
         raw_res = [
@@ -477,7 +477,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_9_color_agnostic_green_book_roi_adaptive_orientation_and_phash_default_off(self):
         import cv2
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Bắt được sách bìa xanh lá đặt trên băng tải cũng màu xanh lá (không xóa nền theo màu)
         gb = np.full((360, 640, 3), (32, 85, 22), dtype=np.uint8)
@@ -526,7 +526,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_10_latency_optimizations_768_minimal_thinking_and_persisted_angle(self):
         import base64
         import cv2
-        import gemini_vision as gv
+        from booksort.vision import gemini_vision as gv
 
         frame = np.full((1200, 1600, 3), 240, dtype=np.uint8)
         cv2.putText(frame, "LICH SU 11", (250, 600), cv2.FONT_HERSHEY_SIMPLEX, 2.5, (20, 20, 20), 4)
@@ -608,7 +608,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertEqual(len(fb_calls), 1, "Khi thời gian còn lại < 1.2s phải dừng ngay thay vì cộng dồn timeout backup")
 
     def test_11_order_preserving_fifo_lchsu77_and_gemini_timeout_cap(self):
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Sửa lỗi OCR thực tế 'lchsử 77' -> 'lịch sử 11' -> Ngăn 2R (nhưng không sửa '77' khi không phải SGK)
         self.assertEqual(core.fix_ocr_typos("lchsử 77"), "lịch sử 11")
@@ -693,8 +693,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_12_station1_trigger_zone_blocks_previous_book_and_fixes_4ichsu71(self):
         import cv2
-        import gemini_vision as gv
-        import ui_modern
+        from booksort.vision import gemini_vision as gv
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Sửa lỗi thực tế '4ichsù 71' (tấm 007 bị chói) -> 'lịch sử 11' -> Ngăn 2R
         self.assertEqual(core.fix_ocr_typos("4ichsù 71"), "lịch sử 11")
@@ -801,7 +801,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             self.assertGreaterEqual(b07[1], 1700, "Trên ảnh 007 phải bắt trúng Lịch Sử 11 (y>=1700), bỏ qua Toán 11 phía trên")
 
     def test_13_per_model_rpm_cooldown_and_multi_model_rotation(self):
-        import gemini_vision as gv
+        from booksort.vision import gemini_vision as gv
 
         gv.reset_model_cooldowns()
         try:
@@ -864,7 +864,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             gv.reset_model_cooldowns()
 
     def test_14_fix_vatli0_ncuvan10_and_503_cooldown_90s(self):
-        import gemini_vision as gv
+        from booksort.vision import gemini_vision as gv
 
         # 1. Khôi phục lỗi mất số '1' hoặc sai dấu chữ đầu: 'vật lí 0' -> 'vật lí 10', 'ncứvăn 10' -> 'ngữ văn 10'
         self.assertEqual(core.fix_ocr_typos("vật lí 0"), "vật lí 10")
@@ -895,8 +895,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_15_roi_floor_separation_non_book_reject_reverse_and_esp32_v25(self):
         import cv2
-        import gemini_vision as gv
-        import ui_modern
+        from booksort.vision import gemini_vision as gv
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. ROI tách được bìa sách sáng màu khi nối dính dải sàn trắng mỏng (< 6%) ở mép dưới
         frame_bridge = np.full((800, 640, 3), (32, 85, 22), dtype=np.uint8)
@@ -1049,7 +1049,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_16_ledc_safe_reverse_fast_eject_and_single_request_guard(self):
         import time as _time
         import cv2
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Firmware V2.6 dùng setBtsOutputs (LEDC-safe), deadtime đổi chiều, tăng tốc lùi & chờ cảm biến trống
         ino_path = os.path.join(ROOT, "esp32_firmware", "esp32_firmware.ino")
@@ -1150,9 +1150,9 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_17_openrouter_qwen37_vision_fallback_and_key_masking(self):
         import base64
         import cv2
-        import dashboard_server as dash
-        import gemini_vision as gv
-        import ui_modern
+        from booksort.web import server_app as dash
+        from booksort.vision import gemini_vision as gv
+        from booksort.ui import desktop_app as ui_modern
 
         frame = np.full((640, 640, 3), 240, dtype=np.uint8)
         cv2.putText(frame, "TOAN 10", (120, 320), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (20, 20, 20), 4)
@@ -1279,8 +1279,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertIn("has_openrouter_key", payload["config"])
 
     def test_18_gemini38_http400_rotation_openrouter_timeout_35s_and_err_labels(self):
-        import debug_logger as dbglog
-        import gemini_vision as gv
+        from booksort.core import debug_logger as dbglog
+        from booksort.vision import gemini_vision as gv
 
         frame = np.full((320, 320, 3), 240, dtype=np.uint8)
         seen_38 = []
@@ -1344,9 +1344,9 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import tempfile
         import threading
         import cv2
-        import book_condition_compare as bcc
-        import gemini_vision as gv
-        import ui_modern
+        from booksort.library import condition_compare as bcc
+        from booksort.vision import gemini_vision as gv
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. InventoryManager Mode 4: giữ nguyên lớp 'Khác' (không ép về '10'), chuẩn hóa tên môn
         with tempfile.TemporaryDirectory() as td:
@@ -1445,9 +1445,9 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertIn("(long)(now - buzzerOffTime) >= 0", ino_src)
 
     def test_20_focus_lock_mode3_stop_stylized_covers_and_esp32_v262(self):
-        import gemini_vision as gv
-        import phone_cam_server as pcs
-        import ui_modern
+        from booksort.vision import gemini_vision as gv
+        from booksort.hardware import phone_cam_server as pcs
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Phone Cam Web UI có nút Khóa nét, Lấy nét lại, và thanh trượt focusDistance
         for tok in ("btn-focus", "btn-refocus", "rng-focus", "focusMode", "focusDistance", "toggleFocusLock"):
@@ -1572,7 +1572,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import threading
         import time
         import types
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. send_cmd không chặn Main Thread dù ser.write chậm hoặc SerialTimeoutException
         app = ui_modern.ModernBookSortApp.__new__(ui_modern.ModernBookSortApp)
@@ -1759,8 +1759,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_21_option1a_closed_loop_reject_pc_alarm_and_mode3_fast_stop(self):
         import os
         import queue
-        import ui_modern
-        import book_lookup as blookup
+        from booksort.ui import desktop_app as ui_modern
+        from booksort.data import book_lookup as blookup
 
         # 1. Firmware V2.6.3 đóng vòng CB18 + dừng an toàn khi có sách phía trước / sát CB15
         ino_path = os.path.join(ROOT, "esp32_firmware", "esp32_firmware.ino")
@@ -1863,12 +1863,12 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import threading
         import cv2
         import requests
-        import book_lookup as blookup
-        import dashboard_server as dash
-        import gemini_vision as gv
-        import library_db as ldb
-        import phone_cam_server as pcs
-        import ui_modern
+        from booksort.data import book_lookup as blookup
+        from booksort.web import server_app as dash
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import db as ldb
+        from booksort.hardware import phone_cam_server as pcs
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Serial TX queue: 70 lệnh STATUS không bao giờ làm rớt 1R/2R/PASS; Timeout gửi 1R tự retry & thành công
         app = ui_modern.ModernBookSortApp.__new__(ui_modern.ModernBookSortApp)
@@ -1960,7 +1960,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             finally:
                 db.close()
 
-        with open(os.path.join(ROOT, "booksort_launcher.py"), "r", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "src", "booksort", "ui", "launcher.py"), "r", encoding="utf-8") as f:
             launcher_src = f.read()
         self.assertIn('"127.0.0.1"', launcher_src)
         self.assertNotIn('ensure_dashboard_running(host="0.0.0.0"', launcher_src)
@@ -2004,7 +2004,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertEqual(pp_calls, [True])
 
         # 6. Không còn email cá nhân ghi cứng trong firebase_sync.py
-        with open(os.path.join(ROOT, "firebase_sync.py"), "r", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "src", "booksort", "data", "firebase_sync.py"), "r", encoding="utf-8") as f:
             self.assertNotIn("ccrystalvn2@gmail.com", f.read())
 
         # 7. Kiểm tra _validate_sql_ident & .gitignore
@@ -2027,8 +2027,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import threading
         import time
         import types
-        import book_lookup as blookup
-        import ui_modern
+        from booksort.data import book_lookup as blookup
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Firmware V2.6.4 source tokens (AI pending FIFO + falling-edge Trạm 1)
         ino_path = os.path.join(ROOT, "esp32_firmware", "esp32_firmware.ino")
@@ -2262,7 +2262,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import threading
         import time
         import types
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         def _make_worker_app():
             app = ui_modern.ModernBookSortApp.__new__(ui_modern.ModernBookSortApp)
@@ -2415,7 +2415,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         # 4. Kiểm tra lệnh gạt tay tách biệt trong ui_modern & Firmware V2.6.5
         for mc in ("M1R", "M2R", "MPASS"):
             self.assertIn(mc, ui_modern._SERIAL_CRITICAL_CMDS)
-        with open(os.path.join(ROOT, "ui_modern.py"), "r", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "src", "booksort", "ui", "desktop_app.py"), "r", encoding="utf-8") as f:
             ui_src = f.read()
         for mc in ('self.send_cmd("M1R")', 'self.send_cmd("M2R")', 'self.send_cmd("MPASS")'):
             self.assertIn(mc, ui_src)
@@ -2459,12 +2459,12 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import tempfile
         import threading
         import cv2
-        import dashboard_server as dash
-        import firebase_sync as fbsync
-        import gemini_vision as gv
-        import library_db as ldb
-        import phone_cam_server as pcs
-        import ui_modern
+        from booksort.web import server_app as dash
+        from booksort.data import firebase_sync as fbsync
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import db as ldb
+        from booksort.hardware import phone_cam_server as pcs
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. _ocr_one lưu preferred_ocr_angle qua save_app_config -> không làm rò key/PIN vào config.json
         with tempfile.TemporaryDirectory() as td:
@@ -2624,7 +2624,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertIn("time.monotonic()", inspect.getsource(pcs.FrameRelayBuffer))
         with open(os.path.join(ROOT, "google_apps_script_drive_upload.gs"), "r", encoding="utf-8") as gf:
             self.assertIn("DAT_MA_BI_MAT_TAI_DAY", gf.read())
-        with open(os.path.join(ROOT, "servo_calibrator.py"), "r", encoding="utf-8") as scf:
+        with open(os.path.join(ROOT, "src", "booksort", "hardware", "servo_calibrator.py"), "r", encoding="utf-8") as scf:
             self.assertIn("save_app_config", scf.read())
 
         # 9. Firmware V2.6.6 không delay(35), dùng buffer tĩnh char inputBuf[128] & báo WARN:QUEUE_OVERFLOW
@@ -2646,10 +2646,10 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import sqlite3
         import tempfile
         import threading
-        import app_gui_ocr as core
-        import dashboard_server as dash
-        import library_db as ldb
-        import ui_modern
+        from booksort.ocr import core as core
+        from booksort.web import server_app as dash
+        from booksort.library import db as ldb
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Đồng bộ 14 môn học giữa Desktop InventoryManager, SQLite DEFAULT_SUBJECTS, Admin HTML & Public HTML
         self.assertEqual(len(core.InventoryManager.SUBJECTS), 14)
@@ -2800,7 +2800,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import re
         import threading
         import docx
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         deco_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2300-\u23FF\u25A0-\u25FF\u2B00-\u2BFF\uFE0F\u200D]")
         text_targets = [
@@ -2888,8 +2888,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import queue
         import threading
         import time
-        import phone_cam_server as pcs
-        import ui_modern
+        from booksort.hardware import phone_cam_server as pcs
+        from booksort.ui import desktop_app as ui_modern
 
         now = time.monotonic()
 
@@ -3014,11 +3014,11 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import threading
         import time
         from unittest.mock import MagicMock, patch
-        import book_lookup as blookup
-        import dashboard_server as dash
-        import gemini_vision as gv
-        import library_db as ldb
-        import ui_modern
+        from booksort.data import book_lookup as blookup
+        from booksort.web import server_app as dash
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import db as ldb
+        from booksort.ui import desktop_app as ui_modern
 
         user_rules = {
             "bin1_name": "N1",
@@ -3267,8 +3267,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import threading
         import time
         import cv2
-        import gemini_vision as gv
-        import ui_modern
+        from booksort.vision import gemini_vision as gv
+        from booksort.ui import desktop_app as ui_modern
 
         user_rules = {
             "bin1_name": "N1",
@@ -3426,7 +3426,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import tempfile
         import threading
         import cv2
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Direct CRNN recognize() tren huy hieu tron mau cam-vang (single_pass_only va full)
         badge_book = np.full((300, 220, 3), (220, 170, 90), dtype=np.uint8)
@@ -3583,11 +3583,11 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import tempfile
         import time
         import cv2
-        import book_lookup as blookup
-        import dashboard_server as dash
-        import library_db as ldb
-        import phone_cam_server as pcs
-        import ui_modern
+        from booksort.data import book_lookup as blookup
+        from booksort.web import server_app as dash
+        from booksort.library import db as ldb
+        from booksort.hardware import phone_cam_server as pcs
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Nhóm 1A: classify_with_local_llm (Mode 3 + REJECT + Circuit Breaker + _classify/_process_book)
         m3_rules = {
@@ -3814,10 +3814,10 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import tempfile
         import threading
         import cv2
-        import dashboard_server as dash
-        import gemini_vision as gv
-        import library_db as ldb
-        import ui_modern
+        from booksort.web import server_app as dash
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import db as ldb
+        from booksort.ui import desktop_app as ui_modern
 
         orig_sr = dict(core.MODES["mode5"].get("subject_rules", core.DEFAULT_SUBJECT_RULES))
         try:
@@ -3981,10 +3981,10 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import queue
         import tempfile
         import threading
-        import dashboard_server as dash
-        import gemini_vision as gv
-        import library_db as ldb
-        import ui_modern
+        from booksort.web import server_app as dash
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import db as ldb
+        from booksort.ui import desktop_app as ui_modern
 
         orig_m3_bins = dict(core.MODES["mode3"]["bins"])
         orig_m3_extra = core.MODES["mode3"].get("extra_prompt", "")
@@ -4151,8 +4151,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import queue
         import tempfile
         import threading
-        import gemini_vision as gv
-        import ui_modern
+        from booksort.vision import gemini_vision as gv
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Mode 1 nghiêm ngặt thêm tiểu thuyết mới & sách phi SGK cục bộ -> REJECT
         self.assertEqual(core.fast_rule("Cây cam ngọt của tôi", "mode1")[0], "REJECT")
@@ -4272,7 +4272,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             app4.send_cmd = lambda c: True
             self.assertEqual(app4._refine_mode4_cloud_result("REJECT", "Doraemon Tập 1", "", "", "OpenRouter", is_book=True)[0], "PASS")
             self.assertEqual(app4._refine_mode4_cloud_result("PASS", "Toán 10", "10", "", "OpenRouter", is_book=True)[0], "1R")
-            import library_db as _ldb_iso
+            from booksort.library import db as _ldb_iso
             _iso_db4 = _ldb_iso.LibraryDB(os.path.join(td, "mode4_iso.db"), td)
             try:
                 with patch("booksort.data.scan_log_mixin.ldb.get_db", return_value=_iso_db4), \
@@ -4372,9 +4372,9 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import json
         import tempfile
         import cv2
-        import dashboard_server as dash
-        import gemini_vision as gv
-        import library_db as ldb
+        from booksort.web import server_app as dash
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import db as ldb
 
         with tempfile.TemporaryDirectory() as td:
             gv.save_app_config(
@@ -4481,7 +4481,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
                     self.assertNotIn(err_tok, raw_json)
 
                 # 5. Đóng gói Firebase Hosting Ban Giám Khảo & đẩy Cloud Firestore (0 PII/key, 0 lỗi kỹ thuật, ảnh JPEG gọn)
-                import firebase_sync as fbsync
+                from booksort.data import firebase_sync as fbsync
 
                 fb_judge_dir = os.path.join(td, "fb_judge")
                 res_jb = fbsync.export_judge_hosting_bundle(db, out_dir=fb_judge_dir)
@@ -4528,8 +4528,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_38_sensor1_sensor2_delay_firmware_ui_and_config(self):
         import queue
         import tempfile
-        import gemini_vision as gv
-        import ui_modern
+        from booksort.vision import gemini_vision as gv
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Firmware ESP32 phải hỗ trợ trễ không chặn CB1/CB2 + lưu NVS + báo SDLY
         ino_path = os.path.join(ROOT, "esp32_firmware", "esp32_firmware.ino")
@@ -4623,12 +4623,12 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import re
         import tempfile
         import threading
-        import app_gui_ocr as core
-        import gemini_vision as gv
-        import library_db as ldb
-        import dashboard_server as dash
-        import firebase_sync as fbs
-        import ui_modern
+        from booksort.ocr import core as core
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import db as ldb
+        from booksort.web import server_app as dash
+        from booksort.data import firebase_sync as fbs
+        from booksort.ui import desktop_app as ui_modern
 
         orig_env = os.environ.get("BOOKSORT_DISABLE_REAL_DB_LOG")
         os.environ["BOOKSORT_DISABLE_REAL_DB_LOG"] = "1"
@@ -4809,7 +4809,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import queue
         import threading
         import cv2
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
         import training_easyocr.archive.train_5h_master as m5
 
         # 1. Không bắt nhầm 'hoahoc' bên trong 'khoahoc' & nhận diện môn liên môn/tiểu học ở Mode 5
@@ -4944,8 +4944,8 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         import tempfile
         import threading
         import cv2
-        import book_lookup as blookup
-        import ui_modern
+        from booksort.data import book_lookup as blookup
+        from booksort.ui import desktop_app as ui_modern
 
         # 1. Typo 'Comowome'/'Comgnche' -> 'công nghệ', 'lap trinh' -> Mode 2 1R, 'Đơn xin phép' -> REJECT ở mode1/2/5/6
         self.assertIn("công nghệ", core.fix_ocr_typos("Comowome (10"))
@@ -5139,7 +5139,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
 
     def test_42_lazy_badge_probe_and_adaptive_fast_canvas(self):
         import cv2
-        import app_gui_ocr as core
+        from booksort.ocr import core as core
 
         badge_im = np.full((300, 220, 3), (215, 165, 85), dtype=np.uint8)
         cv2.circle(badge_im, (175, 110), 22, (60, 150, 245), -1)
@@ -5183,7 +5183,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_43_pre_ocr_fast_path_cover_bank_and_cnn_guards(self):
         import queue
         import threading
-        import ui_modern
+        from booksort.ui import desktop_app as ui_modern
 
         orig_env = os.environ.get("BOOKSORT_DISABLE_REAL_DB_LOG")
         os.environ["BOOKSORT_DISABLE_REAL_DB_LOG"] = "1"

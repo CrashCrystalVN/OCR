@@ -17,11 +17,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import book_lookup as bl
-import gemini_vision as gv
-import library_digitization as ld
-import library_standards as lstd
-import slims_exporter as sx
+from booksort.data import book_lookup as bl
+from booksort.vision import gemini_vision as gv
+from booksort.library import digitization as ld
+from booksort.library import standards as lstd
+from booksort.library import slims_exporter as sx
 
 
 class _FakeResp:

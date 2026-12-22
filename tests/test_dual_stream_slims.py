@@ -16,7 +16,7 @@ import numpy as np
 from booksort.vision.classification_mixin import ClassificationPipelineMixin
 from booksort.vision.slims_bg_worker import BackgroundSlimsPool
 from booksort.web.telemetry_bp import create_telemetry_blueprint
-import library_db as ldb
+from booksort.library import db as ldb
 
 
 class TestDualStreamSlims(unittest.TestCase):

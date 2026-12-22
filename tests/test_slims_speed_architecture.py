@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import gemini_vision as gv
+from booksort.vision import gemini_vision as gv
 from booksort.vision.cover_index import LocalCoverIndex
 from booksort.vision.slims_fast_extract import (
     extract_structured_fields_from_snippets,
@@ -267,7 +267,7 @@ class TestSlimsSpeedArchitecture(unittest.TestCase):
 
     def test_audit3_homography_validation_and_alignment_failed_no_false_damage(self):
         import tempfile
-        import book_condition_compare as bcc
+        from booksort.library import condition_compare as bcc
 
         # 1. Ma trận phóng đại 4x hoặc lật ngược bị _is_valid_homography từ chối
         H_bad_scale = np.array([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
@@ -295,7 +295,7 @@ class TestSlimsSpeedArchitecture(unittest.TestCase):
 
     def test_audit4_tiki_inflight_dedup_coalesces_concurrent_calls(self):
         import concurrent.futures
-        import book_lookup as bl
+        from booksort.data import book_lookup as bl
 
         bl._TIKI_SEARCH_MEM.clear()
         calls = []

@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import Mock
 import threading
-import ui_modern as ui
+from booksort.ui import desktop_app as ui
 
 
 class ResultDetails(TestCase):

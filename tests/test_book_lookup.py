@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import book_lookup as bl
+from booksort.data import book_lookup as bl
 
 
 def _mk_resp(status=200, json_data=None, text=""):
@@ -115,8 +115,8 @@ class TestBookLookup(unittest.TestCase):
 
     def test_mode3_edge_cases_negation_word_boundary_bin_position_and_language(self):
         import types
-        import app_gui_ocr as core
-        import ui_modern as uim
+        from booksort.ocr import core as core
+        from booksort.ui import desktop_app as uim
 
         # 1. NXB Giáo dục đặt ở Ngăn 2 (2R) thay vì Ngăn 1 -> fast_rule_2servo vẫn phải bắt đúng 2R
         orig_bins = dict(core.MODES["mode3"]["bins"])

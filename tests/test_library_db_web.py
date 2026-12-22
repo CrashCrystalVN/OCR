@@ -9,8 +9,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import dashboard_server as dash
-import library_db as ldb
+from booksort.web import server_app as dash
+from booksort.library import db as ldb
 
 
 class TestProductionWebDatabase(unittest.TestCase):
@@ -178,7 +178,7 @@ class TestProductionWebDatabase(unittest.TestCase):
 
     def test_6_two_web_editions_inline_meta_edit_and_vn_textbook_catalog(self):
         from unittest.mock import patch
-        import book_lookup as blookup
+        from booksort.data import book_lookup as blookup
 
         # 1. Khi tra cứu ngoài không có kết quả, enrich_book_dossier chỉ suy luận môn/lớp từ tiêu đề, KHÔNG bịa giá/ISBN/năm XB/số trang/tác giả
         with patch.object(blookup, "lookup_book_metadata", return_value={"found": False, "sources": [], "ppdvn_verified": False}):
@@ -234,8 +234,8 @@ class TestProductionWebDatabase(unittest.TestCase):
     def test_7_dedup_editions_fuzzy_search_foreign_books_and_cv_return_compare(self):
         import cv2
         import numpy as np
-        import book_condition_compare as bcc
-        import book_lookup as blookup
+        from booksort.library import condition_compare as bcc
+        from booksort.data import book_lookup as blookup
         from unittest.mock import patch
 
         # 1. Sách nước ngoài KHÔNG bao giờ bị gán nhầm 'NXB Giáo dục Việt Nam'

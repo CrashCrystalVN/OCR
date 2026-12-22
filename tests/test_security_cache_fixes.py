@@ -18,9 +18,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import book_lookup as bl
-import drive_cache_sync as dsync
-import phone_cam_server as pcs
+from booksort.data import book_lookup as bl
+from booksort.data import drive_cache_sync as dsync
+from booksort.hardware import phone_cam_server as pcs
 
 
 def _make_valid_jpeg(w: int = 64, h: int = 64) -> bytes:
