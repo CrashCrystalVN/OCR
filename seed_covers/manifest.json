@@ -2,7 +2,7 @@
   {
     "title": "Tiếng Việt 1 - Tập một",
     "clean_title": "Tiếng Việt 1 - Tập một",
-    "path": "seed_covers\\hts_000.png",
+    "path": "seed_covers/hts_000.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -14,7 +14,7 @@
   {
     "title": "Tiếng Việt 1 - Tập hai",
     "clean_title": "Tiếng Việt 1 - Tập hai",
-    "path": "seed_covers\\hts_001.png",
+    "path": "seed_covers/hts_001.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -26,7 +26,7 @@
   {
     "title": "Toán 1 - Tập một",
     "clean_title": "Toán 1 - Tập một",
-    "path": "seed_covers\\hts_002.png",
+    "path": "seed_covers/hts_002.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -38,7 +38,7 @@
   {
     "title": "Toán 1 - Tập hai",
     "clean_title": "Toán 1 - Tập hai",
-    "path": "seed_covers\\hts_003.png",
+    "path": "seed_covers/hts_003.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -50,7 +50,7 @@
   {
     "title": "Đạo đức 1",
     "clean_title": "Đạo đức 1",
-    "path": "seed_covers\\hts_004.png",
+    "path": "seed_covers/hts_004.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -62,7 +62,7 @@
   {
     "title": "Tự nhiên và Xã hội 1",
     "clean_title": "Tự nhiên và Xã hội 1",
-    "path": "seed_covers\\hts_005.png",
+    "path": "seed_covers/hts_005.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -74,7 +74,7 @@
   {
     "title": "Tiếng Việt 2 - Tập một",
     "clean_title": "Tiếng Việt 2 - Tập một",
-    "path": "seed_covers\\hts_006.png",
+    "path": "seed_covers/hts_006.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -86,7 +86,7 @@
   {
     "title": "Toán 2 - Tập một",
     "clean_title": "Toán 2 - Tập một",
-    "path": "seed_covers\\hts_007.png",
+    "path": "seed_covers/hts_007.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -98,7 +98,7 @@
   {
     "title": "Tiếng Việt 3 - Tập Một",
     "clean_title": "Tiếng Việt 3 - Tập Một",
-    "path": "seed_covers\\hts_008.png",
+    "path": "seed_covers/hts_008.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -110,7 +110,7 @@
   {
     "title": "Toán 3 - Tập một",
     "clean_title": "Toán 3 - Tập một",
-    "path": "seed_covers\\hts_009.png",
+    "path": "seed_covers/hts_009.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -122,7 +122,7 @@
   {
     "title": "Tin học 3",
     "clean_title": "Tin học 3",
-    "path": "seed_covers\\hts_010.png",
+    "path": "seed_covers/hts_010.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -134,7 +134,7 @@
   {
     "title": "Công Nghệ 3",
     "clean_title": "Công Nghệ 3",
-    "path": "seed_covers\\hts_011.png",
+    "path": "seed_covers/hts_011.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -146,7 +146,7 @@
   {
     "title": "Tiếng Việt 4 - Tập một",
     "clean_title": "Tiếng Việt 4 - Tập một",
-    "path": "seed_covers\\hts_012.png",
+    "path": "seed_covers/hts_012.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -158,7 +158,7 @@
   {
     "title": "Toán 4 - Tập một",
     "clean_title": "Toán 4 - Tập một",
-    "path": "seed_covers\\hts_013.png",
+    "path": "seed_covers/hts_013.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -170,7 +170,7 @@
   {
     "title": "Lịch sử và Địa lí 4",
     "clean_title": "Lịch sử và Địa lí 4",
-    "path": "seed_covers\\hts_014.png",
+    "path": "seed_covers/hts_014.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -182,7 +182,7 @@
   {
     "title": "Khoa học 4",
     "clean_title": "Khoa học 4",
-    "path": "seed_covers\\hts_015.png",
+    "path": "seed_covers/hts_015.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -194,7 +194,7 @@
   {
     "title": "Tiếng Việt 5 - Tập một",
     "clean_title": "Tiếng Việt 5 - Tập một",
-    "path": "seed_covers\\hts_016.jpg",
+    "path": "seed_covers/hts_016.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -206,7 +206,7 @@
   {
     "title": "Toán 5 tập 1",
     "clean_title": "Toán 5 tập 1",
-    "path": "seed_covers\\hts_017.png",
+    "path": "seed_covers/hts_017.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -218,7 +218,7 @@
   {
     "title": "Lịch sử và Địa lí 5",
     "clean_title": "Lịch sử và Địa lí 5",
-    "path": "seed_covers\\hts_018.png",
+    "path": "seed_covers/hts_018.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -230,7 +230,7 @@
   {
     "title": "Khoa học 5",
     "clean_title": "Khoa học 5",
-    "path": "seed_covers\\hts_019.png",
+    "path": "seed_covers/hts_019.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -242,7 +242,7 @@
   {
     "title": "Ngữ văn 6 - Tập một",
     "clean_title": "Ngữ văn 6 - Tập một",
-    "path": "seed_covers\\hts_020.png",
+    "path": "seed_covers/hts_020.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -254,7 +254,7 @@
   {
     "title": "Toán 6 - Tập một",
     "clean_title": "Toán 6 - Tập một",
-    "path": "seed_covers\\hts_021.png",
+    "path": "seed_covers/hts_021.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -266,7 +266,7 @@
   {
     "title": "Lịch sử và Địa lí 6",
     "clean_title": "Lịch sử và Địa lí 6",
-    "path": "seed_covers\\hts_022.png",
+    "path": "seed_covers/hts_022.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -278,7 +278,7 @@
   {
     "title": "Khoa học tự nhiên 6",
     "clean_title": "Khoa học tự nhiên 6",
-    "path": "seed_covers\\hts_023.jpg",
+    "path": "seed_covers/hts_023.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -290,7 +290,7 @@
   {
     "title": "Ngữ văn 7 - Tập một",
     "clean_title": "Ngữ văn 7 - Tập một",
-    "path": "seed_covers\\hts_024.png",
+    "path": "seed_covers/hts_024.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -302,7 +302,7 @@
   {
     "title": "Toán 7 - Tập một",
     "clean_title": "Toán 7 - Tập một",
-    "path": "seed_covers\\hts_025.png",
+    "path": "seed_covers/hts_025.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -314,7 +314,7 @@
   {
     "title": "Khoa học tự nhiên 7",
     "clean_title": "Khoa học tự nhiên 7",
-    "path": "seed_covers\\hts_026.png",
+    "path": "seed_covers/hts_026.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -326,7 +326,7 @@
   {
     "title": "Tin học 7",
     "clean_title": "Tin học 7",
-    "path": "seed_covers\\hts_027.png",
+    "path": "seed_covers/hts_027.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -338,7 +338,7 @@
   {
     "title": "Ngữ văn 8 - Tập một",
     "clean_title": "Ngữ văn 8 - Tập một",
-    "path": "seed_covers\\hts_028.png",
+    "path": "seed_covers/hts_028.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -350,7 +350,7 @@
   {
     "title": "Toán 8 - Tập một",
     "clean_title": "Toán 8 - Tập một",
-    "path": "seed_covers\\hts_029.png",
+    "path": "seed_covers/hts_029.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -362,7 +362,7 @@
   {
     "title": "Khoa học Tự nhiên 8",
     "clean_title": "Khoa học Tự nhiên 8",
-    "path": "seed_covers\\hts_030.png",
+    "path": "seed_covers/hts_030.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -374,7 +374,7 @@
   {
     "title": "Tin học 8",
     "clean_title": "Tin học 8",
-    "path": "seed_covers\\hts_031.png",
+    "path": "seed_covers/hts_031.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -386,7 +386,7 @@
   {
     "title": "Ngữ văn 9 - Tập một",
     "clean_title": "Ngữ văn 9 - Tập một",
-    "path": "seed_covers\\hts_032.jpg",
+    "path": "seed_covers/hts_032.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -398,7 +398,7 @@
   {
     "title": "Toán 9 - Tập một",
     "clean_title": "Toán 9 - Tập một",
-    "path": "seed_covers\\hts_033.jpg",
+    "path": "seed_covers/hts_033.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -410,7 +410,7 @@
   {
     "title": "Địa lí 9",
     "clean_title": "Địa lí 9",
-    "path": "seed_covers\\hts_034.jpg",
+    "path": "seed_covers/hts_034.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -422,7 +422,7 @@
   {
     "title": "Lịch sử 9",
     "clean_title": "Lịch sử 9",
-    "path": "seed_covers\\hts_035.jpg",
+    "path": "seed_covers/hts_035.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -434,7 +434,7 @@
   {
     "title": "Hóa học 9",
     "clean_title": "Hóa học 9",
-    "path": "seed_covers\\hts_036.jpg",
+    "path": "seed_covers/hts_036.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -446,7 +446,7 @@
   {
     "title": "Sinh học 9",
     "clean_title": "Sinh học 9",
-    "path": "seed_covers\\hts_037.jpg",
+    "path": "seed_covers/hts_037.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -458,7 +458,7 @@
   {
     "title": "Vật lí 9",
     "clean_title": "Vật lí 9",
-    "path": "seed_covers\\hts_038.jpg",
+    "path": "seed_covers/hts_038.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -470,7 +470,7 @@
   {
     "title": "Ngữ Văn 10 - Tập một",
     "clean_title": "Ngữ Văn 10 - Tập một",
-    "path": "seed_covers\\hts_039.png",
+    "path": "seed_covers/hts_039.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -482,7 +482,7 @@
   {
     "title": "Toán 10 - Tập một",
     "clean_title": "Toán 10 - Tập một",
-    "path": "seed_covers\\hts_040.png",
+    "path": "seed_covers/hts_040.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -494,7 +494,7 @@
   {
     "title": "Lịch Sử 10",
     "clean_title": "Lịch Sử 10",
-    "path": "seed_covers\\hts_041.png",
+    "path": "seed_covers/hts_041.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -506,7 +506,7 @@
   {
     "title": "Địa lí 10",
     "clean_title": "Địa lí 10",
-    "path": "seed_covers\\hts_042.png",
+    "path": "seed_covers/hts_042.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -518,7 +518,7 @@
   {
     "title": "Vật lí 10",
     "clean_title": "Vật lí 10",
-    "path": "seed_covers\\hts_043.png",
+    "path": "seed_covers/hts_043.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -530,7 +530,7 @@
   {
     "title": "Hóa Học 10",
     "clean_title": "Hóa Học 10",
-    "path": "seed_covers\\hts_044.png",
+    "path": "seed_covers/hts_044.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -542,7 +542,7 @@
   {
     "title": "Sinh Học 10",
     "clean_title": "Sinh Học 10",
-    "path": "seed_covers\\hts_045.png",
+    "path": "seed_covers/hts_045.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -554,7 +554,7 @@
   {
     "title": "Tin Học 10",
     "clean_title": "Tin Học 10",
-    "path": "seed_covers\\hts_046.png",
+    "path": "seed_covers/hts_046.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -566,7 +566,7 @@
   {
     "title": "Ngữ văn 11 - Tập một",
     "clean_title": "Ngữ văn 11 - Tập một",
-    "path": "seed_covers\\hts_047.png",
+    "path": "seed_covers/hts_047.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -578,7 +578,7 @@
   {
     "title": "Toán 11 - Tập một",
     "clean_title": "Toán 11 - Tập một",
-    "path": "seed_covers\\hts_048.png",
+    "path": "seed_covers/hts_048.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -590,7 +590,7 @@
   {
     "title": "Lịch sử 11",
     "clean_title": "Lịch sử 11",
-    "path": "seed_covers\\hts_049.png",
+    "path": "seed_covers/hts_049.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -602,7 +602,7 @@
   {
     "title": "Địa lí 11",
     "clean_title": "Địa lí 11",
-    "path": "seed_covers\\hts_050.png",
+    "path": "seed_covers/hts_050.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -614,7 +614,7 @@
   {
     "title": "Vật lí 11",
     "clean_title": "Vật lí 11",
-    "path": "seed_covers\\hts_051.png",
+    "path": "seed_covers/hts_051.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -626,7 +626,7 @@
   {
     "title": "Hóa học 11",
     "clean_title": "Hóa học 11",
-    "path": "seed_covers\\hts_052.png",
+    "path": "seed_covers/hts_052.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -638,7 +638,7 @@
   {
     "title": "Sinh học 11",
     "clean_title": "Sinh học 11",
-    "path": "seed_covers\\hts_053.png",
+    "path": "seed_covers/hts_053.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -650,7 +650,7 @@
   {
     "title": "Ngữ văn 12 - Tập một",
     "clean_title": "Ngữ văn 12 - Tập một",
-    "path": "seed_covers\\hts_054.jpg",
+    "path": "seed_covers/hts_054.jpg",
     "source": "nxbgd",
     "grade_idx": 2,
     "grade_name": "Lớp 12",
@@ -662,7 +662,7 @@
   {
     "title": "Giải tích 12",
     "clean_title": "Giải tích 12",
-    "path": "seed_covers\\hts_055.jpg",
+    "path": "seed_covers/hts_055.jpg",
     "source": "nxbgd",
     "grade_idx": 2,
     "grade_name": "Lớp 12",
@@ -674,7 +674,7 @@
   {
     "title": "Lịch sử 12",
     "clean_title": "Lịch sử 12",
-    "path": "seed_covers\\hts_056.png",
+    "path": "seed_covers/hts_056.png",
     "source": "nxbgd",
     "grade_idx": 2,
     "grade_name": "Lớp 12",
@@ -686,7 +686,7 @@
   {
     "title": "Địa lí 12",
     "clean_title": "Địa lí 12",
-    "path": "seed_covers\\hts_057.png",
+    "path": "seed_covers/hts_057.png",
     "source": "nxbgd",
     "grade_idx": 2,
     "grade_name": "Lớp 12",
@@ -698,7 +698,7 @@
   {
     "title": "Vật lí 12",
     "clean_title": "Vật lí 12",
-    "path": "seed_covers\\hts_058.jpg",
+    "path": "seed_covers/hts_058.jpg",
     "source": "nxbgd",
     "grade_idx": 2,
     "grade_name": "Lớp 12",
@@ -710,7 +710,7 @@
   {
     "title": "Sinh học 12",
     "clean_title": "Sinh học 12",
-    "path": "seed_covers\\hts_059.png",
+    "path": "seed_covers/hts_059.png",
     "source": "nxbgd",
     "grade_idx": 2,
     "grade_name": "Lớp 12",
@@ -722,7 +722,7 @@
   {
     "title": "Tiếng Việt 1 - Tập một (CTST)",
     "clean_title": "Tiếng Việt 1 - Tập một",
-    "path": "seed_covers\\hts_060.png",
+    "path": "seed_covers/hts_060.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -734,7 +734,7 @@
   {
     "title": "Toán 1 (CTST)",
     "clean_title": "Toán 1",
-    "path": "seed_covers\\hts_061.png",
+    "path": "seed_covers/hts_061.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -746,7 +746,7 @@
   {
     "title": "Đạo đức 1 (CTST)",
     "clean_title": "Đạo đức 1",
-    "path": "seed_covers\\hts_062.png",
+    "path": "seed_covers/hts_062.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -758,7 +758,7 @@
   {
     "title": "Tiếng Việt 2 - Tập một (CTST)",
     "clean_title": "Tiếng Việt 2 - Tập một",
-    "path": "seed_covers\\hts_063.png",
+    "path": "seed_covers/hts_063.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -770,7 +770,7 @@
   {
     "title": "Toán 2 - Tập một (CTST)",
     "clean_title": "Toán 2 - Tập một",
-    "path": "seed_covers\\hts_064.png",
+    "path": "seed_covers/hts_064.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -782,7 +782,7 @@
   {
     "title": "Tiếng Việt 3 - Tập một (CTST)",
     "clean_title": "Tiếng Việt 3 - Tập một",
-    "path": "seed_covers\\hts_065.png",
+    "path": "seed_covers/hts_065.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -794,7 +794,7 @@
   {
     "title": "Toán 3 - Tập một (CTST)",
     "clean_title": "Toán 3 - Tập một",
-    "path": "seed_covers\\hts_066.png",
+    "path": "seed_covers/hts_066.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -806,7 +806,7 @@
   {
     "title": "Tiếng Việt 4 - Tập một (CTST)",
     "clean_title": "Tiếng Việt 4 - Tập một",
-    "path": "seed_covers\\hts_067.png",
+    "path": "seed_covers/hts_067.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -818,7 +818,7 @@
   {
     "title": "Toán 4 - Tập một (CTST)",
     "clean_title": "Toán 4 - Tập một",
-    "path": "seed_covers\\hts_068.png",
+    "path": "seed_covers/hts_068.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -830,7 +830,7 @@
   {
     "title": "Lịch sử và Địa lí 4 (CTST)",
     "clean_title": "Lịch sử và Địa lí 4",
-    "path": "seed_covers\\hts_069.png",
+    "path": "seed_covers/hts_069.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -842,7 +842,7 @@
   {
     "title": "Khoa học 4 (CTST)",
     "clean_title": "Khoa học 4",
-    "path": "seed_covers\\hts_070.png",
+    "path": "seed_covers/hts_070.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -854,7 +854,7 @@
   {
     "title": "Ngữ văn 6 - Tập một (CTST)",
     "clean_title": "Ngữ văn 6 - Tập một",
-    "path": "seed_covers\\hts_071.png",
+    "path": "seed_covers/hts_071.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -866,7 +866,7 @@
   {
     "title": "Toán 6 - Tập một (CTST)",
     "clean_title": "Toán 6 - Tập một",
-    "path": "seed_covers\\hts_072.png",
+    "path": "seed_covers/hts_072.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -878,7 +878,7 @@
   {
     "title": "Khoa học tự nhiên 6 (CTST)",
     "clean_title": "Khoa học tự nhiên 6",
-    "path": "seed_covers\\hts_073.png",
+    "path": "seed_covers/hts_073.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -890,7 +890,7 @@
   {
     "title": "Ngữ văn 7 - Tập một (CTST)",
     "clean_title": "Ngữ văn 7 - Tập một",
-    "path": "seed_covers\\hts_074.png",
+    "path": "seed_covers/hts_074.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -902,7 +902,7 @@
   {
     "title": "Toán 7 - Tập một (CTST)",
     "clean_title": "Toán 7 - Tập một",
-    "path": "seed_covers\\hts_075.png",
+    "path": "seed_covers/hts_075.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -914,7 +914,7 @@
   {
     "title": "Khoa học tự nhiên 7 (CTST)",
     "clean_title": "Khoa học tự nhiên 7",
-    "path": "seed_covers\\hts_076.png",
+    "path": "seed_covers/hts_076.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -926,7 +926,7 @@
   {
     "title": "Ngữ văn 8 - Tập một (CTST)",
     "clean_title": "Ngữ văn 8 - Tập một",
-    "path": "seed_covers\\hts_077.png",
+    "path": "seed_covers/hts_077.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -938,7 +938,7 @@
   {
     "title": "Toán 8 - Tập một (CTST)",
     "clean_title": "Toán 8 - Tập một",
-    "path": "seed_covers\\hts_078.png",
+    "path": "seed_covers/hts_078.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -950,7 +950,7 @@
   {
     "title": "Lịch sử và Địa lí 8 (CTST)",
     "clean_title": "Lịch sử và Địa lí 8",
-    "path": "seed_covers\\hts_079.png",
+    "path": "seed_covers/hts_079.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -962,7 +962,7 @@
   {
     "title": "Ngữ Văn 10 - Tập một (CTST)",
     "clean_title": "Ngữ Văn 10 - Tập một",
-    "path": "seed_covers\\hts_080.png",
+    "path": "seed_covers/hts_080.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -974,7 +974,7 @@
   {
     "title": "Toán 10 - Tập một (CTST)",
     "clean_title": "Toán 10 - Tập một",
-    "path": "seed_covers\\hts_081.png",
+    "path": "seed_covers/hts_081.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -986,7 +986,7 @@
   {
     "title": "Lịch Sử 10 (CTST)",
     "clean_title": "Lịch Sử 10",
-    "path": "seed_covers\\hts_082.png",
+    "path": "seed_covers/hts_082.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -998,7 +998,7 @@
   {
     "title": "Địa lí 10 (CTST)",
     "clean_title": "Địa lí 10",
-    "path": "seed_covers\\hts_083.png",
+    "path": "seed_covers/hts_083.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -1010,7 +1010,7 @@
   {
     "title": "Vật lí 10 (CTST)",
     "clean_title": "Vật lí 10",
-    "path": "seed_covers\\hts_084.png",
+    "path": "seed_covers/hts_084.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -1022,7 +1022,7 @@
   {
     "title": "Hóa Học 10 (CTST)",
     "clean_title": "Hóa Học 10",
-    "path": "seed_covers\\hts_085.png",
+    "path": "seed_covers/hts_085.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -1034,7 +1034,7 @@
   {
     "title": "Sinh Học 10 (CTST)",
     "clean_title": "Sinh Học 10",
-    "path": "seed_covers\\hts_086.png",
+    "path": "seed_covers/hts_086.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -1046,7 +1046,7 @@
   {
     "title": "Ngữ văn 11 - Tập một (CTST)",
     "clean_title": "Ngữ văn 11 - Tập một",
-    "path": "seed_covers\\hts_087.png",
+    "path": "seed_covers/hts_087.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1058,7 +1058,7 @@
   {
     "title": "Toán 11 - Tập một (CTST)",
     "clean_title": "Toán 11 - Tập một",
-    "path": "seed_covers\\hts_088.png",
+    "path": "seed_covers/hts_088.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1070,7 +1070,7 @@
   {
     "title": "Lịch sử 11 (CTST)",
     "clean_title": "Lịch sử 11",
-    "path": "seed_covers\\hts_089.png",
+    "path": "seed_covers/hts_089.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1082,7 +1082,7 @@
   {
     "title": "Địa lí 11 (CTST)",
     "clean_title": "Địa lí 11",
-    "path": "seed_covers\\hts_090.png",
+    "path": "seed_covers/hts_090.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1094,7 +1094,7 @@
   {
     "title": "Vật lí 11 (CTST)",
     "clean_title": "Vật lí 11",
-    "path": "seed_covers\\hts_091.png",
+    "path": "seed_covers/hts_091.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1106,7 +1106,7 @@
   {
     "title": "Hóa học 11 (CTST)",
     "clean_title": "Hóa học 11",
-    "path": "seed_covers\\hts_092.png",
+    "path": "seed_covers/hts_092.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1118,7 +1118,7 @@
   {
     "title": "Sinh học 11 (CTST)",
     "clean_title": "Sinh học 11",
-    "path": "seed_covers\\hts_093.png",
+    "path": "seed_covers/hts_093.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1130,7 +1130,7 @@
   {
     "title": "Tin học 6",
     "clean_title": "Tin học 6",
-    "path": "seed_covers\\hts_094.png",
+    "path": "seed_covers/hts_094.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1142,7 +1142,7 @@
   {
     "title": "Công nghệ 6",
     "clean_title": "Công nghệ 6",
-    "path": "seed_covers\\hts_095.png",
+    "path": "seed_covers/hts_095.png",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1154,7 +1154,7 @@
   {
     "title": "Tin học 11",
     "clean_title": "Tin học 11",
-    "path": "seed_covers\\hts_096.png",
+    "path": "seed_covers/hts_096.png",
     "source": "nxbgd",
     "grade_idx": 1,
     "grade_name": "Lớp 11",
@@ -1166,7 +1166,7 @@
   {
     "title": "Công nghệ 10",
     "clean_title": "Công nghệ 10",
-    "path": "seed_covers\\hts_097.png",
+    "path": "seed_covers/hts_097.png",
     "source": "nxbgd",
     "grade_idx": 0,
     "grade_name": "Lớp 10",
@@ -1178,7 +1178,7 @@
   {
     "title": "Giáo dục công dân 9",
     "clean_title": "Giáo dục công dân 9",
-    "path": "seed_covers\\hts_098.jpg",
+    "path": "seed_covers/hts_098.jpg",
     "source": "nxbgd",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1190,7 +1190,7 @@
   {
     "title": "Giáo dục quốc phòng 12",
     "clean_title": "Giáo dục quốc phòng 12",
-    "path": "seed_covers\\hts_099.jpg",
+    "path": "seed_covers/hts_099.jpg",
     "source": "nxbgd",
     "grade_idx": 2,
     "grade_name": "Lớp 12",
@@ -1202,7 +1202,7 @@
   {
     "title": "Giáo trình Tin học cơ sở",
     "clean_title": "Giáo trình Tin học cơ sở",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0000.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0000.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1214,7 +1214,7 @@
   {
     "title": "Người thầy dạy búp bê (tập truyện)",
     "clean_title": "Người thầy dạy búp bê (tập truyện)",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0001.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0001.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1226,7 +1226,7 @@
   {
     "title": "Essential Grammar in Use",
     "clean_title": "Essential Grammar in Use",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0002.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0002.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1238,7 +1238,7 @@
   {
     "title": "Lịch Sử và Sự Ngộ Nhận",
     "clean_title": "Lịch Sử và Sự Ngộ Nhận",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0003.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0003.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1250,7 +1250,7 @@
   {
     "title": "Anatomy of a War",
     "clean_title": "Anatomy of a War",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0004.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0004.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1262,7 +1262,7 @@
   {
     "title": "DI TÍCH LỊCH SỬ NGHỆ AN",
     "clean_title": "DI TÍCH LỊCH SỬ NGHỆ AN",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0006.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0006.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1274,7 +1274,7 @@
   {
     "title": "THE DAY the CRAYONS QUIT",
     "clean_title": "THE DAY the CRAYONS QUIT",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0007.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0007.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1286,7 +1286,7 @@
   {
     "title": "Diary of a Wimpy Kid Dog Days",
     "clean_title": "Diary of a Wimpy Kid Dog Days",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0008.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0008.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1298,7 +1298,7 @@
   {
     "title": "Bonjour Tristesse",
     "clean_title": "Bonjour Tristesse",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0009.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0009.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1310,7 +1310,7 @@
   {
     "title": "Mao's Last Dancer",
     "clean_title": "Mao's Last Dancer",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0010.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0010.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1322,7 +1322,7 @@
   {
     "title": "ONE FINE DAY",
     "clean_title": "ONE FINE DAY",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0011.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0011.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1334,7 +1334,7 @@
   {
     "title": "Day of the Dragon King",
     "clean_title": "Day of the Dragon King",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0012.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0012.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1346,7 +1346,7 @@
   {
     "title": "Integrity in Leadership",
     "clean_title": "Integrity in Leadership",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0013.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0013.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1358,7 +1358,7 @@
   {
     "title": "In Hitler's Bunker",
     "clean_title": "In Hitler's Bunker",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0014.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0014.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1370,7 +1370,7 @@
   {
     "title": "Summer Days and Summer Nights: Twelve Love Stories",
     "clean_title": "Summer Days and Summer Nights: Twelve Love Stories",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0015.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0015.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1382,7 +1382,7 @@
   {
     "title": "The Good Nazi: The Life and Lies of Albert Speer",
     "clean_title": "The Good Nazi: The Life and Lies of Albert Speer",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0016.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0016.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1394,7 +1394,7 @@
   {
     "title": "The Good Nazi",
     "clean_title": "The Good Nazi",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0017.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0017.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1406,7 +1406,7 @@
   {
     "title": "The Good Nazi: The Life and Lies of Albert Speer",
     "clean_title": "The Good Nazi: The Life and Lies of Albert Speer",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0018.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0018.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1418,7 +1418,7 @@
   {
     "title": "Percy Jackson and the Sea of Monsters",
     "clean_title": "Percy Jackson and the Sea of Monsters",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0019.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0019.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1430,7 +1430,7 @@
   {
     "title": "The Good Nazi: The Life & Lies of Albert Speer",
     "clean_title": "The Good Nazi: The Life & Lies of Albert Speer",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0020.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0020.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1442,7 +1442,7 @@
   {
     "title": "동물의 색깔",
     "clean_title": "동물의 색깔",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0021.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0021.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1454,7 +1454,7 @@
   {
     "title": "The Arc and the Sediment - A Novel",
     "clean_title": "The Arc and the Sediment - A Novel",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0022.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0022.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1466,7 +1466,7 @@
   {
     "title": "màn hình máy tính hiển thị kết quả tìm kiếm Google",
     "clean_title": "màn hình máy tính hiển thị kết quả tìm kiếm Google",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0023.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0023.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1478,7 +1478,7 @@
   {
     "title": "Học Tiếng Anh qua gốc từ Tập 1",
     "clean_title": "Học Tiếng Anh qua gốc từ Tập 1",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0024.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0024.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1490,7 +1490,7 @@
   {
     "title": "Tiếng Anh cho người Việt",
     "clean_title": "Tiếng Anh cho người Việt",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0025.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0025.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1502,7 +1502,7 @@
   {
     "title": "Beginning English for Vietnamese Speakers - Cấp I",
     "clean_title": "Beginning English for Vietnamese Speakers - Cấp I",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0026.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0026.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1514,7 +1514,7 @@
   {
     "title": "Sans Famille",
     "clean_title": "Sans Famille",
-    "path": "training_easyocr\\4groups\\sgk_vn\\sgk_vn_0027.jpg",
+    "path": "training_easyocr/4groups/sgk_vn/sgk_vn_0027.jpg",
     "source": "4groups:sgk_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1526,7 +1526,7 @@
   {
     "title": "truyện dài",
     "clean_title": "truyện dài",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0000.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0000.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1538,7 +1538,7 @@
   {
     "title": "I SEE YELLOW FLOWERS IN THE GREEN GRASS",
     "clean_title": "I SEE YELLOW FLOWERS IN THE GREEN GRASS",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0001.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0001.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1550,7 +1550,7 @@
   {
     "title": "Cảm ơn người lớn (truyện)",
     "clean_title": "Cảm ơn người lớn (truyện)",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0002.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0002.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1562,7 +1562,7 @@
   {
     "title": "Mắt Biếc - Nguyễn Nhật Ánh",
     "clean_title": "Mắt Biếc - Nguyễn Nhật Ánh",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0003.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0003.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1574,7 +1574,7 @@
   {
     "title": "Tôi thấy hoa vàng trên cỏ xanh",
     "clean_title": "Tôi thấy hoa vàng trên cỏ xanh",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0004.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0004.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1586,7 +1586,7 @@
   {
     "title": "Ticket to Childhood - Nguyen Nhat Anh",
     "clean_title": "Ticket to Childhood - Nguyen Nhat Anh",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0005.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0005.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1598,7 +1598,7 @@
   {
     "title": "Có hai con mèo ngồi bên cửa sổ",
     "clean_title": "Có hai con mèo ngồi bên cửa sổ",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0006.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0006.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1610,7 +1610,7 @@
   {
     "title": "Ngồi khóc trên cây (truyện dài)",
     "clean_title": "Ngồi khóc trên cây (truyện dài)",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0007.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0007.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1622,7 +1622,7 @@
   {
     "title": "truyện",
     "clean_title": "truyện",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0008.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0008.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1634,7 +1634,7 @@
   {
     "title": "Chi Pheo and Other Stories",
     "clean_title": "Chi Pheo and Other Stories",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0009.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0009.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1646,7 +1646,7 @@
   {
     "title": "Kẻ cướp bến bờ",
     "clean_title": "Kẻ cướp bến bờ",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0010.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0010.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1658,7 +1658,7 @@
   {
     "title": "Con Thỏ và Con Hổ - Tập Mười",
     "clean_title": "Con Thỏ và Con Hổ - Tập Mười",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0011.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0011.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1670,7 +1670,7 @@
   {
     "title": "Truyện loài vật",
     "clean_title": "Truyện loài vật",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0012.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0012.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1682,7 +1682,7 @@
   {
     "title": "Tô Hoài - Đế Mê - Phiếu Lưu Ký",
     "clean_title": "Tô Hoài - Đế Mê - Phiếu Lưu Ký",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0013.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0013.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1694,7 +1694,7 @@
   {
     "title": "Dumb Luck (A Novel by Vũ Trọng Phụng)",
     "clean_title": "Dumb Luck (A Novel by Vũ Trọng Phụng)",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0014.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0014.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1706,7 +1706,7 @@
   {
     "title": "The Industry of Marrying Europeans",
     "clean_title": "The Industry of Marrying Europeans",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0015.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0015.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1718,7 +1718,7 @@
   {
     "title": "Giông tố - Vũ Trọng Phụng",
     "clean_title": "Giông tố - Vũ Trọng Phụng",
-    "path": "training_easyocr\\4groups\\vh_vn\\vh_vn_0016.jpg",
+    "path": "training_easyocr/4groups/vh_vn/vh_vn_0016.jpg",
     "source": "4groups:vh_vn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1730,7 +1730,7 @@
   {
     "title": "Giáo trình Phương pháp tối ưu trong Tin học",
     "clean_title": "Giáo trình Phương pháp tối ưu trong Tin học",
-    "path": "training_easyocr\\4groups\\tham_khao\\tham_khao_0000.jpg",
+    "path": "training_easyocr/4groups/tham_khao/tham_khao_0000.jpg",
     "source": "4groups:tham_khao",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1742,7 +1742,7 @@
   {
     "title": "Giáo trình lý thuyết và bài tập Cơ sở dữ liệu nâng cao",
     "clean_title": "Giáo trình lý thuyết và bài tập Cơ sở dữ liệu nâng cao",
-    "path": "training_easyocr\\4groups\\tham_khao\\tham_khao_0001.jpg",
+    "path": "training_easyocr/4groups/tham_khao/tham_khao_0001.jpg",
     "source": "4groups:tham_khao",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1754,7 +1754,7 @@
   {
     "title": "Bát Chánh Đạo - Con đường vắng mặt khổ đau",
     "clean_title": "Bát Chánh Đạo - Con đường vắng mặt khổ đau",
-    "path": "training_easyocr\\4groups\\tham_khao\\tham_khao_0002.jpg",
+    "path": "training_easyocr/4groups/tham_khao/tham_khao_0002.jpg",
     "source": "4groups:tham_khao",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1766,7 +1766,7 @@
   {
     "title": "Rèn luyện thói quen tốt cho tuổi Teen",
     "clean_title": "Rèn luyện thói quen tốt cho tuổi Teen",
-    "path": "training_easyocr\\4groups\\tham_khao\\tham_khao_0003.jpg",
+    "path": "training_easyocr/4groups/tham_khao/tham_khao_0003.jpg",
     "source": "4groups:tham_khao",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1778,7 +1778,7 @@
   {
     "title": "Connecting with Kanji: A Workbook for Beginners (Sổ tay luyện tập chữ Hán)",
     "clean_title": "Connecting with Kanji: A Workbook for Beginners (Sổ tay luyện tập chữ Hán)",
-    "path": "training_easyocr\\4groups\\tham_khao\\tham_khao_0004.jpg",
+    "path": "training_easyocr/4groups/tham_khao/tham_khao_0004.jpg",
     "source": "4groups:tham_khao",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1790,7 +1790,7 @@
   {
     "title": "The Alchemist",
     "clean_title": "The Alchemist",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0000.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0000.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1802,7 +1802,7 @@
   {
     "title": "Eleven Minutes - Paulo Coelho",
     "clean_title": "Eleven Minutes - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0001.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0001.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1814,7 +1814,7 @@
   {
     "title": "Veronika Decides to Die",
     "clean_title": "Veronika Decides to Die",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0002.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0002.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1826,7 +1826,7 @@
   {
     "title": "Brida - Paulo Coelho",
     "clean_title": "Brida - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0003.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0003.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1838,7 +1838,7 @@
   {
     "title": "The Zahir - Paulo Coelho",
     "clean_title": "The Zahir - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0004.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0004.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1850,7 +1850,7 @@
   {
     "title": "The Alchemist (A Graphic Novel)",
     "clean_title": "The Alchemist (A Graphic Novel)",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0005.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0005.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1862,7 +1862,7 @@
   {
     "title": "The Pilgrimage - Paulo Coelho",
     "clean_title": "The Pilgrimage - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0006.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0006.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1874,7 +1874,7 @@
   {
     "title": "Am Ufer des Rio Piedra saß ich und weinte - Paulo Coelho",
     "clean_title": "Am Ufer des Rio Piedra saß ich und weinte - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0007.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0007.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1886,7 +1886,7 @@
   {
     "title": "The Alchemist (Coelho)",
     "clean_title": "The Alchemist (Coelho)",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0008.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0008.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1898,7 +1898,7 @@
   {
     "title": "The Devil and Miss Prym",
     "clean_title": "The Devil and Miss Prym",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0009.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0009.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1910,7 +1910,7 @@
   {
     "title": "The Witch of Portobello",
     "clean_title": "The Witch of Portobello",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0010.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0010.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1922,7 +1922,7 @@
   {
     "title": "Nhà Giả Kim",
     "clean_title": "Nhà Giả Kim",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0011.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0011.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1934,7 +1934,7 @@
   {
     "title": "Veronika Decides to Die",
     "clean_title": "Veronika Decides to Die",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0012.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0012.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1946,7 +1946,7 @@
   {
     "title": "El Alquimista",
     "clean_title": "El Alquimista",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0013.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0013.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1958,7 +1958,7 @@
   {
     "title": "Maktub - Paulo Coelho",
     "clean_title": "Maktub - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0014.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0014.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1970,7 +1970,7 @@
   {
     "title": "Confessions of a Pilgrim - Paulo Coelho",
     "clean_title": "Confessions of a Pilgrim - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0015.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0015.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1982,7 +1982,7 @@
   {
     "title": "Hippie - Paulo Coelho",
     "clean_title": "Hippie - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0017.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0017.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -1994,7 +1994,7 @@
   {
     "title": "Warrior of the Light - Paulo Coelho",
     "clean_title": "Warrior of the Light - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0018.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0018.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2006,7 +2006,7 @@
   {
     "title": "Aleph - Paulo Coelho",
     "clean_title": "Aleph - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0019.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0019.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2018,7 +2018,7 @@
   {
     "title": "Eleven Minutes - Paulo Coelho",
     "clean_title": "Eleven Minutes - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0020.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0020.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2030,7 +2030,7 @@
   {
     "title": "Manual do Guerreiro da Luz",
     "clean_title": "Manual do Guerreiro da Luz",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0021.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0021.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2042,7 +2042,7 @@
   {
     "title": "The Winner Stands Alone - Paulo Coelho",
     "clean_title": "The Winner Stands Alone - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0022.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0022.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2054,7 +2054,7 @@
   {
     "title": "L'Alchimiste - Paulo Coelho",
     "clean_title": "L'Alchimiste - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0023.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0023.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2066,7 +2066,7 @@
   {
     "title": "Adultery - Paulo Coelho",
     "clean_title": "Adultery - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0024.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0024.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2078,7 +2078,7 @@
   {
     "title": "Once Minutos - Paulo Coelho",
     "clean_title": "Once Minutos - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0025.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0025.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2090,7 +2090,7 @@
   {
     "title": "Simyacı - Paulo Coelho",
     "clean_title": "Simyacı - Paulo Coelho",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0026.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0026.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2102,7 +2102,7 @@
   {
     "title": "Haruki Murakami and the Music of Words - Jay Rubin",
     "clean_title": "Haruki Murakami and the Music of Words - Jay Rubin",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0027.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0027.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2114,7 +2114,7 @@
   {
     "title": "The Wind-Up Bird Chronicle",
     "clean_title": "The Wind-Up Bird Chronicle",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0028.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0028.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2126,7 +2126,7 @@
   {
     "title": "Birthday Stories",
     "clean_title": "Birthday Stories",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0029.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0029.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2138,7 +2138,7 @@
   {
     "title": "The Forbidden Worlds of Haruki Murakami",
     "clean_title": "The Forbidden Worlds of Haruki Murakami",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0030.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0030.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2150,7 +2150,7 @@
   {
     "title": "The City and Its Uncertain Walls - Murakami",
     "clean_title": "The City and Its Uncertain Walls - Murakami",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0031.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0031.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2162,7 +2162,7 @@
   {
     "title": "Haruki Murakami goes to meet Hayao Kawai",
     "clean_title": "Haruki Murakami goes to meet Hayao Kawai",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0032.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0032.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2174,7 +2174,7 @@
   {
     "title": "Haruki Murakami",
     "clean_title": "Haruki Murakami",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0033.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0033.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2186,7 +2186,7 @@
   {
     "title": "Today's Writers and Their Works: Haruki Murakami",
     "clean_title": "Today's Writers and Their Works: Haruki Murakami",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0034.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0034.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2198,7 +2198,7 @@
   {
     "title": "Wind / Pinball - Haruki Murakami",
     "clean_title": "Wind / Pinball - Haruki Murakami",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0035.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0035.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2210,7 +2210,7 @@
   {
     "title": "A Study Guide for Haruki Murakami's \"Kafka on the Shore\"",
     "clean_title": "A Study Guide for Haruki Murakami's \"Kafka on the Shore\"",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0036.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0036.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2222,7 +2222,7 @@
   {
     "title": "수리부엉이는 황혼에 날아오른다",
     "clean_title": "수리부엉이는 황혼에 날아오른다",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0037.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0037.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2234,7 +2234,7 @@
   {
     "title": "Men Without Women, Norwegian Wood, What I Talk About When I Talk About Running",
     "clean_title": "Men Without Women, Norwegian Wood, What I Talk About When I Talk About Running",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0038.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0038.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2246,7 +2246,7 @@
   {
     "title": "La magia cuántica de Haruki Murakami",
     "clean_title": "La magia cuántica de Haruki Murakami",
-    "path": "training_easyocr\\4groups\\vh_nn\\vh_nn_0039.jpg",
+    "path": "training_easyocr/4groups/vh_nn/vh_nn_0039.jpg",
     "source": "4groups:vh_nn",
     "grade_idx": 3,
     "grade_name": "Khác",
@@ -2258,56 +2258,56 @@
   {
     "title": "Chuyên đề học tập Tin học 10 - Định hướng Tin học ứng dụng",
     "clean_title": "Chuyên đề học tập Tin học 10 - Định hướng Tin học ứng dụng",
-    "path": "seed_covers\\hts_100.png",
+    "path": "seed_covers/hts_100.png",
     "source": "official_seed",
     "grade_name": "Lớp 10"
   },
   {
     "title": "Tiếng Anh 10 - Global Success",
     "clean_title": "Tiếng Anh 10 - Global Success",
-    "path": "seed_covers\\hts_101.jpg",
+    "path": "seed_covers/hts_101.jpg",
     "source": "official_seed",
     "grade_name": "Lớp 10"
   },
   {
     "title": "Giáo dục quốc phòng và an ninh 11",
     "clean_title": "Giáo dục quốc phòng và an ninh 11",
-    "path": "seed_covers\\hts_102.jpg",
+    "path": "seed_covers/hts_102.jpg",
     "source": "official_seed",
     "grade_name": "Lớp 11"
   },
   {
     "title": "Tiếng Anh 12 - Global Success",
     "clean_title": "Tiếng Anh 12 - Global Success",
-    "path": "seed_covers\\hts_103.jpg",
+    "path": "seed_covers/hts_103.jpg",
     "source": "official_seed",
     "grade_name": "Lớp 12"
   },
   {
     "title": "Giáo dục quốc phòng và an ninh 10",
     "clean_title": "Giáo dục quốc phòng và an ninh 10",
-    "path": "seed_covers\\hts_104.jpg",
+    "path": "seed_covers/hts_104.jpg",
     "source": "official_seed",
     "grade_name": "Lớp 10"
   },
   {
     "title": "Toán 12 - Tập một",
     "clean_title": "Toán 12 - Tập một",
-    "path": "seed_covers\\hts_105.png",
+    "path": "seed_covers/hts_105.png",
     "source": "official_seed",
     "grade_name": "Lớp 12"
   },
   {
     "title": "Hóa học 12",
     "clean_title": "Hóa học 12",
-    "path": "seed_covers\\hts_106.jpg",
+    "path": "seed_covers/hts_106.jpg",
     "source": "official_seed",
     "grade_name": "Lớp 12"
   },
   {
     "title": "Giáo dục Kinh tế và Pháp luật 11",
     "clean_title": "Giáo dục Kinh tế và Pháp luật 11",
-    "path": "seed_covers\\hts_107.jpg",
+    "path": "seed_covers/hts_107.jpg",
     "source": "official_seed",
     "grade_name": "Lớp 11"
   }
