@@ -1,53 +1,58 @@
 # BookSort AI — Hệ thống băng tải phân loại sách & chuyển đổi số thư viện
 
-Hệ thống tích hợp phần cứng băng tải + servo (ESP32-S3), thị giác máy tính + AI Hybrid (EasyOCR/RapidOCR + OpenRouter/Gemini Vision), cơ sở dữ liệu thư viện cục bộ (SQLite WAL + FTS5 + trigger đồng bộ), web dashboard Flask và đồng bộ cổng tra cứu công khai Firebase Hosting.
+Hệ thống tích hợp phần cứng băng tải + servo (ESP32-S3), thị giác máy tính + AI Hybrid (EasyOCR/RapidOCR + OpenRouter/Gemini Vision), cơ sở dữ liệu thư viện cục bộ (SQLite WAL + FTS5 + trigger đồng bộ), web dashboard Flask (chạy **Waitress**) và đồng bộ cổng tra cứu công khai Firebase Hosting.
 
-> **Nguồn sự thật duy nhất:** Tài liệu này là bản chuẩn hiện hành. Các bản tóm tắt cũ sẽ được lưu trữ tại `docs/archive/` (Đợt 2). Xem thêm [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) và [LICENSES.md](LICENSES.md).
+> **Nguồn sự thật duy nhất:** Tài liệu này là bản chuẩn hiện hành (`v0.2.0`). Các bản tóm tắt lịch sử được lưu trữ tại [docs/archive/](docs/archive/). Xem thêm [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [benchmarks/schema.md](benchmarks/schema.md) và [LICENSES.md](LICENSES.md).
 
-## 1. Cấu trúc thư mục chính
+## 1. Cấu trúc mã nguồn (`src/booksort/`)
 
-| Tệp / Thư mục | Vai trò (số dòng hiện tại) |
+| Đường dẫn | Vai trò |
 | :--- | :--- |
-| `booksort_launcher.py` | Điểm khởi chạy hợp nhất; bật Web Server nội bộ khi đặt `BOOKSORT_AUTO_START_WEB=1` (mặc định chỉ Desktop). |
-| `ui_modern.py` (`6.406` dòng), `app_gui_ocr.py` (`4.414` dòng) | Giao diện CustomTkinter, camera, Serial, pipeline ROI/deskew/OCR & phân loại *(đang lên kế hoạch tách sang `src/booksort/` ở Đợt 4)*. |
-| `booksort/` | Package tách module: `hardware/`, `vision/` (gồm `slims_fast_extract.py`, `cover_index.py`), `data/`, `core/`, `web/`, `runtime/`, `ui/`. |
-| `gemini_vision.py` (`3.817` dòng) | OpenRouter/Gemini Vision, Hedged Racing, xoay API key, fallback model, circuit breaker, tách secret khỏi `config.json`. |
-| `library_db.py` (`4.011` dòng) | SQLite WAL schema v6 (8 bảng + `rfid_tags` + FTS5), trigger FTS tự động, escape `LIKE`, giới hạn riêng cho `STATION_STATS`. |
-| `dashboard_server.py` (`3.426` dòng, 78 route) | Flask Web Server `/public`, `/admin`, `/judge`, `/live`, `/statistics`; cookie phiên `HttpOnly; SameSite=Strict`, rate-limit PIN (`429` sau 8 lần sai/60s), cache có giới hạn bộ nhớ. |
-| `book_lookup.py` (`3.327` dòng), `library_digitization.py` (`2.225` dòng), `library_standards.py`, `slims_exporter.py` | Tra cứu biên mục đa nguồn (có single-flight Tiki), đối soát hóa đơn DEMO/PDF, chuẩn hóa DDC/AACR2/MARC21, xuất SLiMS. |
-| `firebase_sync.py` | Đẩy snapshot catalog (che PII ở bản hosting công khai) và mirror Firestore nội bộ. |
-| `phone_cam_server.py` | Stream camera điện thoại qua Wi-Fi/USB (HTTPS + token). |
-| `esp32_firmware/` | Firmware ESP32-S3 **V2.8.0**: FIFO 2 trạm, debounce cảm biến, checksum Serial `*XX`, watchdog mất host 5s, nút E-stop cứng GPIO13, tự dừng băng tải khi kẹt. |
-| `web_templates/` | Giao diện web `public.html`, `judge.html`, `index.html`, `index_classic.html`. |
-| `tests/` | Bộ kiểm thử **48 file (`539 passed, 58 subtests passed`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` (chặn ghi file thật & chặn HTTP live). |
-| `scripts/verify_assets.py`, `scripts/check_lint_ratchet.py` | Kiểm tra SHA-256 model/asset theo `assets_checksums.sha256` và khóa ratchet Ruff `BLE001/S110`. |
+| `booksort_launcher.py`, `run_*.bat`, `build_app.py` | Entrypoints mỏng ở thư mục gốc (`pip install -e .` cung cấp thêm `booksort-desktop`, `booksort-web`, `booksort-phone-cam`). |
+| `src/booksort/core/` | `paths.py`, `config.py`, `io_utils.py`, `circuit_breaker.py`, `telemetry.py`, `shelf_locator.py`, `debug_logger.py`. |
+| `src/booksort/library/` | `db.py` (SQLite WAL v6 + FTS5), `standards.py`, `digitization.py`, `slims_exporter.py`, `condition_compare.py`, `dkcb_utils.py`. |
+| `src/booksort/ocr/` | `core.py` (`3.582` dòng), `roi_deskew.py` (`756` dòng), `inventory.py` (`138` dòng) — hoàn toàn headless. |
+| `src/booksort/vision/` | `gemini_vision.py`, `cloud_client.py`, `slims_fast_extract.py`, `cover_index.py`, `local_models.py`, `slims_bg_worker.py`, `classification_mixin.py`. |
+| `src/booksort/data/` | `book_lookup.py`, `scan_log_mixin.py`, `firebase_sync.py`, `drive_cache_sync.py`, `station_events.py`, `station_stats.py`, `station_exports.py`. |
+| `src/booksort/hardware/` | `esp32_protocol.py`, `serial_mixin.py`, `camera_mixin.py`, `camera_utils.py`, `phone_cam_server.py`, `servo_calibrator.py`, `route_tracker.py`. |
+| `src/booksort/web/` | `server_app.py` (`1.492` dòng), `context.py` (`WebAppContext`), `server.py` (Waitress WSGI), `cli.py` + **11 Blueprint theo miền** (`blueprints/*`, `telemetry_bp.py`, `export_bp.py`, tổng `89` route). |
+| `src/booksort/ui/` | `desktop_app.py` (`3.754` dòng), `app_state.py` (`AppState`), `launcher.py`, `widgets.py`, `theme.py`, `station_monitor.py`, `statistics_window.py`, `panels/` (5 panel), `controllers/slims_ctrl.py`. |
+| `src/booksort/runtime/` | `process_manager.py`, `undo_restore.py`. |
+| `esp32_firmware/` | Firmware ESP32-S3 **V2.8.0** (FIFO 2 trạm, debounce, checksum `*XX`, watchdog 5s, E-stop GPIO13). |
+| `benchmarks/` | `runner.py` (schema v1.0 tách `exact_match` vs `ocr_readability`), `synthetic_gen.py` (16 ảnh bìa không bản quyền), `verify_dataset.py` (SHA-256), `manifest.json`, `legacy/`. |
+| `tests/` | **50 file test (`544 passed, 58 subtests passed`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` và kiểm chứng 89/89 route Flask (`test_web_route_parity.py`). |
 
-## 2. Cấu hình & tách biệt Secrets
+## 2. Cấu hình, Secrets & Dữ liệu runtime
 
-- Sao chép [config.example.json](config.example.json) → `config.json` (chỉ chứa cấu hình công khai không nhạy cảm: cổng COM, tốc độ băng tải, góc servo, tên model AI, `prewarm_cloud_on_startup: false`).
-- Sao chép [secrets.example.json](secrets.example.json) → `secrets.local.json` (đã nằm trong `.gitignore`) để đặt `gemini_api_key`, `openrouter_api_key`, `google_books_api_key`, `serper_api_key`, `admin_pin`, `drive_webhook_token`.
-- Hỗ trợ ghi đè bằng biến môi trường (`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `BOOKSORT_ADMIN_PIN`, ...); biến môi trường không được ghi xuống đĩa.
+- Sao chép [config.example.json](config.example.json) → `config.json` (chỉ cấu hình công khai).
+- Sao chép [secrets.example.json](secrets.example.json) → `secrets.local.json` (đã nằm trong `.gitignore`) cho API key, `admin_pin`, `drive_webhook_token`.
+- Các file runtime (`inventory.json`, `learned_books.json`, `book_metadata_cache.json`, `firebase_hosting/catalog_snapshot.json`, `firebase_hosting_judge/judge_snapshot.json`) **không còn được track trong Git**; xem file mẫu tại `examples/`.
+- Trước khi `firebase deploy`, chạy đồng bộ trong app/`firebase_sync.py` để tái tạo 2 file snapshot Hosting.
 
-## 3. Cách khởi chạy
+## 3. Cài đặt & Khởi chạy
 
-- **Chạy trọn bộ từ mã nguồn:** `python booksort_launcher.py` hoặc `run_app.bat`.
-- **Chỉ Web Database Server:** `python dashboard_server.py --host 127.0.0.1 --port 8080`.
-  - **Bắt buộc PIN khi mở LAN:** đặt biến môi trường `BOOKSORT_ADMIN_PIN` (hoặc `admin_pin` trong `secrets.local.json`) trước khi dùng `--host 0.0.0.0`; server từ chối khởi động nếu thiếu PIN. Khi chưa có PIN, server chỉ cho phép loopback `127.0.0.1`/`::1`.
-  - Đăng nhập `/admin` bằng PIN → cookie phiên `HttpOnly; SameSite=Strict` (kèm `Secure` khi HTTPS); request ghi dữ liệu phải có `X-Requested-With: BookSortAI` và Origin hợp lệ.
-- **Phone Cam:** `run_phone_cam.bat`, mở `https://<IP_LAN>:8443/`, chọn `Phone Cam: http://127.0.0.1:8444/video`.
-- **Build EXE:** `python build_app.py` (không commit sẵn thư mục `dist/`).
-- **Cloud công khai:** `https://ocr-book-15529.web.app` (`/public`, `/admin`).
+```powershell
+# Cài đặt tái lập có kiểm tra hash
+pip install --require-hashes -r requirements.lock
+pip install -e . --no-build-isolation --no-deps
+
+# Khởi chạy Desktop / Web (Waitress) / Phone Cam
+python booksort_launcher.py          # hoặc booksort-desktop / run_app.bat
+python -m booksort.web.cli --host 127.0.0.1 --port 8080   # hoặc booksort-web / run_dashboard.bat
+python -m booksort.hardware.phone_cam_server              # hoặc booksort-phone-cam / run_phone_cam.bat
+```
+
+Xem chi tiết triển khai LAN an toàn với **Waitress + reverse proxy TLS (Caddyfile mẫu)** tại [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) và [deploy/Caddyfile.example](deploy/Caddyfile.example).
 
 ## 4. Riêng tư & Chi phí Cloud OCR
 
-- **Dữ liệu gửi ra ngoài:** Khi dùng chế độ `hybrid`, `gemini`, `openrouter` hoặc số hóa SLiMS có bật web enrich, **ảnh bìa sách đã cắt ROI** và chuỗi văn bản OCR/tên sách sẽ được gửi tới Google Gemini API, OpenRouter API và/hoặc các dịch vụ tra cứu (Tiki, Google Books, OpenLibrary, Serper.dev nếu có key). **Không** gửi dữ liệu học sinh/người mượn hay mã thẻ RFID lên các API nhận diện sách.
-- **Chế độ ngoại tuyến:** Chọn engine offline (`EasyOCR` / `RapidOCR`) và tắt `web_lookup` để không gửi ảnh bìa ra ngoài.
+- Khi dùng chế độ `hybrid`, `gemini`, `openrouter` hoặc SLiMS có bật web enrich, **ảnh bìa sách đã cắt ROI** và chuỗi văn bản OCR/tên sách được gửi tới Google Gemini API, OpenRouter API và/hoặc dịch vụ tra cứu (Tiki, Google Books, OpenLibrary, Serper.dev nếu có key). **Không** gửi thông tin người mượn/học sinh hay mã thẻ RFID.
 - **Request làm ấm (`prewarm`) khi khởi động:**
-  - `prewarm_gemini_connection()` chỉ gửi `HEAD https://generativelanguage.googleapis.com/` (mở sẵn TLS, **0 token**).
-  - `prewarm_openrouter_connection()` gửi `HEAD` tới danh sách model (miễn phí); **chỉ gửi `POST` tốn phí nhỏ** khi bạn chủ động đặt `"prewarm_cloud_on_startup": true` trong `config.json` (mặc định `false`).
-  - Đặt `BOOKSORT_DISABLE_PREWARM=1` để tắt hoàn toàn mọi request làm ấm khi khởi động.
+  - `prewarm_gemini_connection()` chỉ gửi `HEAD https://generativelanguage.googleapis.com/` (0 token).
+  - `prewarm_openrouter_connection()` gửi `HEAD` miễn phí; **chỉ gửi `POST` tốn phí nhỏ** khi `"prewarm_cloud_on_startup": true` trong `config.json` (mặc định `false`).
+  - Đặt `BOOKSORT_DISABLE_PREWARM=1` để tắt hoàn toàn.
 
-## 5. Kiểm thử, Lint & CI
+## 5. Kiểm thử, Lint, Bảo mật & Benchmark
 
 ```powershell
 pip install -r requirements-dev.txt
@@ -55,30 +60,14 @@ python -m pytest tests/ -q --tb=short
 python -m ruff check . --select F,E9,E722 --ignore F401
 python scripts/check_lint_ratchet.py --baseline .ruff-ble-s110-baseline.json
 python scripts/verify_assets.py
+python benchmarks/runner.py --dataset synthetic --offline --out benchmarks/results/synthetic_smoke.json
+python benchmarks/verify_dataset.py
 ```
 
-- **CI bắt buộc pass ([.github/workflows/ci.yml](.github/workflows/ci.yml)):**
-  - `lint`: Ruff nghiêm (`F,E9,E722`) + **ratchet `BLE001/S110`** (chặn vượt baseline `593 / 63 / 656` tại `.ruff-ble-s110-baseline.json`).
-  - `security`: `pip-audit -r requirements.txt --strict --desc`.
-  - `test`: `pytest tests/` (kích hoạt cô lập `tests/conftest.py`, bao gồm toàn bộ 76 hàm test thuần pytest vốn bị `unittest discover` bỏ qua trước đây) + `verify_assets.py`.
-  - `firmware`: compile ESP32-S3 với phiên bản khóa cố định `esp32:esp32@3.3.13`.
-- **Dữ liệu benchmark/asset:** ảnh bìa không commit thô vào Git; dùng manifest + SHA-256.
-- **Model:** dùng Git LFS cho `*.pth`, `*.pt`, `*.onnx`; chạy `git lfs install` trước khi clone/commit.
+- **CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):** `lint` (Ruff nghiêm + ratchet `BLE001=581 / S110=62 / total=643`), `security` (`pip-audit --strict`), `test` (`pytest tests/` + `verify_assets.py`), `firmware` (khóa `esp32:esp32@3.3.13`).
+- **Tách dependency:** `requirements.txt` (runtime), `requirements.lock` (khóa SHA-256 bằng `uv pip compile --generate-hashes`), `requirements-dev.txt` (lint/test/audit/pyinstaller), `requirements-train.txt` (`matplotlib` cho vẽ sơ đồ & huấn luyện).
+- **Lỗ hổng đã nâng cấp:** từ **212 advisory** trên bộ pin cũ xuống **0 lỗi có bản vá** (duy nhất `CVE-2026-137940` ở `pillow==13.0.0` chưa có fix upstream, chỉ ảnh hưởng `PIL.ImageMath` không được dùng trong repo — đã ghi hạn xem lại `2027-01-31` trong CI).
 
-## 6. Ghi chú an toàn & firmware
+## 6. Giấy phép
 
-- Serial PC ↔ ESP32: mọi lệnh đóng gói `CMD*XX` (XOR 8-bit); firmware in `ERR:BAD_CHECKSUM` và bỏ qua lệnh sai checksum.
-- Firmware tự dừng băng tải + khóa an toàn khi: kẹt cảm biến (`JAM_TR1/1R/2R`), mất heartbeat host > 5 giây (`HOST_LINK_TIMEOUT`), nhấn nút E-stop cứng GPIO13 (`ESTOP_BUTTON`). Chỉ lệnh `RESET` (hoặc `ESTOP`) sau khi nhả nút mới mở khóa.
-- Host gửi heartbeat `PING` mỗi 1 giây khi kết nối Serial.
-- RFID MFRC522 mặc định tắt (`ENABLE_RFID_MFRC522 0` trong `hw_pins.h`); bật macro + đấu dây 3.3V nếu dùng.
-- Ảnh scan nội bộ `/scans/*` yêu cầu PIN quản trị (trừ ảnh bìa của danh mục công khai); endpoint `/api/public/cover-lookup` chỉ đọc, không ghi DB.
-
-## 7. Cloud AI / Decisions API (Jev 1.14 & Decision-1)
-
-- **Tương thích báo cáo đã nộp:** `google/gemini-decision-1` vẫn được giữ trong danh sách model, tài liệu và làm **fallback**; endpoint chuẩn là `https://openrouter.ai/api/v1/decisions`.
-- **Runtime ưu tiên Jev 1.14:** mặc định Decisions API dùng `typesafe/jev-1.14`. Đặt `BOOKSORT_DECISION_MODEL` để đổi model chính hoặc `BOOKSORT_STRICT_DECISION_MODEL=1` để tái lập báo cáo cũ với `google/gemini-decision-1`.
-- **Phạm vi:** Mode 3 luôn dùng Gemma 4; SLiMS digitization dùng `gemini-flash-lite-latest` (Gemini primary + OpenRouter hedged fallback), Decisions API chỉ verify lớp song song khi bật.
-
-## 8. Giấy phép
-
-Mã nguồn theo giấy phép **MIT** — xem [LICENSE](LICENSE). Xem chi tiết giấy phép model AI, dữ liệu và dịch vụ bên ngoài tại [LICENSES.md](LICENSES.md).
+Mã nguồn theo giấy phép **MIT** — xem [LICENSE](LICENSE). Xem giấy phép model AI, dataset và dịch vụ bên ngoài tại [LICENSES.md](LICENSES.md).

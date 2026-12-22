@@ -1,51 +1,87 @@
-# Kiến trúc hệ thống BookSort AI (Sau tái cấu trúc module hóa)
+# Kiến trúc hệ thống BookSort AI (`v0.2.0` — `src/booksort/`)
 
-## 1. Cấu trúc package `booksort/`
+## 1. Bố cục gói `src/booksort/`
 
 ```text
-booksort/
+src/booksort/
 ├── __init__.py
 ├── core/
-│   ├── io_utils.py              # atomic_write_json (tạo thư mục an toàn, retry Windows, không sót .tmp)
-│   ├── config.py                # AppConfig dataclass & collect_app_config (tách state khỏi Tkinter)
+│   ├── paths.py                 # project_root / resolve_data_dir / resolve_bundle_dir / templates_dir
+│   ├── config.py                # AppConfig dataclass & collect_app_config
+│   ├── io_utils.py              # atomic_write_json (khóa liên tiến trình, retry Windows)
 │   ├── circuit_breaker.py       # CloudCircuitBreaker (CLOSED -> OPEN -> HALF_OPEN)
-│   └── telemetry.py             # Phân tích tầng AI (T0_PHASH, T1_LOCAL, T2_CLOUD, RULE), avg/p50/p95
-├── hardware/
-│   ├── esp32_protocol.py        # SERIAL_CRITICAL_CMDS, parse_esp_status_line, classify_esp_line_event
-│   ├── serial_mixin.py          # SerialHardwareMixin (kết nối COM, TX queue, parser phản hồi ESP32)
-│   └── camera_mixin.py          # CameraPreviewMixin (USB Cam + Phone Cam relay, preview ROI)
+│   ├── telemetry.py             # Phân tích tầng AI (T0_PHASH, T1_LOCAL, T2_CLOUD, RULE), avg/p50/p95
+│   ├── shelf_locator.py         # Định vị kệ sách
+│   └── debug_logger.py          # Ghi log lỗi có xoay vòng
+├── library/
+│   ├── db.py                    # SQLite WAL Schema v6 + FTS5 + escape LIKE + giới hạn STATION_STATS
+│   ├── standards.py             # DDC, BBK, AACR2, chuẩn hóa tên tác giả Việt Nam
+│   ├── digitization.py          # Biên mục SLiMS 37 trường & đối soát hóa đơn
+│   ├── slims_exporter.py        # Xuất SLiMS CSV/XLSX/MARC21
+│   ├── condition_compare.py     # Đối chứng hư hại mượn-trả (ORB + kiểm định homography)
+│   └── dkcb_utils.py            # Chuẩn hóa ĐKCB & ISBN
+├── ocr/
+│   ├── core.py                  # Facade OCR, chuẩn hóa văn bản, Fast-Rule, LearnStore, VisualCoverBank (3.582 dòng)
+│   ├── roi_deskew.py            # Xử lý ảnh thuần OpenCV: ROI, scan zone, skew, orientation (756 dòng)
+│   └── inventory.py             # InventoryManager đồng bộ inventory.json (138 dòng)
 ├── vision/
-│   ├── classification_mixin.py  # ClassificationPipelineMixin (Trigger, pHash, Local OCR/Rules, Cloud AI)
-│   └── cloud_client.py          # CloudVisionClient hướng đối tượng tích hợp CloudCircuitBreaker
+│   ├── gemini_vision.py         # Gemini/OpenRouter Vision, Hedged Racing, web enrich grounded
+│   ├── cloud_client.py          # CloudVisionClient + CircuitBreaker
+│   ├── slims_fast_extract.py    # Trích xuất tất định 0 gọi LLM từ snippet đã lọc
+│   ├── cover_index.py           # LocalCoverIndex CPU-only (dHash + ORB RANSAC)
+│   ├── local_models.py          # Trọng số cục bộ EasyOCR & smoke check
+│   ├── slims_bg_worker.py       # Pool biên mục SLiMS chạy nền (parallel_web_enrich)
+│   └── classification_mixin.py  # Pipeline Trigger -> pHash -> Local -> Cloud
 ├── data/
-│   └── scan_log_mixin.py        # ScanLoggingMixin (CSV + SQLite WAL + ảnh, kiểm kê, thống kê KPI)
-├── runtime/
-│   └── process_manager.py       # DashboardProcessManager tách Web Server sang tiến trình riêng
+│   ├── book_lookup.py           # Tra cứu Tiki/PPDVN/GoogleBooks/OpenLibrary (single-flight Tiki)
+│   ├── scan_log_mixin.py        # Ghi CSV + SQLite WAL + ảnh
+│   ├── firebase_sync.py         # Đẩy snapshot catalog (che PII) & mirror Firestore
+│   ├── drive_cache_sync.py      # Đồng bộ Google Drive
+│   ├── station_events.py        # Event bus telemetry trạm
+│   ├── station_stats.py         # Thống kê KPI trạm
+│   └── station_exports.py       # Xuất CSV/XLSX/PDF trạm
+├── hardware/
+│   ├── esp32_protocol.py        # Protocol Serial XOR *XX & parser phản hồi
+│   ├── serial_mixin.py          # Kết nối COM, TX queue, heartbeat
+│   ├── camera_mixin.py          # USB Cam + Phone Cam relay
+│   ├── camera_utils.py          # Liệt kê camera Windows
+│   ├── phone_cam_server.py      # HTTPS/HTTP Phone Cam server
+│   ├── servo_calibrator.py      # Công cụ cân chỉnh servo
+│   └── route_tracker.py         # Theo dõi lệnh đang xử lý
+├── web/
+│   ├── server_app.py            # App factory, middleware bảo mật/CSP/gzip, payload builders (1.492 dòng)
+│   ├── context.py               # WebAppContext tường minh (DB, PIN/session rate-limit, bounded cache)
+│   ├── server.py                # Waitress WSGI mặc định (fallback Werkzeug khi BOOKSORT_USE_WERKZEUG=1)
+│   ├── cli.py                   # Entrypoint `booksort-web`
+│   ├── telemetry_bp.py          # /api/health, /api/telemetry, /api/shelf_locate, /api/slims_bg_status
+│   ├── export_bp.py             # /api/export/{books,scans,inventory,loans,slims}.csv & *.xlsx
+│   └── blueprints/              # 9 blueprint theo miền: auth, pages, rfid, catalog, scans, inventory, loans, admin, slims
 ├── ui/
-│   └── theme.py                 # Bảng màu Obsidian Rounded & hằng số hiển thị dùng chung
-└── web/
-    ├── telemetry_bp.py          # Flask Blueprint cho /api/health và /api/telemetry
-    └── export_bp.py             # Flask Blueprint cho /api/export/*.csv và /api/export/slims*.xlsx
+│   ├── desktop_app.py           # Shell chính ModernBookSortApp (3.754 dòng, giảm từ 6.406 dòng)
+│   ├── app_state.py             # AppState dataclass (hợp đồng state tường minh)
+│   ├── launcher.py              # Entrypoint `booksort-desktop` (--demo, --check-ocr)
+│   ├── widgets.py               # Widget adapter dùng chung
+│   ├── theme.py                 # Bảng màu Obsidian Rounded & hằng số kích thước
+│   ├── station_monitor.py       # Giám sát trạng thái trạm
+│   ├── statistics_window.py     # Cửa sổ thống kê
+│   ├── panels/                  # operate_panel, hardware_panel, ai_panel, inventory_panel, slims_panel
+│   └── controllers/             # slims_ctrl (luồng SLiMS async, render, lưu DB, xuất file)
+└── runtime/
+    ├── process_manager.py       # DashboardProcessManager (tiến trình con Waitress)
+    └── undo_restore.py          # Khôi phục bản gốc
 ```
 
-* `ui_modern.py` hiện có **6.406 dòng** (sau khi bổ sung tính năng SLiMS/RFID/thống kê sau lần tách 4 Mixin từ 7.861 dòng xuống ~5.583 dòng trước đây), kết hợp 4 Mixin (`SerialHardwareMixin`, `CameraPreviewMixin`, `ClassificationPipelineMixin`, `ScanLoggingMixin`).
-* `dashboard_server.py` hiện có **3.426 dòng** (78 route Flask); sẽ được tách thành các Blueprint theo miền dùng `WebAppContext` trong đợt tái cấu trúc `src/booksort/`.
-* Không còn định nghĩa trùng `_SERIAL_CRITICAL_CMDS` hay hằng số màu rải rác; toàn bộ dùng chung từ `booksort.hardware.esp32_protocol` và `booksort.ui.theme`.
+## 2. Kết quả giảm kích thước monolith
 
-## 2. Luồng AI phân tầng & Telemetry
+| Module cũ | Trước | Sau | Đã tách thành |
+| :--- | ---: | ---: | :--- |
+| `dashboard_server.py` | `3.426` dòng | `1.492` dòng | `context.py` + `server.py` + **11 Blueprint** (`89` route bảo toàn 100%) |
+| `ui_modern.py` | `6.406` dòng | `3.754` dòng | `app_state.py` + `widgets.py` + **5 panel** + `slims_ctrl.py` |
+| `app_gui_ocr.py` | `4.414` dòng | `3.582` dòng | `roi_deskew.py` (`756`) + `inventory.py` (`138`) |
+
+## 3. Luồng AI phân tầng & Telemetry
 
 - **Tầng 0 (`T0_PHASH`)**: Khớp nhanh pHash phiên (< 10ms).
-- **Tầng 1 (`T1_LOCAL`)**: VisualCoverBank + EasyOCR/RapidOCR + Fast-Rule/LearnStore/TF-IDF (gồm cả trạng thái `"Không có chữ"`).
-- **Tầng 2 (`T2_CLOUD`)**: `CloudVisionClient` gọi OpenRouter/Gemini có `CloudCircuitBreaker` (ngắt mạch sau 2 lỗi liên tiếp trong 60s để không khựng băng tải).
-- **Lưu trữ & Giám sát**: `library_db.py` (SQLite WAL Schema v6) ghi nhận `tier_hit`, `t0_ms`, `t1_ms`, `t2_ms` vào bảng `scans`, tổng hợp qua `get_telemetry_summary()` và phục vụ trực tiếp tại `GET /api/telemetry`.
-
-## 3. Đa tiến trình & SQLite WAL Single Source of Truth
-
-- `booksort_launcher.py` khởi chạy `dashboard_server.py` qua `DashboardProcessManager` (tiến trình con `spawn`), giải phóng GIL cho luồng Camera + ESP32 trong `ui_modern.py`. Có thể bật lại chế độ chạy chung tiến trình bằng `BOOKSORT_DASHBOARD_INPROCESS=1`.
-- `ensure_dashboard_running()` trong `dashboard_server.py` kiểm tra `_is_port_open()` trước khi `make_server()` để chống bind trùng cổng 8080 trên Windows.
-- `library_db.py` sử dụng bảng `sync_state` (`mtime`, `size`) để `sync_legacy_files()` chỉ đọc lại các tệp JSON/CSV/log khi thực sự thay đổi, đồng thời tự động cắt gọn `system_events` về tối đa 1.000 bản ghi mới nhất.
-
-## 4. Firmware ESP32-S3
-
-- `esp32_firmware/hw_pins.h`: Khai báo tập trung chân GPIO (Servo, BTS7960, 3 cảm biến IR), thông số LEDC và `angleToDuty()`.
-- `esp32_firmware/esp32_firmware.ino`: Giữ logic FIFO, Debounce, NVS và lệnh Serial (`CONV_PAUSE`, `PENDING`, `REJECT_REV`, ...).
+- **Tầng 1 (`T1_LOCAL`)**: VisualCoverBank + EasyOCR/RapidOCR + Fast-Rule/LearnStore/TF-IDF.
+- **Tầng 2 (`T2_CLOUD`)**: `CloudVisionClient` + Hedged Racing (Gemini primary + OpenRouter fallback sau `2.2s`) + `slims_fast_extract.py` (trích xuất tất định tránh gọi LLM thứ 2).
+- **Lưu trữ & Giám sát**: SQLite WAL Schema v6, `WebAppContext` bounded caches, `STATION_STATS` giữ tách biệt (cap an toàn `50.000` bản ghi).
