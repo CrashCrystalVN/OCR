@@ -838,7 +838,7 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
         confirmed = [False] * len(chunk)
         try:
             resp = requests.post(f"{base_url}:batchWrite", headers=headers, json={"writes": writes}, timeout=30)
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError):
             _LOG.debug("Firestore batchWrite failed; falling back to sequential patch", exc_info=True)
             resp = None
         if resp is not None and getattr(resp, "status_code", 0) < 400:
@@ -1119,7 +1119,7 @@ def schedule_judge_live_push(db: ldb.LibraryDB = None, min_interval_sec: float =
                     if opened_custom and local_db is not None:
                         try:
                             local_db.close()
-                        except Exception:
+                        except (OSError, ValueError, RuntimeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:895)", __name__, exc_info=True)
                     with _LIVE_PUSH_LOCK:
                         _LIVE_PUSH_LAST_MONO = time.monotonic()

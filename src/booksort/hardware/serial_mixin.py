@@ -110,7 +110,7 @@ class SerialHardwareMixin:
                 if getattr(self, "_closing", False) or seq != getattr(self, "_serial_connect_seq", seq):
                     try:
                         ser.close()
-                    except Exception:
+                    except (OSError, ValueError, RuntimeError, AttributeError):
                         _LOG.debug("Bỏ qua lỗi (%s:63)", __name__, exc_info=True)
                     return
                 reader_done = threading.Event()
@@ -193,7 +193,7 @@ class SerialHardwareMixin:
                 if ev is not None:
                     try:
                         ev.wait(0.35)
-                    except Exception:
+                    except (RuntimeError, ValueError):
                         pass
                 try:
                     with self._write_lock():
@@ -635,36 +635,36 @@ class SerialHardwareMixin:
                 elif part.startswith("SPD:"):
                     try:
                         hw_info["spd"] = int(part[4:])
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:286)", __name__, exc_info=True)
                 elif part.startswith("SWEEP:"):
                     try:
                         hw_info["sweep"] = int(part[6:])
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:291)", __name__, exc_info=True)
                 elif part.startswith("REJ:"):
                     try:
                         hw_info["rej"] = int(part[4:])
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:296)", __name__, exc_info=True)
                 elif part.startswith("SDLY:"):
                     try:
                         dvals = [max(0, min(2000, int(v))) for v in part[5:].split(",")]
                         if len(dvals) >= 2:
                             hw_info["sdly"] = dvals[:2]
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:303)", __name__, exc_info=True)
                 elif part.startswith("LIMITS:"):
                     try:
                         lvals = [max(0, min(180, int(v))) for v in part[7:].split(",")]
                         if len(lvals) == 4:
                             hw_info["limits"] = lvals
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:310)", __name__, exc_info=True)
                 elif part.startswith("FLT:"):
                     try:
                         hw_info["flt"] = max(5, min(200, int(part[4:])))
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:flt)", __name__, exc_info=True)
                 elif part.startswith("RFID:"):
                     try:
@@ -930,7 +930,7 @@ class SerialHardwareMixin:
                 for tm in list(timers):
                     try:
                         tm.cancel()
-                    except Exception:
+                    except (AttributeError, RuntimeError):
                         pass
                 timers.clear()
 

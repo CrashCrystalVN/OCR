@@ -10,17 +10,17 @@ Hệ thống tích hợp phần cứng băng tải + servo (ESP32-S3), thị gi�
 | :--- | :--- |
 | `booksort_launcher.py`, `run_*.bat`, `build_app.py` | Entrypoints mỏng ở thư mục gốc (`pip install -e .` cung cấp thêm `booksort-desktop`, `booksort-web`, `booksort-phone-cam`). |
 | `src/booksort/core/` | `paths.py`, `config.py`, `io_utils.py`, `circuit_breaker.py`, `telemetry.py`, `shelf_locator.py`, `debug_logger.py`. |
-| `src/booksort/library/` | `db.py` (SQLite WAL v6 + FTS5), `standards.py`, `digitization.py`, `slims_exporter.py`, `condition_compare.py`, `dkcb_utils.py`. |
-| `src/booksort/ocr/` | `core.py` (`3.582` dòng), `roi_deskew.py` (`756` dòng), `inventory.py` (`138` dòng) — hoàn toàn headless. |
-| `src/booksort/vision/` | `gemini_vision.py`, `cloud_client.py`, `slims_fast_extract.py`, `cover_index.py`, `local_models.py`, `slims_bg_worker.py`, `classification_mixin.py`. |
+| `src/booksort/library/` | `db.py` (`799` dòng) + `db_common.py` + `repos/` (5 repo: `dkcb`, `catalog`, `scans`, `loans_rfid`, `sync_export`), `standards.py`, `digitization.py`, `slims_exporter.py`, `condition_compare.py`, `dkcb_utils.py`. |
+| `src/booksort/ocr/` | `core.py` (`2.235` dòng), `mode_rules.py`, `learn_store.py`, `cover_bank.py`, `roi_deskew.py` (`756` dòng), `inventory.py` (`138` dòng) — hoàn toàn headless. |
+| `src/booksort/vision/` | `gemini_vision.py` (`1.732` dòng), `openrouter_client.py`, `slims_web_enrich.py`, `gemini_models.py`, `cloud_client.py`, `slims_fast_extract.py`, `cover_index.py`, `local_models.py`, `slims_bg_worker.py`, `classification_mixin.py`. |
 | `src/booksort/data/` | `book_lookup.py`, `scan_log_mixin.py`, `firebase_sync.py`, `drive_cache_sync.py`, `station_events.py`, `station_stats.py`, `station_exports.py`. |
 | `src/booksort/hardware/` | `esp32_protocol.py`, `serial_mixin.py`, `camera_mixin.py`, `camera_utils.py`, `phone_cam_server.py`, `servo_calibrator.py`, `route_tracker.py`. |
 | `src/booksort/web/` | `server_app.py` (`1.492` dòng), `context.py` (`WebAppContext`), `server.py` (Waitress WSGI), `cli.py` + **11 Blueprint theo miền** (`blueprints/*`, `telemetry_bp.py`, `export_bp.py`, tổng `89` route). |
-| `src/booksort/ui/` | `desktop_app.py` (`3.754` dòng), `app_state.py` (`AppState`), `launcher.py`, `widgets.py`, `theme.py`, `station_monitor.py`, `statistics_window.py`, `panels/` (5 panel), `controllers/slims_ctrl.py`. |
+| `src/booksort/ui/` | `desktop_app.py` (`2.024` dòng), `app_state.py` (`AppState`), `log_formatter.py`, `launcher.py`, `widgets.py`, `theme.py`, `station_monitor.py`, `statistics_window.py`, `panels/` (5 panel), `controllers/` (`slims_ctrl`, `log_ctrl`, `mode_rules_ctrl`, `station_view_ctrl`, `cloud_settings_ctrl`). |
 | `src/booksort/runtime/` | `process_manager.py`, `undo_restore.py`. |
 | `esp32_firmware/` | Firmware ESP32-S3 **V2.8.0** (FIFO 2 trạm, debounce, checksum `*XX`, watchdog 5s, E-stop GPIO13). |
 | `benchmarks/` | `runner.py` (schema v1.0 tách `exact_match` vs `ocr_readability`), `synthetic_gen.py` (16 ảnh bìa không bản quyền), `verify_dataset.py` (SHA-256), `manifest.json`, `legacy/`. |
-| `tests/` | **50 file test (`544 passed, 58 subtests passed`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` và kiểm chứng 89/89 route Flask (`test_web_route_parity.py`). |
+| `tests/` | **50 file test (`545 passed, 58 subtests passed`, coverage `65%`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` và kiểm chứng 89/89 route Flask (`test_web_route_parity.py`). |
 
 ## 2. Cấu hình, Secrets & Dữ liệu runtime
 
@@ -64,7 +64,7 @@ python benchmarks/runner.py --dataset synthetic --offline --out benchmarks/resul
 python benchmarks/verify_dataset.py
 ```
 
-- **CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):** `lint` (Ruff nghiêm + ratchet `BLE001=581 / S110=62 / total=643`), `security` (`pip-audit --strict`), `test` (`pytest tests/` + `verify_assets.py`), `firmware` (khóa `esp32:esp32@3.3.13`).
+- **CI ([.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/codeql.yml](.github/workflows/codeql.yml)):** mọi GitHub Action khóa theo commit SHA (`node24`), gồm `lint` (Ruff nghiêm + ratchet `BLE001=493 / S110=25 / total=518`), `security` (`pip-audit --strict`), `test` (`pytest tests/ --cov=booksort` + `verify_assets.py`), `firmware` (khóa `esp32:esp32@3.3.13`), và **CodeQL** (`security-extended` cho Python).
 - **Tách dependency:** `requirements.txt` (runtime), `requirements.lock` (khóa SHA-256 bằng `uv pip compile --generate-hashes`), `requirements-dev.txt` (lint/test/audit/pyinstaller), `requirements-train.txt` (`matplotlib` cho vẽ sơ đồ & huấn luyện).
 - **Lỗ hổng đã nâng cấp:** từ **212 advisory** trên bộ pin cũ xuống **0 lỗi có bản vá** (duy nhất `CVE-2026-137940` ở `pillow==13.0.0` chưa có fix upstream, chỉ ảnh hưởng `PIL.ImageMath` không được dùng trong repo — đã ghi hạn xem lại `2027-01-31` trong CI).
 

@@ -77,7 +77,7 @@ def _read_json(path, default):
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
         return default
 
 
@@ -94,14 +94,14 @@ def _read_csv_rows(path):
 def _safe_float(val, default=0.0):
     try:
         return float(val)
-    except Exception:
+    except (ValueError, TypeError):
         return default
 
 
 def _safe_int(val, default=0):
     try:
         return int(float(val))
-    except Exception:
+    except (ValueError, TypeError):
         return default
 
 

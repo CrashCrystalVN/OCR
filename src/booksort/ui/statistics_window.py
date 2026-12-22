@@ -25,7 +25,7 @@ import customtkinter as ctk
 
 try:  # Pillow chỉ cần cho xem trước ảnh bìa; thiếu vẫn dùng được phần số liệu.
     from PIL import Image
-except Exception:  # pragma: no cover - môi trường không có Pillow
+except ImportError:  # pragma: no cover - môi trường không có Pillow
     Image = None
 
 from booksort.ui.theme import (
@@ -136,13 +136,13 @@ def _load_stats_module():
         from booksort.data import station_stats as _s  # type: ignore
         _stats_module = _s
         return _s
-    except Exception:
+    except ImportError:
         pass
     try:
         from booksort import station_stats as _s  # type: ignore
         _stats_module = _s
         return _s
-    except Exception:
+    except ImportError:
         return None
 
 
@@ -250,7 +250,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         self.configure(fg_color=C_BG)
         try:
             self.transient(master)
-        except Exception:
+        except tk.TclError:
             pass
         self.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -278,7 +278,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         try:
             screen_w = self.winfo_screenwidth()
             screen_h = self.winfo_screenheight()
-        except Exception:
+        except tk.TclError:
             screen_w, screen_h = 1280, 720
         try:
             scale = float(self._get_window_scaling())
@@ -293,7 +293,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         try:
             self.geometry(f"{width}x{height}")
             self.minsize(min(760, width), min(500, height))
-        except Exception:
+        except tk.TclError:
             self.geometry("1000x600")
 
     def _bring_to_front(self):
@@ -302,7 +302,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         try:
             self.lift()
             self.focus_force()
-        except Exception:
+        except tk.TclError:
             pass
 
     def _build_ui(self):
@@ -416,7 +416,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         for col in range(3):
             try:
                 scroll.grid_columnconfigure(col, weight=1)
-            except Exception:
+            except tk.TclError:
                 pass
 
         for index, (key, title, _definition) in enumerate(_METRICS):
@@ -457,7 +457,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         wrap.pack(fill="both", expand=True)
         try:
             wrap.grid_columnconfigure(0, weight=1)
-        except Exception:
+        except tk.TclError:
             pass
 
         tl_card = ctk.CTkFrame(wrap, fg_color=C_CARD, corner_radius=12,
@@ -492,7 +492,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         scroll.pack(fill="both", expand=True)
         try:
             scroll.grid_columnconfigure(0, weight=1)
-        except Exception:
+        except tk.TclError:
             pass
 
         row = ctk.CTkFrame(scroll, fg_color="transparent")
@@ -500,7 +500,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         try:
             row.grid_columnconfigure(0, weight=1)
             row.grid_columnconfigure(1, weight=1)
-        except Exception:
+        except tk.TclError:
             pass
 
         metrics_card = ctk.CTkFrame(row, fg_color=C_CARD, corner_radius=12,
@@ -581,7 +581,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             style.map("Stats.Treeview",
                       background=[("selected", "#12332F")],
                       foreground=[("selected", C_INDIGO)])
-        except Exception:
+        except tk.TclError:
             pass
 
         columns = ("id", "scanned_at", "title", "bin", "via", "latency_ms",
@@ -669,7 +669,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             return
         try:
             self.status_lbl.configure(text=text, text_color=color)
-        except Exception:
+        except tk.TclError:
             pass
 
     # -------------------------------------------------------------- Nạp dữ liệu
@@ -1024,16 +1024,16 @@ class StatisticsWindow(ctk.CTkToplevel):
         for widget in (self.btn_refresh, self.btn_apply, *self._export_btns):
             try:
                 widget.configure(state="disabled")
-            except Exception:
+            except tk.TclError:
                 pass
         for widget in (self.period_seg, self.q_entry):
             try:
                 widget.configure(state="disabled")
-            except Exception:
+            except tk.TclError:
                 pass
         try:
             self.auto_switch.configure(state="disabled")
-        except Exception:
+        except tk.TclError:
             pass
         for key in self._metric_labels:
             self._metric_labels[key].configure(text="—")
@@ -1048,14 +1048,14 @@ class StatisticsWindow(ctk.CTkToplevel):
             if job is not None:
                 try:
                     self.after_cancel(job)
-                except Exception:
+                except tk.TclError:
                     pass
         self._poll_job = None
         self._auto_job = None
         callback = self._on_close
         try:
             self.destroy()
-        except Exception:
+        except tk.TclError:
             pass
         if callable(callback):
             try:

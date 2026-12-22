@@ -628,7 +628,7 @@ class SlimsControllerMixin:
                 f"Không thể ghi đè tệp vì tệp đang được mở ở ứng dụng khác:\n{path}\n\nVui lòng đóng Excel / trình xem PDF rồi thử lại.",
             )
             return
-        except Exception as exc:
+        except (OSError, UnicodeError, ValueError) as exc:
             messagebox.showerror(title, f"Lỗi khi xuất tệp:\n{exc}")
             return
         if open_file:

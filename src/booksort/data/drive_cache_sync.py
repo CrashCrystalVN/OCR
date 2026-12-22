@@ -42,7 +42,7 @@ APPS_SCRIPT_PATH = (
 def clamp_idle_delay(val, default: float = DEFAULT_IDLE_DELAY_SEC) -> float:
     try:
         v = float(val)
-    except Exception:
+    except (ValueError, TypeError):
         return default
     return max(MIN_IDLE_DELAY_SEC, min(MAX_IDLE_DELAY_SEC, v))
 
@@ -245,7 +245,7 @@ def upload_scan_to_drive(
     try:
         with open(img_abs, "rb") as f:
             raw_bytes = f.read()
-    except Exception as e:
+    except (OSError, UnicodeError, ValueError) as e:
         return {"ok": False, "error": f"Không đọc được file ảnh: {e}"}
 
     if not raw_bytes:
@@ -293,7 +293,7 @@ def upload_scan_to_drive(
     if "size_bytes" in data and data["size_bytes"] is not None:
         try:
             remote_size = int(data["size_bytes"])
-        except Exception:
+        except (ValueError, TypeError):
             remote_size = -1
         if remote_size != len(raw_bytes):
             return {

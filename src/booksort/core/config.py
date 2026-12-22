@@ -45,14 +45,14 @@ class AppConfig:
 def _safe_int(val, default: int) -> int:
     try:
         return int(val)
-    except Exception:
+    except (ValueError, TypeError):
         return default
 
 
 def _safe_float(val, default: float) -> float:
     try:
         return float(val)
-    except Exception:
+    except (ValueError, TypeError):
         return default
 
 
@@ -122,7 +122,7 @@ def collect_app_config(app, core_mod, gv_mod, cam_utils_mod, dsync_mod) -> dict:
             t = float(app.gemini_timeout_entry.get().strip())
             if t >= 2.0:
                 app.gemini_timeout = min(60.0, t)
-        except Exception:
+        except (ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi (%s:115)", __name__, exc_info=True)
     if hasattr(app, "gbooks_key_entry"):
         app.google_books_api_key = app.gbooks_key_entry.get().strip()

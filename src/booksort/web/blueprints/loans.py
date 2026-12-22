@@ -161,7 +161,7 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
             if cap is not None:
                 try:
                     cap.release()
-                except Exception:
+                except (OSError, RuntimeError, AttributeError):
                     pass
 
     @bp.post("/api/loans/<int:loan_id>/compare-return")
@@ -326,7 +326,7 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
             if cap is not None:
                 try:
                     cap.release()
-                except Exception:
+                except (OSError, RuntimeError, AttributeError):
                     pass
 
     @bp.post("/api/loans/<int:loan_id>/return")

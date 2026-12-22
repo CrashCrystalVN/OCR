@@ -645,7 +645,7 @@ class ServoCalibratorApp:
         if ser is not None:
             try:
                 ser.close()
-            except Exception:
+            except (OSError, ValueError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:642)", __name__, exc_info=True)
         self.btn_connect.configure(text="Kết nối", style="Primary.TButton")
         self.lbl_hw_status.configure(text="Chưa kết nối", fg="#f87171")

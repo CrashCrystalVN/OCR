@@ -434,7 +434,7 @@ def reset():
     global _default_bus
     try:
         _default_bus.close()
-    except Exception:
+    except (OSError, ValueError, RuntimeError, AttributeError):
         pass
     _default_bus = EventBus()
     return _default_bus

@@ -196,7 +196,7 @@ def create_catalog_blueprint(ctx, sa) -> Blueprint:
         curr = str(request.args.get("curriculum") or "").strip()
         try:
             limit = max(1, min(10, int(request.args.get("limit") or 5)))
-        except Exception:
+        except (ValueError, TypeError):
             limit = 5
         nocache = str(request.args.get("nocache") or "").strip().lower() in ("1", "true", "yes")
         t_s = time.time()

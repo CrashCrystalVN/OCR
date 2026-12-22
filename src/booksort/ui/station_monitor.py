@@ -102,7 +102,7 @@ class StationMonitor(ctk.CTkFrame):
         try:
             self.stats_btn.configure(
                 state="disabled" if (self.demo or not callable(on_stats)) else "normal")
-        except Exception:
+        except tk.TclError:
             pass
 
     def _open_stats(self):

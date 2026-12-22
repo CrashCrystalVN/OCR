@@ -53,7 +53,7 @@ def infer_tier_hit(via: str) -> str:
 def _to_nonneg_int(val) -> int:
     try:
         return max(0, int(val or 0))
-    except Exception:
+    except (ValueError, TypeError):
         return 0
 
 

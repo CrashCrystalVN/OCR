@@ -779,7 +779,7 @@ def lookup_ppdvn(
         if cache_obj is not None and cache_key:
             try:
                 cache_obj.put(cache_key, best_rec, ttl=30.0 * 86400.0)
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         return best_rec
     except requests.exceptions.Timeout:
@@ -1505,7 +1505,7 @@ def _tiki_api_search_raw(
             cached = cache.get(cache_key)
             if isinstance(cached, list):
                 return list(cached)
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
     use_breaker = get_fn is None
     if use_breaker and not _tiki_circuit_allows():
@@ -1563,7 +1563,7 @@ def _tiki_api_search_raw(
     if cache is not None:
         try:
             cache.put(cache_key, items, ttl=(86400.0 if items else 600.0))
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
     return items
 
@@ -1773,13 +1773,13 @@ def _fetch_tiki_product_detail(
                 cached = cache_obj.get(cache_key)
                 if isinstance(cached, dict) and cached:
                     return dict(cached)
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         data = _fetch_tiki_product_detail_uncached(product_id, timeout, None)
         if isinstance(data, dict) and data and cache_obj is not None:
             try:
                 cache_obj.put(cache_key, data, ttl=7.0 * 86400.0)
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         return data
 
@@ -1998,7 +1998,7 @@ def lookup_slims_web_match(
                 cached_sp = cache.get(sapo_cache_key)
                 if isinstance(cached_sp, list):
                     return list(cached_sp)
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         q_enc = urllib.parse.quote(eff_title)
         url = f"https://{domain}/search?type=product&q={q_enc}&view=json"
@@ -2041,7 +2041,7 @@ def lookup_slims_web_match(
         if cache is not None and get_fn is None:
             try:
                 cache.put(sapo_cache_key, out, ttl=(86400.0 if out else 600.0))
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         return out
 
@@ -2210,7 +2210,7 @@ def lookup_slims_web_match(
         if cache is not None and web_cache_key:
             try:
                 cache.put(web_cache_key, out, ttl=getattr(cache, "negative_ttl_sec", 900.0))
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         return out
 
@@ -2280,7 +2280,7 @@ def lookup_slims_web_match(
     if cache is not None and web_cache_key:
         try:
             cache.put(web_cache_key, out, ttl=getattr(cache, "positive_ttl_sec", 30.0 * 86400.0))
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
     return out
 
@@ -2550,12 +2550,12 @@ def enrich_book_dossier(
                 if ai.get("publish_year") and not dossier["publish_year"]:
                     try:
                         dossier["publish_year"] = int(ai["publish_year"])
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:1857)", __name__, exc_info=True)
                 if ai.get("page_count") and not dossier["page_count"]:
                     try:
                         dossier["page_count"] = int(ai["page_count"])
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:1862)", __name__, exc_info=True)
                 if ai.get("isbn") and not dossier["isbn"]:
                     dossier["isbn"] = str(ai["isbn"]).strip()
@@ -2960,7 +2960,7 @@ def vietnam_book_search(
                 cached_tk = cache_obj.get(tk_key)
                 if isinstance(cached_tk, list):
                     return list(cached_tk)
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         try:
             items = _tiki_api_search_raw(
@@ -2999,7 +2999,7 @@ def vietnam_book_search(
         if cache_obj is not None:
             try:
                 cache_obj.put(tk_key, res, ttl=(86400.0 if res else 600.0))
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         return res
 
@@ -3011,7 +3011,7 @@ def vietnam_book_search(
                 cached_gb = cache_obj.get(gb_key)
                 if isinstance(cached_gb, list):
                     return list(cached_gb)
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         try:
             r = _VN_SEARCH_SESSION.get(
@@ -3049,7 +3049,7 @@ def vietnam_book_search(
                                 gb_price_s = f"Giá tham khảo: {int(round(amt * 27000))}đ"
                             elif cur == "GBP" and amt > 0:
                                 gb_price_s = f"Giá tham khảo: {int(round(amt * 32000))}đ"
-                        except Exception:
+                        except (ValueError, TypeError):
                             pass
                     meta = " | ".join(
                         p
@@ -3071,7 +3071,7 @@ def vietnam_book_search(
         if cache_obj is not None:
             try:
                 cache_obj.put(gb_key, res, ttl=(7.0 * 86400.0 if res else 600.0))
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 pass
         return res
 
@@ -3278,7 +3278,7 @@ def vietnam_book_search(
         try:
             # Cache cả kết quả rỗng (negative cache) để tránh gọi lại mạng liên tục khi không tìm thấy
             cache_obj.put(cache_key, top_n, ttl=(30.0 * 86400.0 if top_n else 300.0))
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
     return top_n
 

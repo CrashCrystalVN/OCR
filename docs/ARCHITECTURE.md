@@ -14,18 +14,26 @@ src/booksort/
 │   ├── shelf_locator.py         # Định vị kệ sách
 │   └── debug_logger.py          # Ghi log lỗi có xoay vòng
 ├── library/
-│   ├── db.py                    # SQLite WAL Schema v6 + FTS5 + escape LIKE + giới hạn STATION_STATS
+│   ├── db.py                    # SQLite WAL Schema v6 + FTS5 + composition LibraryDB (799 dòng)
+│   ├── db_common.py             # Hằng số & helper dùng chung (163 dòng)
+│   ├── repos/                   # 5 repo: dkcb_repo, catalog_repo, scans_repo, loans_rfid_repo, sync_export_repo
 │   ├── standards.py             # DDC, BBK, AACR2, chuẩn hóa tên tác giả Việt Nam
 │   ├── digitization.py          # Biên mục SLiMS 37 trường & đối soát hóa đơn
 │   ├── slims_exporter.py        # Xuất SLiMS CSV/XLSX/MARC21
 │   ├── condition_compare.py     # Đối chứng hư hại mượn-trả (ORB + kiểm định homography)
 │   └── dkcb_utils.py            # Chuẩn hóa ĐKCB & ISBN
 ├── ocr/
-│   ├── core.py                  # Facade OCR, chuẩn hóa văn bản, Fast-Rule, LearnStore, VisualCoverBank (3.582 dòng)
+│   ├── core.py                  # Facade OCR, chuẩn hóa văn bản, Fast-Rule & re-export (2.235 dòng)
+│   ├── mode_rules.py            # Cấu hình Mode 1..6, môn học & định mức CSV (583 dòng)
+│   ├── learn_store.py           # Bộ nhớ tự học LearnStore, từ đồng nghĩa, MLClassifier (402 dòng)
+│   ├── cover_bank.py            # VisualCoverBank & CoverCNNClassifier (504 dòng)
 │   ├── roi_deskew.py            # Xử lý ảnh thuần OpenCV: ROI, scan zone, skew, orientation (756 dòng)
 │   └── inventory.py             # InventoryManager đồng bộ inventory.json (138 dòng)
 ├── vision/
-│   ├── gemini_vision.py         # Gemini/OpenRouter Vision, Hedged Racing, web enrich grounded
+│   ├── gemini_vision.py         # Config/secrets, prewarm, ROI, Gemini Vision & SLiMS extract (1.732 dòng)
+│   ├── openrouter_client.py     # OpenRouter Vision, Decisions API & cooldown fallback (1.015 dòng)
+│   ├── slims_web_enrich.py      # Làm giàu dữ liệu SLiMS grounded web search (1.012 dòng)
+│   ├── gemini_models.py         # Liệt kê & kiểm tra model Gemini khả dụng (215 dòng)
 │   ├── cloud_client.py          # CloudVisionClient + CircuitBreaker
 │   ├── slims_fast_extract.py    # Trích xuất tất định 0 gọi LLM từ snippet đã lọc
 │   ├── cover_index.py           # LocalCoverIndex CPU-only (dHash + ORB RANSAC)
@@ -57,15 +65,16 @@ src/booksort/
 │   ├── export_bp.py             # /api/export/{books,scans,inventory,loans,slims}.csv & *.xlsx
 │   └── blueprints/              # 9 blueprint theo miền: auth, pages, rfid, catalog, scans, inventory, loans, admin, slims
 ├── ui/
-│   ├── desktop_app.py           # Shell chính ModernBookSortApp (3.754 dòng, giảm từ 6.406 dòng)
+│   ├── desktop_app.py           # Shell chính ModernBookSortApp (2.024 dòng, giảm từ 6.406 dòng)
 │   ├── app_state.py             # AppState dataclass (hợp đồng state tường minh)
+│   ├── log_formatter.py         # Định dạng nhật ký tiếng Việt cho AI & ESP32 (359 dòng)
 │   ├── launcher.py              # Entrypoint `booksort-desktop` (--demo, --check-ocr)
 │   ├── widgets.py               # Widget adapter dùng chung
 │   ├── theme.py                 # Bảng màu Obsidian Rounded & hằng số kích thước
 │   ├── station_monitor.py       # Giám sát trạng thái trạm
 │   ├── statistics_window.py     # Cửa sổ thống kê
 │   ├── panels/                  # operate_panel, hardware_panel, ai_panel, inventory_panel, slims_panel
-│   └── controllers/             # slims_ctrl (luồng SLiMS async, render, lưu DB, xuất file)
+│   └── controllers/             # slims_ctrl, log_ctrl, mode_rules_ctrl, station_view_ctrl, cloud_settings_ctrl
 └── runtime/
     ├── process_manager.py       # DashboardProcessManager (tiến trình con Waitress)
     └── undo_restore.py          # Khôi phục bản gốc
@@ -75,9 +84,11 @@ src/booksort/
 
 | Module cũ | Trước | Sau | Đã tách thành |
 | :--- | ---: | ---: | :--- |
-| `dashboard_server.py` | `3.426` dòng | `1.492` dòng | `context.py` + `server.py` + **11 Blueprint** (`89` route bảo toàn 100%) |
-| `ui_modern.py` | `6.406` dòng | `3.754` dòng | `app_state.py` + `widgets.py` + **5 panel** + `slims_ctrl.py` |
-| `app_gui_ocr.py` | `4.414` dòng | `3.582` dòng | `roi_deskew.py` (`756`) + `inventory.py` (`138`) |
+| `dashboard_server.py` | `3.426` dòng | `1.491` dòng | `context.py` + `server.py` + **11 Blueprint** (`89` route bảo toàn 100%) |
+| `ui_modern.py` | `6.406` dòng | `2.024` dòng | `app_state.py` + `widgets.py` + `log_formatter.py` + **5 panel** + **5 controller** |
+| `app_gui_ocr.py` | `4.414` dòng | `2.235` dòng | `roi_deskew.py` + `inventory.py` + `mode_rules.py` + `learn_store.py` + `cover_bank.py` |
+| `library_db.py` | `4.012` dòng | `799` dòng | `db_common.py` + **5 repo** trong `library/repos/` |
+| `gemini_vision.py` | `3.817` dòng | `1.732` dòng | `openrouter_client.py` + `slims_web_enrich.py` + `gemini_models.py` |
 
 ## 3. Luồng AI phân tầng & Telemetry
 

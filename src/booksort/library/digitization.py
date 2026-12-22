@@ -914,7 +914,7 @@ def _load_slims_cover_cache_locked():
                 h = int(entry[0])
                 ts = float(entry[1])
                 info = entry[2]
-            except Exception:
+            except (ValueError, TypeError):
                 continue
             if not isinstance(info, dict) or not str(info.get("title") or "").strip():
                 continue
@@ -966,7 +966,7 @@ def clear_slims_cover_cache():
         if _SLIMS_COVER_CACHE_SAVE_TIMER is not None:
             try:
                 _SLIMS_COVER_CACHE_SAVE_TIMER.cancel()
-            except Exception:
+            except (AttributeError, RuntimeError):
                 pass
             _SLIMS_COVER_CACHE_SAVE_TIMER = None
         _SLIMS_COVER_CACHE_LOADED = True
