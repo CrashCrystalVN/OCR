@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 
 import cv2
 import requests
@@ -74,6 +75,7 @@ SECRET_CONFIG_KEYS = (
     "gemini_api_key",
     "openrouter_api_key",
     "google_books_api_key",
+    "serper_api_key",
     "drive_webhook_token",
     "admin_pin",
 )
@@ -81,6 +83,7 @@ _SECRET_ENV_MAP = {
     "gemini_api_key": "GEMINI_API_KEY",
     "openrouter_api_key": "OPENROUTER_API_KEY",
     "google_books_api_key": "GOOGLE_BOOKS_API_KEY",
+    "serper_api_key": "SERPER_API_KEY",
     "drive_webhook_token": "BOOKSORT_DRIVE_TOKEN",
     "admin_pin": "BOOKSORT_ADMIN_PIN",
 }
@@ -291,26 +294,6 @@ def save_app_config(config_path: str, updates: dict, allow_clear_secrets: bool =
 def _save_app_config_unlocked(config_path: str, updates: dict, allow_clear_secrets: bool = False) -> dict:
     """Gộp cấu hình, tách API key/PIN sang secrets.local.json để config.json không lưu bí mật dạng chữ thường."""
     path = config_path or core.CONFIG_FILE
-    merged = load_app_config(path)
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if isinstance(raw, dict):
-                # Giữ lại các secret đang có trong secrets.local.json nếu config.json đã được tách rỗng
-                prev_secrets = {sk: merged.get(sk, "") for sk in SECRET_CONFIG_KEYS}
-                raw.update(updates or {})
-                for sk in SECRET_CONFIG_KEYS:
-                    if sk not in (updates or {}) and not str(raw.get(sk) or "").strip() and prev_secrets.get(sk):
-                        raw[sk] = prev_secrets[sk]
-                merged = raw
-            else:
-                merged.update(updates or {})
-        except Exception:
-            merged.update(updates or {})
-    else:
-        merged.update(updates or {})
-
     sec_path = secrets_file_for_config(path)
     sec_data = {}
     if os.path.exists(sec_path):
@@ -321,6 +304,35 @@ def _save_app_config_unlocked(config_path: str, updates: dict, allow_clear_secre
                 sec_data.update(old_sec)
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:251)", __name__, exc_info=True)
+
+    # Chỉ đọc secrets từ đĩa (KHÔNG nạp từ biến môi trường os.environ để tránh ghi secret tạm xuống đĩa).
+    disk_secrets = {
+        sk: str(sec_data.get(sk) or "").strip()
+        for sk in SECRET_CONFIG_KEYS
+    }
+    merged = {}
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                for sk in SECRET_CONFIG_KEYS:
+                    if not disk_secrets.get(sk) and str(raw.get(sk) or "").strip():
+                        disk_secrets[sk] = str(raw.get(sk)).strip()
+                raw.update(updates or {})
+                for sk in SECRET_CONFIG_KEYS:
+                    if sk not in (updates or {}) and not str(raw.get(sk) or "").strip() and disk_secrets.get(sk):
+                        raw[sk] = disk_secrets[sk]
+                merged = raw
+            else:
+                merged = dict(disk_secrets)
+                merged.update(updates or {})
+        except Exception:
+            merged = dict(disk_secrets)
+            merged.update(updates or {})
+    else:
+        merged = dict(disk_secrets)
+        merged.update(updates or {})
 
     for sk in SECRET_CONFIG_KEYS:
         if sk in merged:
@@ -354,7 +366,7 @@ def prewarm_gemini_connection() -> None:
 
 
 def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> None:
-    """Mở sẵn kết nối HTTPS/TLS tới OpenRouter API và làm ấm endpoint (Decision 1 / Gemma 4 / Qwen 4) để lượt quét đầu không bị trễ."""
+    """Mở sẵn kết nối HTTPS/TLS tới OpenRouter API (chỉ gửi POST làm ấm trả phí khi prewarm_cloud_on_startup=True)."""
     try:
         _GEMINI_SESSION.head(OPENROUTER_MODELS_LIST_URL, timeout=4.0)
     except Exception:
@@ -362,12 +374,11 @@ def prewarm_openrouter_connection(api_key: str = "", model_name: str = "") -> No
     if str(os.environ.get("BOOKSORT_DISABLE_PREWARM") or "").strip() == "1":
         return
     try:
-        key = (api_key or "").strip()
-        mod = (model_name or "").strip()
-        if not key or not mod:
-            cfg = load_app_config()
-            key = key or str(cfg.get("openrouter_api_key") or "").strip()
-            mod = mod or str(cfg.get("openrouter_model") or "").strip()
+        cfg = load_app_config()
+        if not bool(cfg.get("prewarm_cloud_on_startup", False)):
+            return
+        key = (api_key or "").strip() or str(cfg.get("openrouter_api_key") or "").strip()
+        mod = (model_name or "").strip() or str(cfg.get("openrouter_model") or "").strip()
         keys = _split_api_keys(key)
         if not keys:
             return
@@ -812,7 +823,8 @@ def parse_gemini_response(raw_text: str, bins_dict: dict = None) -> dict:
     subject_val = str(data.get("mon_hoc") or "").strip()
     grade_val = str(data.get("lop") or "").strip()
     if not grade_val and title_val:
-        m_gr = re.search(r"\b(1[0-2]|[1-9])\b", title_val)
+        title_no_vol = re.sub(r"\bt[aậ]p\s*[123]\b", " ", title_val, flags=re.I)
+        m_gr = re.search(r"\b(1[0-2]|[1-9])\b", title_no_vol)
         if m_gr:
             grade_val = m_gr.group(1)
 
@@ -1369,6 +1381,7 @@ def _classify_with_fallback_impl(
     timeout_s: float,
     call_once_fn,
     fallback_pool=None,
+    default_bin: str = "PASS",
 ) -> dict:
     """Xoay vòng tự động qua bể model & bỏ qua tức thì model đang cooldown RPM (429/503/402/timeout)."""
     candidates = _build_candidate_models(primary_model, pool=fallback_pool)
@@ -1425,7 +1438,11 @@ def _classify_with_fallback_impl(
             if status == 503:
                 _mark_model_cooldown(k, cur_model, 90.0)
                 break
-            if status == 404 or status == 402:
+            if status in (401, 402):
+                # Lỗi khóa hoặc hết credit toàn tài khoản: ngắn mạch ngay để không đốt thêm request.
+                _mark_model_cooldown(k, cur_model, 300.0)
+                return last_res
+            if status == 404:
                 _mark_model_cooldown(k, cur_model, 300.0)
                 break
             if status == 400:
@@ -1443,7 +1460,7 @@ def _classify_with_fallback_impl(
     prov_lbl = "OpenRouter" if (fallback_pool is OPENROUTER_FALLBACK_POOL) else "Gemini"
     return {
         "ok": False,
-        "bin": "PASS",
+        "bin": default_bin,
         "title": "",
         "category": "",
         "subject": "",
@@ -1673,8 +1690,17 @@ def classify_image_with_openrouter_decision(
                 "crop": crop, "box": box, "t_api_ms": ms, "raw_response": json.dumps(rj, ensure_ascii=False)[:300],
             }
 
-        p_empty = float((ans.get("is_empty") or {}).get("noul") or 0.0)
-        p_book = float((ans.get("is_book") or {}).get("noul") or 0.0)
+        is_book_obj = ans.get("is_book")
+        if not isinstance(is_book_obj, dict) or "noul" not in is_book_obj or not isinstance(is_book_obj.get("noul"), (int, float)):
+            return {
+                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "confidence": 0.0, "via": "Decision thiếu is_book",
+                "error": "Thiếu trường khóa đầu ra bắt buộc: is_book.noul",
+                "crop": crop, "box": box, "t_api_ms": ms, "raw_response": json.dumps(ans, ensure_ascii=False)[:300],
+            }
+        is_empty_obj = ans.get("is_empty") if isinstance(ans.get("is_empty"), dict) else {}
+        p_empty = float(is_empty_obj.get("noul")) if isinstance(is_empty_obj.get("noul"), (int, float)) else 0.0
+        p_book = float(is_book_obj["noul"])
         # Khóa đầu ra theo từng mode: chỉ bắt buộc trường mà mode thực sự dùng.
         # Mode 1/4 chỉ cần grade; mode 2/5 cần subject; mode 6 cần cả hai; mode 3 cần route.
         required_dec_keys = []
@@ -1924,29 +1950,44 @@ def classify_image_with_openrouter(
         model = DEFAULT_MODE3_OPENROUTER_MODEL
     if _is_decision_model(model):
         last_dec = None
-        for dec_model in _decision_model_candidates(model):
-            dec_res = classify_image_with_openrouter_decision(
-                frame=frame,
-                api_key=key,
-                mode_key=mode_key,
-                custom_rules=custom_rules,
-                model_name=dec_model,
-                timeout=timeout,
-                roi_mode=roi_mode,
-                custom_roi=custom_roi,
-                default_bin=default_bin,
-                post_fn=post_fn,
-                scan_zone=scan_zone,
-                zone_frac=zone_frac,
-                subject_rules=subject_rules,
-                class_rules=class_rules,
-            )
-            if dec_res.get("ok"):
-                return dec_res
-            last_dec = dec_res
-        # Fallback an toàn sang Qwen 4 nếu toàn bộ Decision models (Jev/Decision-1) gặp lỗi
-        model = "qwen/qwen4-35b-a3b"
-        _ = last_dec
+        dec_keys = _split_api_keys(key)
+        for dk in (dec_keys or [key]):
+            for dec_model in _decision_model_candidates(model):
+                if _model_cooldown_remaining(dk, dec_model) > 0:
+                    continue
+                dec_res = classify_image_with_openrouter_decision(
+                    frame=frame,
+                    api_key=dk,
+                    mode_key=mode_key,
+                    custom_rules=custom_rules,
+                    model_name=dec_model,
+                    timeout=timeout,
+                    roi_mode=roi_mode,
+                    custom_roi=custom_roi,
+                    default_bin=default_bin,
+                    post_fn=post_fn,
+                    scan_zone=scan_zone,
+                    zone_frac=zone_frac,
+                    subject_rules=subject_rules,
+                    class_rules=class_rules,
+                )
+                if dec_res.get("ok"):
+                    _clear_model_cooldown(dk, dec_model)
+                    return dec_res
+                d_status = int(dec_res.get("status", 0) or 0)
+                if d_status in (401, 402):
+                    _mark_model_cooldown(dk, dec_model, 300.0)
+                    return dec_res
+                if d_status in (429, 503):
+                    _mark_model_cooldown(dk, dec_model, 60.0)
+                last_dec = dec_res
+        if last_dec is not None and not last_dec.get("ok"):
+            return last_dec
+        return {
+            "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+            "confidence": 0.0, "via": "Decision tạm nghỉ", "error": "Các Decision model đang trong thời gian chờ cooldown",
+            "crop": None, "box": None, "t_api_ms": 0, "raw_response": "",
+        }
     try:
         timeout_s = float(timeout)
         if not math.isfinite(timeout_s):
@@ -2395,7 +2436,7 @@ _SLIMS_EXTRACT_SYSTEM_PROMPT = (
     "Chú ý nhìn thật kỹ số lớp lớn trên bìa (10, 11, 12 — phân biệt rõ chữ số 0 và 2) và LUÔN ghi số lớp vào CẢ 'nhan_de' lẫn 'lop' (vd 'Giáo dục quốc phòng và an ninh 10'). "
     "KHÔNG tự rút gọn nhan đề và KHÔNG bịa thông tin không thấy trên ảnh.\n"
     "- 'gia_bia': CHỈ ghi số nguyên VNĐ (vd '24000') khi nhìn thấy RÕ con số giá tiền in trên ảnh; không thấy để \"\". Tuyệt đối KHÔNG đoán giá.\n"
-    "- 'nam_xb','lan_xb','chi_tiet_lan_xb','isbn','so_trang','kho_co_cm': điền khi thấy RÕ trên ảnh; riêng 'nam_xb' nếu không in nhưng biết chắc năm xuất bản của ấn bản đó có thể điền 4 chữ số, không chắc để \"\".\n"
+    "- 'nam_xb','lan_xb','chi_tiet_lan_xb','isbn','so_trang','kho_co_cm': CHỈ điền khi nhìn thấy RÕ in trên ảnh; không thấy để \"\". Tuyệt đối KHÔNG đoán từ trí nhớ.\n"
     "- 'noi_xb','ma_pl_ddc': điền nơi xuất bản (vd 'Hà Nội', 'TP. Hồ Chí Minh', 'New York') và mã phân loại DDC chuẩn (vd '510', '530', '004', '158', '895.922', '800', '959.7') phù hợp nội dung sách.\n"
     "- 'tac_gia_chinh': CHỈ ghi DUY NHẤT 1 tên người thấy RÕ trên ảnh (Tổng Chủ biên/Chủ biên/Tác giả, bỏ chức danh trong ngoặc); người khác ghi vào 'dong_tac_gia'.\n"
     "- 'tac_gia_goi_y': Nếu bìa trước SGK không in tác giả nhưng chắc chắn nhận diện ĐÚNG 100% cả tên sách, lớp và đúng chương trình (CT 2006 vs CT 2018), điền 1 tên Tổng Chủ biên; nếu không chắc chắn 100% thì ĐỂ TRỐNG \"\". TUYỆT ĐỐI không gán tác giả bộ Kết nối tri thức cho SGK chương trình cũ (2006).\n"
@@ -2427,8 +2468,10 @@ def extract_slims_metadata_with_openrouter(
     keys = _split_api_keys(api_key or "")
     if not keys:
         return {"ok": False, "fields": {}, "t_api_ms": 0, "via": "Thiếu OpenRouter Key", "error": "Chưa nhập OpenRouter API Key"}
-    key = keys[0]
     model = (model_name or DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
+    key = next((k for k in keys if _model_cooldown_remaining(k, model) <= 0), "")
+    if not key:
+        return {"ok": False, "fields": {}, "t_api_ms": 0, "via": "OpenRouter tạm nghỉ", "error": f"Model {model} đang cooldown"}
 
     if pre_encoded_jpeg:
         jpeg_bytes = pre_encoded_jpeg
@@ -2492,6 +2535,8 @@ def extract_slims_metadata_with_openrouter(
         ms = int((time.time() - t0) * 1000)
         status = int(getattr(resp, "status_code", 500) or 500)
         if status >= 400:
+            if status in (401, 402, 429, 503):
+                _mark_model_cooldown(key, model, 300.0 if status in (401, 402) else 60.0)
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": f"OpenRouter HTTP {status}", "error": f"HTTP {status}"}
         rj = resp.json()
         raw_text, ext_err = _extract_openrouter_text(rj)
@@ -2528,8 +2573,10 @@ def extract_slims_metadata_with_gemini(
     keys = _split_api_keys(api_key or "")
     if not keys:
         return {"ok": False, "fields": {}, "t_api_ms": 0, "via": "Thiếu Gemini Key", "error": "Chưa nhập Gemini API Key"}
-    key = keys[0]
     model = (model_name or DEFAULT_GEMINI_MODEL).strip().replace("models/", "") or DEFAULT_GEMINI_MODEL
+    key = next((k for k in keys if _model_cooldown_remaining(k, model) <= 0), "")
+    if not key:
+        return {"ok": False, "fields": {}, "t_api_ms": 0, "via": "Gemini tạm nghỉ", "error": f"Model {model} đang cooldown"}
 
     if pre_encoded_jpeg:
         jpeg_bytes = pre_encoded_jpeg
@@ -2567,10 +2614,12 @@ def extract_slims_metadata_with_gemini(
         gen_cfg["responseMimeType"] = "application/json"
     sender = post_fn or _GEMINI_SESSION.post
     try:
-        resp = sender(f"{url}?key={key}", json=payload, timeout=float(timeout or 25.0))
+        resp = sender(url, headers={"x-goog-api-key": key, "Content-Type": "application/json"}, json=payload, timeout=float(timeout or 25.0))
         ms = int((time.time() - t0) * 1000)
         status = int(getattr(resp, "status_code", 500) or 500)
         if status >= 400:
+            if status in (401, 402, 429, 503):
+                _mark_model_cooldown(key, model, 300.0 if status in (401, 402) else 60.0)
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": f"Gemini HTTP {status}", "error": f"HTTP {status}"}
         rj = resp.json()
         raw_text, ext_err = _extract_gemini_text(rj)
@@ -2615,7 +2664,7 @@ def extract_slims_metadata(
 ) -> dict:
     """Điều phối trích xuất SLiMS theo cloud_provider đang cấu hình và tự động dự phòng sang provider còn lại."""
     conf = cfg if isinstance(cfg, dict) else load_app_config()
-    provider = str(conf.get("cloud_provider") or "openrouter").strip().lower()
+    provider = str(conf.get("cloud_provider") or "gemini").strip().lower()
     or_key = str(conf.get("openrouter_api_key") or "").strip()
     raw_or_mod = str(conf.get("slims_openrouter_model") or conf.get("openrouter_model") or "").strip()
     if not raw_or_mod or "decision" in raw_or_mod.lower():
@@ -2623,30 +2672,21 @@ def extract_slims_metadata(
     else:
         or_mod = raw_or_mod
     gm_key = str(conf.get("gemini_api_key") or "").strip()
-    gm_mod = str(conf.get("gemini_model") or "").strip()
+    gm_mod = str(conf.get("gemini_model") or "").strip().replace("models/", "")
+    slims_gm_mod = str(conf.get("slims_gemini_model") or "").strip().replace("models/", "")
+    eff_gm_mod = slims_gm_mod or gm_mod or DEFAULT_GEMINI_MODEL
 
     attempts = []
-    # SLiMS ưu tiên slims_openrouter_model (mặc định google/gemini-3.1-flash-lite) khi có OpenRouter Key,
-    # trừ khi gemini_model đang cấu hình trực tiếp đúng dòng 3.1-flash-lite ở chế độ gemini.
-    prefer_slims_or = bool(or_key) and (
-        provider != "gemini"
-        or bool(conf.get("slims_openrouter_model"))
-        and "3.1-flash-lite" not in gm_mod.lower()
-    )
-    if prefer_slims_or:
-        attempts.append(("openrouter", or_key, or_mod))
-        if gm_key:
-            attempts.append(("gemini", gm_key, gm_mod))
-    elif provider == "gemini":
-        if gm_key:
-            attempts.append(("gemini", gm_key, gm_mod))
+    if conf.get("slims_force_openrouter") is True or provider != "gemini":
         if or_key:
             attempts.append(("openrouter", or_key, or_mod))
+        if gm_key:
+            attempts.append(("gemini", gm_key, eff_gm_mod))
     else:
+        if gm_key:
+            attempts.append(("gemini", gm_key, eff_gm_mod))
         if or_key:
             attempts.append(("openrouter", or_key, or_mod))
-        if gm_key:
-            attempts.append(("gemini", gm_key, gm_mod))
 
     fut_dec = None
     dec_pool = None
@@ -2673,45 +2713,127 @@ def extract_slims_metadata(
         except Exception:
             pre_jpeg = None
     try:
-        for kind, key, mod in attempts:
-            rem = deadline - time.monotonic()
-            if rem <= 0.35:
-                break
-            per_try_timeout = max(0.5, min(per_provider_cap, rem))
+        hedged_delay_s = float(conf.get("slims_hedged_delay_s", 2.2) or 0.0)
+        use_hedging = (
+            len(attempts) == 2
+            and not grounded_web
+            and not bool(conf.get("slims_disable_hedging"))
+            and hedged_delay_s > 0.0
+        )
+
+        def _invoke_attempt(item):
+            kind, key, mod = item
+            rem_loc = max(0.5, min(per_provider_cap, deadline - time.monotonic()))
             if kind == "gemini":
-                res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web, pre_encoded_jpeg=pre_jpeg)
-                if grounded_web and not res.get("ok"):
+                r = extract_slims_metadata_with_gemini(
+                    frame, api_key=key, model_name=mod, timeout=rem_loc,
+                    grounded_web=grounded_web, pre_encoded_jpeg=pre_jpeg,
+                )
+                if grounded_web and not r.get("ok"):
                     rem2 = deadline - time.monotonic()
                     if rem2 > 0.8:
-                        res = extract_slims_metadata_with_gemini(frame, api_key=key, model_name=mod, timeout=min(max(0.8, rem2 * 0.55), rem2, per_provider_cap), grounded_web=False, pre_encoded_jpeg=pre_jpeg)
-            else:
-                res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=per_try_timeout, grounded_web=grounded_web, pre_encoded_jpeg=pre_jpeg)
-                if grounded_web and not res.get("ok"):
-                    rem2 = deadline - time.monotonic()
-                    if rem2 > 0.8:
-                        res = extract_slims_metadata_with_openrouter(frame, api_key=key, model_name=mod, timeout=min(max(0.8, rem2 * 0.55), rem2, per_provider_cap), grounded_web=False, pre_encoded_jpeg=pre_jpeg)
-            if res.get("ok") and isinstance(res.get("fields"), dict):
-                if fut_dec is not None:
-                    try:
-                        dres = fut_dec.result(timeout=1.0)
-                        if isinstance(dres, dict) and dres.get("ok"):
-                            d_gr = str(dres.get("grade") or "").strip()
-                            d_conf = float(dres.get("confidence") or 0.0)
-                            if d_gr in ("10", "11", "12") and d_conf >= 0.92:
-                                flds = res["fields"]
-                                v_gr = str(flds.get("lop") or "").strip()
-                                v_title = str(flds.get("nhan_de") or "").strip()
-                                if v_gr != d_gr:
+                        r = extract_slims_metadata_with_gemini(
+                            frame, api_key=key, model_name=mod,
+                            timeout=min(max(0.8, rem2 * 0.55), rem2, per_provider_cap),
+                            grounded_web=False, pre_encoded_jpeg=pre_jpeg,
+                        )
+                return r
+            r = extract_slims_metadata_with_openrouter(
+                frame, api_key=key, model_name=mod, timeout=rem_loc,
+                grounded_web=grounded_web, pre_encoded_jpeg=pre_jpeg,
+            )
+            if grounded_web and not r.get("ok"):
+                rem2 = deadline - time.monotonic()
+                if rem2 > 0.8:
+                    r = extract_slims_metadata_with_openrouter(
+                        frame, api_key=key, model_name=mod,
+                        timeout=min(max(0.8, rem2 * 0.55), rem2, per_provider_cap),
+                        grounded_web=False, pre_encoded_jpeg=pre_jpeg,
+                    )
+            return r
+
+        def _post_verify(res: dict) -> dict:
+            if fut_dec is not None:
+                try:
+                    dres = fut_dec.result(timeout=1.0)
+                    if isinstance(dres, dict) and dres.get("ok"):
+                        d_gr = str(dres.get("grade") or "").strip()
+                        d_conf = float(dres.get("confidence") or 0.0)
+                        if d_gr in ("10", "11", "12") and d_conf >= 0.92:
+                            flds = res["fields"]
+                            v_gr = str(flds.get("lop") or "").strip()
+                            v_title = str(flds.get("nhan_de") or "").strip()
+                            if v_gr != d_gr:
+                                is_sgk_like = bool(flds.get("la_sgk")) or bool(
+                                    re.match(
+                                        r"^(toan|vat\s*l[iy]|hoa\s*hoc|sinh\s*hoc|ngu\s*van|lich\s*su|dia\s*l[iy]|tieng\s*anh|tin\s*hoc|cong\s*nghe|gdcd|giao\s*duc)",
+                                        core.normalize(v_title),
+                                    )
+                                )
+                                if is_sgk_like:
                                     flds["lop"] = d_gr
                                     if v_title:
                                         if re.search(r"\b(10|11|12)\b", v_title):
                                             flds["nhan_de"] = re.sub(r"\b(10|11|12)\b", d_gr, v_title, count=1)
                                         else:
                                             flds["nhan_de"] = f"{v_title} {d_gr}".strip()
-                    except Exception:
-                        _LOG.debug("Bỏ qua lỗi (%s:2355)", __name__, exc_info=True)
-                return res
-            last_res = res
+                except Exception:
+                    _LOG.debug("Bỏ qua lỗi (%s:2355)", __name__, exc_info=True)
+            return res
+
+        if use_hedging:
+            from concurrent.futures import FIRST_COMPLETED, wait as _cf_wait
+            hp = ThreadPoolExecutor(max_workers=2)
+            try:
+                f0 = hp.submit(_invoke_attempt, attempts[0])
+                wait_s = max(0.05, min(hedged_delay_s, max(0.1, deadline - time.monotonic())))
+                done, _ = _cf_wait({f0}, timeout=wait_s)
+                if f0 in done:
+                    try:
+                        r0 = f0.result()
+                    except Exception as exc:
+                        r0 = {"ok": False, "fields": {}, "error": str(exc)}
+                    if r0.get("ok") and isinstance(r0.get("fields"), dict):
+                        return _post_verify(r0)
+                    last_res = r0
+                    # Primary failed early -> run backup immediately
+                    if (deadline - time.monotonic()) > 0.35:
+                        f1 = hp.submit(_invoke_attempt, attempts[1])
+                        try:
+                            r1 = f1.result(timeout=max(0.5, deadline - time.monotonic()))
+                        except Exception as exc:
+                            r1 = {"ok": False, "fields": {}, "error": str(exc)}
+                        if r1.get("ok") and isinstance(r1.get("fields"), dict):
+                            return _post_verify(r1)
+                        last_res = r1
+                else:
+                    # Primary still running past hedged_delay_s -> fire backup in parallel!
+                    f1 = hp.submit(_invoke_attempt, attempts[1])
+                    pending = {f0, f1}
+                    while pending and (deadline - time.monotonic()) > 0.05:
+                        rem_w = max(0.05, deadline - time.monotonic())
+                        done_now, pending = _cf_wait(pending, timeout=rem_w, return_when=FIRST_COMPLETED)
+                        if not done_now:
+                            break
+                        for df in done_now:
+                            try:
+                                rd = df.result()
+                            except Exception as exc:
+                                rd = {"ok": False, "fields": {}, "error": str(exc)}
+                            if rd.get("ok") and isinstance(rd.get("fields"), dict):
+                                return _post_verify(rd)
+                            last_res = rd
+            finally:
+                hp.shutdown(wait=False)
+        else:
+            for item in attempts:
+                rem = deadline - time.monotonic()
+                if rem <= 0.35:
+                    break
+                res = _invoke_attempt(item)
+                if res.get("ok") and isinstance(res.get("fields"), dict):
+                    return _post_verify(res)
+                last_res = res
     finally:
         if dec_pool is not None:
             dec_pool.shutdown(wait=False)
@@ -2719,19 +2841,506 @@ def extract_slims_metadata(
 
 
 _SLIMS_WEB_ENRICH_PROMPT = (
-    "Chuyên viên biên mục thư viện SLiMS. Bạn được cung cấp ảnh bìa cuốn sách và các thông tin ban đầu đã đọc được.\n"
-    "Hãy TRA CỨU WEB để tìm ĐÚNG cuốn sách và ĐÚNG ấn bản có bìa giống ảnh này (phân biệt rõ SGK Chương trình GDPT 2018 vs sách cũ, Tập 1 vs Tập 2, SGK vs Sách bài tập).\n"
-    "Từ kết quả tìm kiếm thực tế, hãy nội suy và điền đầy đủ các trường còn thiếu (đặc biệt 'tac_gia_chinh', 'dong_tac_gia', 'nha_xb', 'noi_xb', 'nam_xb', 'so_trang', 'kho_co_cm', 'gia_bia', 'isbn', 'ma_pl_ddc').\n"
-    "Quy tắc:\n"
-    "- NẾU thông tin đầu vào ghi 'Chương trình: ct2006' (SGK chương trình cũ trước 2022) hoặc bìa là ấn bản cũ trước tái bản: CHỈ tìm đúng ấn bản cũ đó (TUYỆT ĐỐI KHÔNG lấy tác giả, năm XB hay giá bìa của bộ Kết nối tri thức / Chân trời sáng tạo / Cánh diều hoặc bản tái bản mới).\n"
-    "- 'tac_gia_chinh': CHỈ ghi 1 tên người (Tổng Chủ biên/Chủ biên/Tác giả đầu tiên, không kèm học hàm/chức danh).\n"
-    "- 'dong_tac_gia': các đồng tác giả/chủ biên khác cách nhau bởi dấu phẩy.\n"
-    "- 'so_trang': chỉ ghi số trang (vd '240'); 'kho_co_cm': khổ sách theo cm (vd '14 x 20.5 cm', nếu nguồn ghi inch như '5.5 x 8.5 in' hãy quy đổi sang cm x 2.54); 'isbn': ưu tiên 13 chữ số (hoặc 10 chữ số) từ snippet/ấn bản chuẩn, tuyệt đối không bịa sai chữ số kiểm tra.\n"
-    "- 'gia_bia': ghi số nguyên VNĐ (vd '16200' hoặc '135000') từ giá bìa/giá tham khảo trên snippet (nếu nguồn ghi USD/EUR/GBP thì quy đổi sang VNĐ); riêng sách 'ct2006' tuyệt đối KHÔNG lấy giá của bản tái bản CT 2018 mới.\n"
+    "Chuyên viên biên mục thư viện SLiMS. Bạn được cung cấp ảnh bìa cuốn sách, thông tin đã đọc từ bìa và 'Kết quả tìm kiếm web'.\n"
+    "CHỈ trích xuất các trường có căn cứ rõ ràng từ 'Kết quả tìm kiếm web' hoặc nhìn thấy trực tiếp trên ảnh bìa. "
+    "TUYỆT ĐỐI KHÔNG nội suy từ trí nhớ, KHÔNG đoán, KHÔNG tự bịa bất kỳ thông tin nào; trường nào không có trong kết quả tìm kiếm hoặc trên bìa thì để chuỗi rỗng \"\".\n"
+    "Quy tắc bắt buộc:\n"
+    "- NẾU thông tin đầu vào ghi 'Chương trình: ct2006' (SGK chương trình cũ trước 2022) hoặc bìa là ấn bản cũ trước tái bản: CHỈ lấy thông tin đúng ấn bản cũ đó (TUYỆT ĐỐI KHÔNG lấy tác giả, năm XB hay giá bìa của bộ Kết nối tri thức / Chân trời sáng tạo / Cánh diều hoặc bản tái bản mới).\n"
+    "- 'tac_gia_chinh': CHỈ ghi 1 tên người có mặt trong snippet hoặc trên bìa (không kèm học hàm/chức danh).\n"
+    "- 'dong_tac_gia': các đồng tác giả/chủ biên khác có mặt trong snippet hoặc trên bìa, cách nhau bởi dấu phẩy (không lặp lại tác giả chính).\n"
+    "- 'so_trang': chỉ ghi số trang có trong snippet (vd '240'); 'kho_co_cm': khổ sách theo cm có trong snippet (vd '14 x 20.5 cm'); 'isbn': chỉ ghi ISBN-13 có trong snippet hoặc trên bìa, tuyệt đối không bịa.\n"
+    "- 'gia_bia': ghi số nguyên VNĐ của ĐÚNG 1 cuốn sách lẻ (vd '16200') từ snippet có ghi giá rõ ràng; TUYỆT ĐỐI KHÔNG lấy giá của combo / bộ nhiều cuốn / trọn bộ; riêng sách 'ct2006' tuyệt đối KHÔNG lấy giá bản tái bản CT 2018 mới.\n"
+    "- 'nguon_tra_cuu': sao chép NGUYÊN VĂN 1 URL có thật từ 'Kết quả tìm kiếm web' ở trên; nếu không có URL nào trong kết quả tìm kiếm thì để \"\".\n"
     "- Chỉ trả về đúng 1 JSON:\n"
     '{"tac_gia_chinh":"","dong_tac_gia":"","dich_gia":"","nha_xb":"","noi_xb":"","nam_xb":"",'
     '"so_trang":"","kho_co_cm":"","gia_bia":"","isbn":"","ma_pl_ddc":"","nguon_tra_cuu":""}'
 )
+
+_SLIMS_WEB_ENRICH_KEYS = (
+    "tac_gia_chinh",
+    "dong_tac_gia",
+    "dich_gia",
+    "nha_xb",
+    "noi_xb",
+    "nam_xb",
+    "so_trang",
+    "kho_co_cm",
+    "gia_bia",
+    "isbn",
+    "ma_pl_ddc",
+    "nguon_tra_cuu",
+)
+_SEARCH_ENGINE_URL_RE = re.compile(
+    r"(?:google\.[^/]+/search|bing\.com/search|duckduckgo\.com|yahoo\.com/search|search\?q=)",
+    re.IGNORECASE,
+)
+_CT2018_SERIES_MARKERS = ("ket noi tri thuc", "chan troi sang tao", "canh dieu", "global success", "ct 2018", "gdpt 2018")
+_SERIES_ALIAS_MAP = (
+    ("ket noi tri thuc", ("ket noi tri thuc", "kntt")),
+    ("chan troi sang tao", ("chan troi sang tao", "ctst")),
+    ("canh dieu", ("canh dieu",)),
+    ("cung hoc de phat trien", ("cung hoc de phat trien",)),
+    ("vi su binh dang", ("vi su binh dang",)),
+    ("global success", ("global success",)),
+)
+_PRICE_EXPLICIT_LABEL_RE = re.compile(
+    r"(?:gi[aá]\s*(?:b[iì]a|ni[eê]m\s*y[eế]t|g[oố]c|b[aá]n)|price)\s*[:：]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,7})(?!\d)",
+    re.IGNORECASE,
+)
+_PRICE_PREFIX_RE = re.compile(
+    r"(?:gi[aá](?:\s*b[iì]a|\s*tham\s*kh[aả]o|\s*b[aá]n)?|price)\s*[:：]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,7})(?!\d)",
+    re.IGNORECASE,
+)
+_PRICE_SUFFIX_RE = re.compile(
+    r"(?<![\d.-])(\d{1,3}(?:[.,]\d{3})+|\d{4,7})\s*(?:đ|vnđ|vnd|₫)(?![a-zA-ZÀ-ỹĐđ])",
+    re.IGNORECASE,
+)
+_PRICE_GROUPED_D_RE = re.compile(
+    r"(?<![\d.-])(\d{1,3}(?:[.,]\d{3})+)\s*d(?![a-zA-ZÀ-ỹĐđ])",
+    re.IGNORECASE,
+)
+_NON_BOOK_PRICE_CTX_RE = re.compile(
+    r"(?:mien\s*phi\s*ship|free\s*ship|freeship|phi\s*ship|van\s*chuyen|giao\s*hang|"
+    r"don\s*(?:hang\s*)?tu|giam\s*(?:ngay|them|toi\s*da|den)?|voucher|ma\s*giam|"
+    r"hoan\s*tien|tiet\s*kiem|khuyen\s*mai|uu\s*dai|chi\s*tu)\s*[:：]?\s*$",
+    re.IGNORECASE,
+)
+_EXPLICIT_PRICE_BEFORE_RE = re.compile(
+    r"(?:gia\s*bia|gia\s*niem\s*yet|gia\s*goc|gia\s*ban|price)\s*[:：]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_non_book_price_context(text: str, match_start: int) -> bool:
+    prefix_raw = str(text[max(0, match_start - 48) : match_start] or "").strip().lower().replace("đ", "d")
+    prefix_n = "".join(
+        ch for ch in unicodedata.normalize("NFD", prefix_raw) if unicodedata.category(ch) != "Mn"
+    )
+    prefix_n = re.sub(r"\s+", " ", prefix_n).strip()
+    if not prefix_n:
+        return False
+    if _EXPLICIT_PRICE_BEFORE_RE.search(prefix_n):
+        return False
+    return bool(_NON_BOOK_PRICE_CTX_RE.search(prefix_n))
+
+
+def _snippet_confirms_series_for_isbn(sn: dict, comb_n: str, q_series: str, init_author: str, bl=None) -> bool:
+    if not q_series:
+        return True
+    if str(sn.get("source") or "").strip() == "PPDVN-Verified":
+        return True
+    c_series = _detect_series_key(comb_n)
+    if c_series:
+        return c_series == q_series
+    if bl is not None:
+        auth_n = re.sub(r"[^a-z0-9]+", " ", bl._norm(init_author)).strip()
+    else:
+        auth_n = re.sub(r"[^a-z0-9]+", " ", str(init_author or "").lower()).strip()
+    if auth_n and len(auth_n.split()) >= 2:
+        comb_sp = re.sub(r"[^a-z0-9]+", " ", comb_n).strip()
+        if re.search(rf"(?<![a-z0-9]){re.escape(auth_n)}(?![a-z0-9])", comb_sp):
+            return True
+    return False
+
+
+def _valid_isbn13_chk(digs: str) -> bool:
+    if len(digs) != 13 or not digs.isdigit() or not digs.startswith(("978", "979")):
+        return False
+    if digs == "9786040000000" or "000000" in digs:
+        return False
+    s = sum(int(d) * (1 if idx % 2 == 0 else 3) for idx, d in enumerate(digs[:12]))
+    return ((10 - (s % 10)) % 10) == int(digs[12])
+
+
+def _isbn_matches_publisher(isbn_digits: str, publisher: str) -> bool:
+    digs = re.sub(r"[^0-9]", "", str(isbn_digits or ""))
+    if len(digs) != 13:
+        return True
+    pub_raw = str(publisher or "").strip().lower().replace("đ", "d")
+    pub_norm = "".join(
+        ch for ch in unicodedata.normalize("NFD", pub_raw) if unicodedata.category(ch) != "Mn"
+    )
+    pub_norm = re.sub(r"\s+", " ", pub_norm).strip()
+    if digs.startswith("978128") and not any(
+        tok in pub_norm for tok in ("ebook", "e-book", "proquest", "ebrary", "myilibrary")
+    ):
+        return False
+    if not pub_norm or not digs.startswith("978604"):
+        return True
+    if "giao duc" in pub_norm:
+        return digs.startswith("9786040")
+    if "kim dong" in pub_norm:
+        return digs.startswith("9786042")
+    if "nxb tre" in pub_norm or "nha xuat ban tre" in pub_norm:
+        return digs.startswith("9786041")
+    if "van hoc" in pub_norm and digs.startswith(("9786040", "9786041", "9786042")):
+        return False
+    return True
+
+
+def _parse_price_vnd_safe(val) -> int:
+    if val is None or isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        v = int(round(val))
+        return v if 1000 <= v <= 5000000 else 0
+    s = str(val).strip()
+    if not s:
+        return 0
+    s = re.sub(r"[.,]\d{1,2}(?=\s*(?:đ|vnđ|vnd|₫)?$)", "", s, flags=re.IGNORECASE)
+    digits = re.sub(r"[^\d]", "", s)
+    if not digits:
+        return 0
+    v = int(digits)
+    return v if 1000 <= v <= 5000000 else 0
+
+
+def _detect_series_key(norm_txt: str) -> str:
+    if not norm_txt:
+        return ""
+    for canon, aliases in _SERIES_ALIAS_MAP:
+        for al in aliases:
+            if len(al) <= 4:
+                if re.search(rf"\b{re.escape(al)}\b", norm_txt):
+                    return canon
+            elif al in norm_txt:
+                return canon
+    return ""
+
+
+def _filter_grounded_snippets(snippets_list: list[dict], init: dict, bl=None) -> list[dict]:
+    if not snippets_list:
+        return []
+    if bl is None:
+        import book_lookup as bl
+
+    init_d = init if isinstance(init, dict) else {}
+    init_title_raw = str(init_d.get("title") or "").strip()
+    init_title_n = bl._norm(init_title_raw)
+    init_title_base_raw = re.sub(r"\([^)]*\)", " ", init_title_raw).strip()
+    init_title_base_n = bl._norm(init_title_base_raw) or init_title_n
+    init_toks = [t for t in init_title_base_n.split() if len(t) >= 2 or t.isdigit()]
+    init_tok_set = set(init_toks)
+    init_curr = str(init_d.get("chuong_trinh") or "").strip().lower()
+    init_series_n = bl._norm(str(init_d.get("bo_sach") or ""))
+    q_series = _detect_series_key(init_series_n) or _detect_series_key(init_title_n)
+    init_is_bundle = bool(bl._VN_BUNDLE_RE.search(init_title_n))
+
+    kept: list[dict] = []
+    for sn in snippets_list:
+        if not isinstance(sn, dict):
+            continue
+        link = str(sn.get("link") or "").strip()
+        if link and _SEARCH_ENGINE_URL_RE.search(link):
+            continue
+        sn_src = str(sn.get("source") or "").strip()
+        cand_title = str(sn.get("title") or "").strip()
+        cand_snip = str(sn.get("snippet") or "").strip()
+        cand_title_n = bl._norm(cand_title)
+        cand_title_base_n = bl._norm(re.sub(r"\([^)]*\)", " ", cand_title)) or cand_title_n
+        comb_n = bl._norm(f"{cand_title} {cand_snip}")
+        if not comb_n:
+            continue
+        if bl._VN_BUNDLE_RE.search(comb_n) and not init_is_bundle:
+            continue
+        if init_title_n and cand_title_n and bl._has_book_match_conflict(init_title_n, cand_title_n):
+            continue
+        if init_title_base_n and cand_title_n and bl._has_book_match_conflict(init_title_base_n, cand_title_n):
+            continue
+        c_series = _detect_series_key(comb_n)
+        if init_curr == "ct2006" and (bool(c_series) or any(mk in comb_n for mk in _CT2018_SERIES_MARKERS) or re.search(r"\b(?:kntt|ctst)\b", comb_n)):
+            continue
+        if init_curr == "ct2018" and re.search(r"\b(199\d|200\d|201[0-7])\b", comb_n) and "2018" not in comb_n and not c_series and not any(mk in comb_n for mk in _CT2018_SERIES_MARKERS):
+            continue
+        if q_series and c_series and c_series != q_series:
+            continue
+        if sn_src != "PPDVN-Verified" and init_toks and cand_title_n:
+            cand_toks_list = [t for t in cand_title_base_n.split() if len(t) >= 2 or t.isdigit()]
+            cand_tok_set = set(cand_toks_list)
+            init_cov = sum(1 for t in init_toks if t in cand_tok_set) / len(init_toks)
+            cand_cov = (sum(1 for t in cand_toks_list if t in init_tok_set) / len(cand_toks_list)) if cand_toks_list else 0.0
+            if init_cov < 0.60 and not (len(cand_toks_list) >= 2 and cand_cov >= 0.60):
+                continue
+        kept.append(sn)
+    return kept
+
+
+def _sanitize_web_enrich_fields(
+    data: dict,
+    snippets: list[dict] | None,
+    init: dict | None,
+    used_live_search: bool = False,
+    fallback_isbn: str = "",
+) -> dict:
+    import book_lookup as _bl
+
+    raw_d = data if isinstance(data, dict) else {}
+    init_d = init if isinstance(init, dict) else {}
+    sn_list = [s for s in (snippets or []) if isinstance(s, dict)]
+
+    def _norm_author_entry(val: str, hint: str = "") -> str:
+        s = " ".join(str(val or "").split()).strip()
+        if not s:
+            return ""
+        s = re.sub(r"\([^)]*\)", "", s).strip(" ,;.-:")
+        if not s:
+            return ""
+        try:
+            import library_standards as _ls
+            return _ls.normalize_vn_author_name(s, hint_author=hint)
+        except ImportError:
+            return s
+
+    out = {k: str(raw_d.get(k) or "").strip() for k in _SLIMS_WEB_ENRICH_KEYS}
+    init_author = str(init_d.get("author") or "").strip()
+    init_curr = str(init_d.get("chuong_trinh") or "").strip().lower()
+    is_single_tb = (
+        init_d.get("la_sgk") is not False
+        and (
+            init_d.get("la_sgk") is True
+            or init_curr in ("ct2006", "ct2018")
+            or bool(str(init_d.get("bo_sach") or "").strip())
+        )
+    )
+
+    # Luôn chuẩn hóa & kiểm tra định dạng / ngưỡng an toàn (kể cả khi used_live_search=True)
+    if out["nguon_tra_cuu"]:
+        u = out["nguon_tra_cuu"]
+        if _SEARCH_ENGINE_URL_RE.search(u) or not u.lower().startswith(("http://", "https://")):
+            out["nguon_tra_cuu"] = ""
+
+    if out["isbn"]:
+        digs = re.sub(r"[^0-9X]", "", out["isbn"].upper())
+        isbn_pub = str(init_d.get("publisher") or out.get("nha_xb") or "")
+        out["isbn"] = digs if (_valid_isbn13_chk(digs) and _isbn_matches_publisher(digs, isbn_pub)) else ""
+
+    if out["ma_pl_ddc"]:
+        if not re.fullmatch(r"\d{3}(?:\.\d+)?", out["ma_pl_ddc"]):
+            out["ma_pl_ddc"] = ""
+
+    if out["gia_bia"]:
+        p_int = _parse_price_vnd_safe(out["gia_bia"])
+        if p_int <= 0 or (is_single_tb and p_int > 50000):
+            out["gia_bia"] = ""
+        else:
+            out["gia_bia"] = str(p_int)
+
+    if out["nam_xb"]:
+        m_y = re.search(r"\b(19\d{2}|20\d{2})\b", out["nam_xb"])
+        if not m_y:
+            out["nam_xb"] = ""
+        else:
+            yi = int(m_y.group(1))
+            if init_curr == "ct2006" and not (2006 <= yi <= 2023):
+                out["nam_xb"] = ""
+            elif init_curr == "ct2018" and not (2020 <= yi <= 2030):
+                out["nam_xb"] = ""
+            else:
+                out["nam_xb"] = str(yi)
+
+    if out["so_trang"]:
+        m_pg = re.search(r"\b(\d{1,5})\b", out["so_trang"])
+        if not m_pg or not (1 <= int(m_pg.group(1)) <= 5000):
+            out["so_trang"] = ""
+        else:
+            out["so_trang"] = m_pg.group(1)
+
+    if used_live_search:
+        if out["tac_gia_chinh"]:
+            out["tac_gia_chinh"] = _norm_author_entry(out["tac_gia_chinh"], hint=init_author)
+        if out["dong_tac_gia"]:
+            seen_co: set[str] = set()
+            for excl in (out["tac_gia_chinh"], init_author):
+                en = _bl._norm(excl)
+                if en:
+                    seen_co.add(en)
+            kept_co: list[str] = []
+            for part in re.split(r"[,;]+", out["dong_tac_gia"]):
+                na = _norm_author_entry(part, hint=init_author)
+                nan = _bl._norm(na)
+                if na and nan and nan not in seen_co:
+                    seen_co.add(nan)
+                    kept_co.append(na)
+            out["dong_tac_gia"] = ", ".join(kept_co)
+        return out
+
+    # Chế độ grounded snippets (used_live_search=False): mọi trường phải có căn cứ từ snippets hoặc init
+    raw_sn_parts: list[str] = []
+    snippet_links: set[str] = set()
+    labeled_prices: set[int] = set()
+    explicit_prices: set[int] = set()
+    series_confirmed_isbn_parts: list[str] = []
+    extra_author_phrases: list[str] = []
+    init_title_n = _bl._norm(str(init_d.get("title") or ""))
+    init_series_n = _bl._norm(str(init_d.get("bo_sach") or ""))
+    q_series = _detect_series_key(init_series_n) or _detect_series_key(init_title_n)
+    init_is_bundle = bool(_bl._VN_BUNDLE_RE.search(init_title_n))
+
+    for sn in sn_list:
+        s_title = str(sn.get("title") or "").strip()
+        s_body = str(sn.get("snippet") or "").strip()
+        s_src = str(sn.get("source") or "").strip()
+        s_link = str(sn.get("link") or "").strip()
+        if s_link:
+            snippet_links.add(s_link)
+        raw_sn_parts.append(f"{s_title} {s_body} {s_src}")
+
+        comb_sn_n = _bl._norm(f"{s_title} {s_body}")
+        if _snippet_confirms_series_for_isbn(sn, comb_sn_n, q_series, init_author, _bl):
+            series_confirmed_isbn_parts.append(f"{s_title} {s_body}")
+        if not (_bl._VN_BUNDLE_RE.search(comb_sn_n) and not init_is_bundle):
+            raw_sn_txt = f"{s_title} {s_body}"
+            for rx, is_exp in (
+                (_PRICE_EXPLICIT_LABEL_RE, True),
+                (_PRICE_PREFIX_RE, False),
+                (_PRICE_SUFFIX_RE, False),
+                (_PRICE_GROUPED_D_RE, False),
+            ):
+                for m_p in rx.finditer(raw_sn_txt):
+                    if _is_non_book_price_context(raw_sn_txt, m_p.start()):
+                        continue
+                    pv = _parse_price_vnd_safe(m_p.group(1))
+                    if pv > 0:
+                        labeled_prices.add(pv)
+                        if is_exp:
+                            explicit_prices.add(pv)
+            for pv_raw in (sn.get("price"), (sn.get("detail") or {}).get("price_vnd") if isinstance(sn.get("detail"), dict) else None):
+                pv = _parse_price_vnd_safe(pv_raw)
+                if pv > 0:
+                    labeled_prices.add(pv)
+                    explicit_prices.add(pv)
+
+        for m_au in re.finditer(r"(?:Tác giả|Đồng tác giả|Chủ biên|Dịch giả)\s*[:：]\s*([^|\n]+)", s_body, flags=re.IGNORECASE):
+            seg = m_au.group(1).strip()
+            na_seg = _norm_author_entry(seg, hint=init_author)
+            if na_seg:
+                extra_author_phrases.append(na_seg)
+            for sub in re.split(r"[;]+", seg):
+                na_sub = _norm_author_entry(sub, hint=init_author)
+                if na_sub:
+                    extra_author_phrases.append(na_sub)
+
+    raw_init_parts = [
+        str(init_d.get(k) or "").strip()
+        for k in ("title", "author", "dong_tac_gia", "publisher", "bo_sach", "isbn", "publish_year", "page_count", "size_cm")
+    ]
+    raw_corpus = " | ".join(p for p in (raw_sn_parts + raw_init_parts) if p)
+    norm_corpus = _bl._norm(raw_corpus)
+    norm_corpus_sp = re.sub(r"[^a-z0-9]+", " ", norm_corpus).strip()
+    author_corpus_sp = re.sub(
+        r"[^a-z0-9]+",
+        " ",
+        _bl._norm(raw_corpus + " " + " ".join(extra_author_phrases)),
+    ).strip()
+    digit_corpus = re.sub(r"(?<=\d)[-\s]+(?=\d)", "", f"{raw_corpus} {fallback_isbn}")
+    isbn_digit_corpus = (
+        re.sub(
+            r"(?<=\d)[-\s]+(?=\d)",
+            "",
+            " | ".join(series_confirmed_isbn_parts + [str(init_d.get("isbn") or ""), fallback_isbn]),
+        )
+        if q_series
+        else digit_corpus
+    )
+
+    def _phrase_grounded(val: str, corpus_sp: str, min_tokens: int = 2) -> bool:
+        vn = re.sub(r"[^a-z0-9]+", " ", _bl._norm(val)).strip()
+        if not vn or len(vn.split()) < min_tokens:
+            return False
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(vn)}(?![a-z0-9])", corpus_sp))
+
+    # 1. nguon_tra_cuu
+    if out["nguon_tra_cuu"] and out["nguon_tra_cuu"] not in snippet_links:
+        out["nguon_tra_cuu"] = ""
+
+    # 2. isbn
+    if out["isbn"]:
+        digs = out["isbn"]
+        if not re.search(rf"(?<!\d){re.escape(digs)}(?!\d)", isbn_digit_corpus):
+            out["isbn"] = ""
+
+    # 3. gia_bia
+    if out["gia_bia"]:
+        p_int = int(out["gia_bia"])
+        if p_int not in labeled_prices:
+            out["gia_bia"] = ""
+        elif is_single_tb and p_int > 32000 and p_int not in explicit_prices:
+            out["gia_bia"] = ""
+
+    # 4. tac_gia_chinh & dong_tac_gia & dich_gia
+    if out["tac_gia_chinh"]:
+        cand_a = _norm_author_entry(out["tac_gia_chinh"], hint=init_author)
+        if _phrase_grounded(cand_a, author_corpus_sp, min_tokens=2):
+            out["tac_gia_chinh"] = cand_a
+        else:
+            out["tac_gia_chinh"] = ""
+
+    if out["dong_tac_gia"]:
+        seen_co_g: set[str] = set()
+        for excl in (out["tac_gia_chinh"], init_author):
+            en = _bl._norm(excl)
+            if en:
+                seen_co_g.add(en)
+        kept_co_g: list[str] = []
+        for part in re.split(r"[,;]+", out["dong_tac_gia"]):
+            na = _norm_author_entry(part, hint=init_author)
+            nan = _bl._norm(na)
+            if na and nan and nan not in seen_co_g and _phrase_grounded(na, author_corpus_sp, min_tokens=2):
+                seen_co_g.add(nan)
+                kept_co_g.append(na)
+        out["dong_tac_gia"] = ", ".join(kept_co_g)
+
+    if out["dich_gia"]:
+        kept_tr: list[str] = []
+        seen_tr: set[str] = set()
+        for part in re.split(r"[,;]+", out["dich_gia"]):
+            na = _norm_author_entry(part)
+            nan = _bl._norm(na)
+            if na and nan and nan not in seen_tr and _phrase_grounded(na, author_corpus_sp, min_tokens=2):
+                seen_tr.add(nan)
+                kept_tr.append(na)
+        out["dich_gia"] = ", ".join(kept_tr)
+
+    # 5. so_trang, nam_xb, kho_co_cm, ma_pl_ddc
+    if out["so_trang"]:
+        pg = out["so_trang"]
+        if not re.search(rf"(?<!\d){re.escape(pg)}(?!\d)", raw_corpus):
+            out["so_trang"] = ""
+
+    if out["nam_xb"]:
+        yr = out["nam_xb"]
+        if not re.search(rf"(?<!\d){re.escape(yr)}(?!\d)", raw_corpus):
+            out["nam_xb"] = ""
+
+    if out["kho_co_cm"]:
+        nums = re.findall(r"\d+(?:[.,]\d+)?", out["kho_co_cm"])
+        corpus_dot = raw_corpus.replace(",", ".")
+        if not nums or not all(
+            re.search(rf"(?<![\d.]){re.escape(n.replace(',', '.'))}(?![\d.])", corpus_dot)
+            for n in nums
+        ):
+            out["kho_co_cm"] = ""
+
+    if out["ma_pl_ddc"]:
+        ddc = out["ma_pl_ddc"]
+        if not re.search(rf"(?<![\d.]){re.escape(ddc)}(?![\d.])", raw_corpus):
+            out["ma_pl_ddc"] = ""
+
+    # 6. nha_xb & noi_xb
+    if out["nha_xb"]:
+        nx_n = re.sub(r"[^a-z0-9]+", " ", _bl._norm(out["nha_xb"])).strip()
+        nx_core = re.sub(r"^(?:nha xuat ban|nxb)\s+", "", nx_n).strip()
+        is_gdvn_out = "giao duc" in nx_n
+        gdvn_ok = is_gdvn_out and any(k in norm_corpus_sp for k in ("giao duc", "nxbgd", "gdvn"))
+        if not gdvn_ok and not (nx_core and len(nx_core) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(nx_core)}(?![a-z0-9])", norm_corpus_sp)):
+            out["nha_xb"] = ""
+
+    if out["noi_xb"]:
+        loc_n = re.sub(r"[^a-z0-9]+", " ", _bl._norm(out["noi_xb"])).strip()
+        if not loc_n or not re.search(rf"(?<![a-z0-9]){re.escape(loc_n)}(?![a-z0-9])", norm_corpus_sp):
+            out["noi_xb"] = ""
+
+    return out
 
 
 def _parse_json_dict_safe(raw_text: str) -> dict | None:
@@ -2760,30 +3369,35 @@ def enrich_slims_with_web_search(
     post_fn=None,
     search_backend: str | None = None,
     bypass_cache: bool = False,
+    snippets: list[dict] | None = None,
 ) -> dict:
     """
     Dùng AI kết hợp Web Search (Serper.dev, Free Search Tiki+GBooks+DDG, hoặc Gemini/OpenRouter)
-    để nội suy tác giả, đồng tác giả, NXB, năm XB, số trang, khổ cỡ cho cuốn sách giống bìa.
+    để trích xuất có căn cứ tác giả, đồng tác giả, NXB, năm XB, số trang, khổ cỡ cho cuốn sách giống bìa.
     """
     t0 = time.time()
     conf = cfg if isinstance(cfg, dict) else load_app_config()
-    provider = str(conf.get("cloud_provider") or "openrouter").strip().lower()
+    provider = str(conf.get("cloud_provider") or "gemini").strip().lower()
     or_key = str(conf.get("openrouter_api_key") or "").strip()
     raw_or_mod = str(conf.get("slims_openrouter_model") or conf.get("openrouter_model") or "").strip()
     or_mod = DEFAULT_SLIMS_OPENROUTER_MODEL if (not raw_or_mod or "decision" in raw_or_mod.lower()) else raw_or_mod
     gm_key = str(conf.get("gemini_api_key") or "").strip()
-    gm_mod = (str(conf.get("gemini_model") or DEFAULT_GEMINI_MODEL).strip().replace("models/", "") or DEFAULT_GEMINI_MODEL)
+    gm_mod = str(conf.get("gemini_model") or "").strip().replace("models/", "")
+    slims_gm_mod = str(conf.get("slims_gemini_model") or "").strip().replace("models/", "")
+    eff_gm_mod = slims_gm_mod or gm_mod or DEFAULT_GEMINI_MODEL
     serper_key = str(conf.get("serper_api_key") or "").strip()
     eff_backend = str(search_backend or conf.get("web_search_backend") or "auto").strip().lower()
 
     init = initial_fields if isinstance(initial_fields, dict) else {}
+    has_explicit_snippets = snippets is not None
+    explicit_snippets_in = [dict(s) for s in snippets if isinstance(s, dict)] if has_explicit_snippets else []
     cache_obj = None
     cache_key = ""
-    if post_fn is None and not bypass_cache and str(init.get("title") or "").strip():
+    if post_fn is None and not has_explicit_snippets and not bypass_cache and str(init.get("title") or "").strip():
         try:
             import book_lookup as _bl
             cache_obj = _bl.get_default_cache()
-            cache_key = "slims_web::v2::" + "::".join(
+            cache_key = "slims_web::v4::" + "::".join(
                 _bl._norm(str(init.get(k) or ""))
                 for k in ("title", "publisher", "chuong_trinh", "author", "isbn", "bo_sach", "publish_year")
             )
@@ -2799,121 +3413,34 @@ def enrich_slims_with_web_search(
             hints.append(f"{lbl}: {v}")
     hint_txt = " | ".join(hints) if hints else "Chưa rõ tên sách"
 
-    snippets: list[dict] = []
+    snippets_list: list[dict] = []
     snippet_src = ""
     fallback_isbn = ""
 
-    def _valid_isbn13_chk(digs: str) -> bool:
-        if len(digs) != 13 or not digs.isdigit() or not digs.startswith(("978", "979")):
-            return False
-        s = sum(int(d) * (1 if idx % 2 == 0 else 3) for idx, d in enumerate(digs[:12]))
-        return ((10 - (s % 10)) % 10) == int(digs[12])
-
-    if post_fn is None and eff_backend in ("auto", "serper", "free", "vn_book_api"):
+    if has_explicit_snippets or (post_fn is None and eff_backend in ("auto", "serper", "free", "vn_book_api")):
         try:
             import book_lookup as _bl
-            q_parts = [str(init.get("title") or "").strip()]
-            if init.get("bo_sach"):
-                q_parts.append(str(init["bo_sach"]).strip())
-            if init.get("publisher"):
-                q_parts.append(str(init["publisher"]).strip())
-            if init.get("author"):
-                q_parts.append(str(init["author"]).strip())
-            if str(init.get("chuong_trinh") or "").strip().lower() == "ct2006":
-                q_parts.append("NXB Giáo dục cũ")
-            q_str = " ".join(p for p in q_parts if p).strip()
-            if q_str:
-                if eff_backend == "serper":
-                    if serper_key:
-                        snippets = _bl.search_web_snippets_serper(f"{q_str} sách tác giả NXB năm xuất bản", serper_key, num=4, timeout=3.0)
-                        snippet_src = "Serper"
-                elif eff_backend in ("free", "vn_book_api"):
-                    snippets = _bl.vietnam_book_search(
-                        title=str(init.get("title") or ""),
-                        publisher=str(init.get("publisher") or ""),
-                        author=str(init.get("author") or ""),
-                        curriculum=str(init.get("chuong_trinh") or ""),
-                        timeout=1.25,
-                        use_cache=(not bypass_cache),
-                    )
-                    snippet_src = "VNBookAPI"
-                else:  # auto: chạy song song VNBookAPI + SerperISBN cho sách VN chưa có ISBN
-                    is_vn_s = any(ord(ch) > 127 for ch in q_str)
-                    need_isbn_par = bool(serper_key and not str(init.get("isbn") or "").strip() and is_vn_s)
-                    if need_isbn_par:
-                        from concurrent.futures import ThreadPoolExecutor as _TPEW
-                        isbn_prefix = "978-604-0" if "giao duc" in _bl._norm(str(init.get("publisher") or "")) else "978"
-                        isbn_q = f'{init.get("title", "")} {init.get("bo_sach") or init.get("publisher") or ""} ISBN {isbn_prefix}'.strip()
-                        with _TPEW(max_workers=3) as _pw:
-                            _fv = _pw.submit(
-                                _bl.vietnam_book_search,
-                                title=str(init.get("title") or ""),
-                                publisher=str(init.get("publisher") or ""),
-                                author=str(init.get("author") or ""),
-                                curriculum=str(init.get("chuong_trinh") or ""),
-                                timeout=1.25,
-                                use_cache=(not bypass_cache),
-                            )
-                            _fp = _pw.submit(
-                                _bl.lookup_ppdvn,
-                                str(init.get("title") or ""),
-                                4.5,
-                                None,
-                                str(init.get("publisher") or ""),
-                                str(init.get("author") or ""),
-                                (not bypass_cache),
-                            )
-                            _fs = _pw.submit(_bl.search_web_snippets_serper, isbn_q, serper_key, 4, 2.8)
-                            try:
-                                snippets = _fv.result() or []
-                            except Exception:
-                                snippets = []
-                            try:
-                                pp_res = _fp.result() or {}
-                            except Exception:
-                                pp_res = {}
-                            try:
-                                s_isbn = _fs.result() or []
-                            except Exception:
-                                s_isbn = []
-                        if isinstance(pp_res, dict) and pp_res.get("found") and pp_res.get("isbn"):
-                            pp_dig = re.sub(r"[^0-9]", "", str(pp_res.get("isbn") or ""))
-                            if _valid_isbn13_chk(pp_dig):
-                                fallback_isbn = pp_dig
-                            pp_sn = {
-                                "source": "PPDVN-Verified",
-                                "title": str(pp_res.get("title") or ""),
-                                "snippet": " | ".join(
-                                    x for x in (
-                                        f"ISBN: {pp_res.get('isbn')}" if pp_res.get("isbn") else "",
-                                        f"Tác giả: {', '.join(pp_res.get('authors') or [])}" if pp_res.get("authors") else "",
-                                        f"NXB: {pp_res.get('publisher')}" if pp_res.get("publisher") else "",
-                                        f"Năm XB: {pp_res.get('publish_year')}" if pp_res.get("publish_year") else "",
-                                    ) if x
-                                ),
-                                "link": "",
-                            }
-                            snippets = [pp_sn] + list(snippets)
-                        if s_isbn:
-                            if snippets:
-                                snippets = [snippets[0]] + list(s_isbn[:2]) + list(snippets[1:])
-                                snippet_src = "VNBookAPI+SerperISBN"
-                            else:
-                                snippets = list(s_isbn)
-                                snippet_src = "Serper"
-                        elif snippets:
-                            snippet_src = "VNBookAPI"
-                        for _si in snippets:
-                            _txt = f"{_si.get('title', '')} {_si.get('snippet', '')}"
-                            for _m in re.findall(r"97[89][-\s]?\d{1,5}[-\s]?\d{1,7}[-\s]?\d{1,7}[-\s]?\d", _txt):
-                                _dig = re.sub(r"[^0-9]", "", _m)
-                                if _valid_isbn13_chk(_dig):
-                                    fallback_isbn = _dig
-                                    break
-                            if fallback_isbn:
-                                break
-                    else:
-                        snippets = _bl.vietnam_book_search(
+            if has_explicit_snippets:
+                snippets_list = explicit_snippets_in
+                snippet_src = "Snippets" if snippets_list else ""
+            else:
+                q_parts = [str(init.get("title") or "").strip()]
+                if init.get("bo_sach"):
+                    q_parts.append(str(init["bo_sach"]).strip())
+                if init.get("publisher"):
+                    q_parts.append(str(init["publisher"]).strip())
+                if init.get("author"):
+                    q_parts.append(str(init["author"]).strip())
+                if str(init.get("chuong_trinh") or "").strip().lower() == "ct2006":
+                    q_parts.append("NXB Giáo dục cũ")
+                q_str = " ".join(p for p in q_parts if p).strip()
+                if q_str:
+                    if eff_backend == "serper":
+                        if serper_key:
+                            snippets_list = _bl.search_web_snippets_serper(f"{q_str} sách tác giả NXB năm xuất bản", serper_key, num=4, timeout=3.0)
+                            snippet_src = "Serper"
+                    elif eff_backend in ("free", "vn_book_api"):
+                        snippets_list = _bl.vietnam_book_search(
                             title=str(init.get("title") or ""),
                             publisher=str(init.get("publisher") or ""),
                             author=str(init.get("author") or ""),
@@ -2921,17 +3448,158 @@ def enrich_slims_with_web_search(
                             timeout=1.25,
                             use_cache=(not bypass_cache),
                         )
-                        if snippets:
-                            snippet_src = "VNBookAPI"
-                        elif serper_key:
-                            snippets = _bl.search_web_snippets_serper(f"{q_str} sách tác giả NXB năm xuất bản ISBN", serper_key, num=4, timeout=3.0)
-                            if snippets:
-                                snippet_src = "Serper"
-            snippet_txt = _bl.format_web_snippets_for_prompt(snippets, max_chars=2200) if snippets else ""
+                        snippet_src = "VNBookAPI"
+                    else:  # auto: chạy song song VNBookAPI + SerperISBN cho sách VN chưa có ISBN
+                        _q_norm = _bl._norm(q_str)
+                        is_vn_s = any(ord(ch) > 127 for ch in q_str) or any(
+                            kw in _q_norm for kw in ("vat li", "vat ly", "hoa hoc", "sinh hoc", "toan ", "ngu van", "lich su", "dia li", "dia ly", "tin hoc", "cong nghe", "tieng viet", "tieng anh", "gdcd", "giao duc")
+                        )
+                        need_isbn_par = bool(serper_key and not str(init.get("isbn") or "").strip() and is_vn_s)
+                        include_ppdvn_in_enrich = bool(conf.get("slims_enrich_include_ppdvn", False))
+                        if need_isbn_par:
+                            from concurrent.futures import ThreadPoolExecutor as _TPEW
+                            isbn_prefix = "978-604-0" if "giao duc" in _bl._norm(str(init.get("publisher") or "")) else "978"
+                            isbn_q = f'{init.get("title", "")} {init.get("bo_sach") or init.get("publisher") or ""} ISBN {isbn_prefix}'.strip()
+                            ppdvn_to = min(1.5, max(0.8, float(timeout or 5.5) * 0.35))
+                            with _TPEW(max_workers=3 if include_ppdvn_in_enrich else 2) as _pw:
+                                _fv = _pw.submit(
+                                    _bl.vietnam_book_search,
+                                    title=str(init.get("title") or ""),
+                                    publisher=str(init.get("publisher") or ""),
+                                    author=str(init.get("author") or ""),
+                                    curriculum=str(init.get("chuong_trinh") or ""),
+                                    timeout=1.25,
+                                    use_cache=(not bypass_cache),
+                                    include_ppdvn=False,
+                                )
+                                _fp = _pw.submit(
+                                    _bl.lookup_ppdvn,
+                                    str(init.get("title") or ""),
+                                    ppdvn_to,
+                                    None,
+                                    str(init.get("publisher") or ""),
+                                    str(init.get("author") or ""),
+                                    (not bypass_cache),
+                                ) if include_ppdvn_in_enrich else None
+                                _fs = _pw.submit(_bl.search_web_snippets_serper, isbn_q, serper_key, 4, 2.2)
+                                try:
+                                    snippets_list = _fv.result() or []
+                                except Exception:
+                                    snippets_list = []
+                                if _fp is not None:
+                                    try:
+                                        pp_res = _fp.result() or {}
+                                    except Exception:
+                                        pp_res = {}
+                                else:
+                                    pp_res = {}
+                                try:
+                                    s_isbn = _fs.result() or []
+                                except Exception:
+                                    s_isbn = []
+                            if isinstance(pp_res, dict) and pp_res.get("found"):
+                                pp_sn = {
+                                    "source": "PPDVN-Verified",
+                                    "title": str(pp_res.get("title") or ""),
+                                    "snippet": " | ".join(
+                                        x for x in (
+                                            f"ISBN: {pp_res.get('isbn')}" if pp_res.get("isbn") else "",
+                                            f"Tác giả: {', '.join(pp_res.get('authors') or [])}" if pp_res.get("authors") else "",
+                                            f"NXB: {pp_res.get('publisher')}" if pp_res.get("publisher") else "",
+                                            f"Năm XB: {pp_res.get('publish_year')}" if pp_res.get("publish_year") else "",
+                                        ) if x
+                                    ),
+                                    "link": "",
+                                }
+                                snippets_list = [pp_sn] + list(snippets_list)
+                            if s_isbn:
+                                if snippets_list:
+                                    snippets_list = [snippets_list[0]] + list(s_isbn[:2]) + list(snippets_list[1:])
+                                    snippet_src = "VNBookAPI+SerperISBN"
+                                else:
+                                    snippets_list = list(s_isbn)
+                                    snippet_src = "Serper"
+                            elif snippets_list:
+                                snippet_src = "VNBookAPI"
+                        else:
+                            snippets_list = _bl.vietnam_book_search(
+                                title=str(init.get("title") or ""),
+                                publisher=str(init.get("publisher") or ""),
+                                author=str(init.get("author") or ""),
+                                curriculum=str(init.get("chuong_trinh") or ""),
+                                timeout=1.25,
+                                use_cache=(not bypass_cache),
+                                include_ppdvn=include_ppdvn_in_enrich,
+                            )
+                            if snippets_list:
+                                snippet_src = "VNBookAPI"
+                            elif serper_key:
+                                snippets_list = _bl.search_web_snippets_serper(f"{q_str} sách tác giả NXB năm xuất bản ISBN", serper_key, num=4, timeout=3.0)
+                                if snippets_list:
+                                    snippet_src = "Serper"
+
+            snippets_list = _filter_grounded_snippets(snippets_list, init, _bl)
+            _q_series_fb = _detect_series_key(_bl._norm(str(init.get("bo_sach") or ""))) or _detect_series_key(
+                _bl._norm(str(init.get("title") or ""))
+            )
+            _init_auth_fb = str(init.get("author") or "").strip()
+            for _si in snippets_list:
+                _txt = f"{_si.get('title') or ''} {_si.get('snippet') or ''}"
+                if not _snippet_confirms_series_for_isbn(_si, _bl._norm(_txt), _q_series_fb, _init_auth_fb, _bl):
+                    continue
+                for _m in re.findall(r"(?<!\d)(97[89](?:[-\s]?\d){10})(?!\d)", _txt):
+                    _dig = re.sub(r"[^0-9]", "", _m)
+                    if _valid_isbn13_chk(_dig) and _isbn_matches_publisher(_dig, str(init.get("publisher") or "")):
+                        fallback_isbn = _dig
+                        break
+                if fallback_isbn:
+                    break
+            snippet_txt = _bl.format_web_snippets_for_prompt(snippets_list, max_chars=2200) if snippets_list else ""
         except Exception:
+            snippets_list = []
             snippet_txt = ""
     else:
         snippet_txt = ""
+
+    if eff_backend in ("auto", "free", "vn_book_api", "serper") and (post_fn is None or has_explicit_snippets) and not snippet_txt:
+        return {
+            "ok": False,
+            "fields": {},
+            "t_api_ms": int((time.time() - t0) * 1000),
+            "via": "Không có snippet xác thực",
+            "error": "no_grounded_snippets",
+            "snippet_count": 0,
+        }
+
+    det_fields: dict = {}
+    if snippets_list and eff_backend in ("auto", "free", "vn_book_api", "serper"):
+        try:
+            from booksort.vision.slims_fast_extract import (
+                extract_structured_fields_from_snippets as _det_extract,
+                needs_llm_fallback as _det_needs_llm,
+            )
+            det_fields = _det_extract(snippets_list, init)
+            has_det_val = any(
+                str(det_fields.get(k) or "").strip()
+                for k in _SLIMS_WEB_ENRICH_KEYS
+                if k != "nguon_tra_cuu"
+            )
+            if has_det_val and not _det_needs_llm(det_fields, init, snippets_list):
+                det_out = {
+                    "ok": True,
+                    "fields": det_fields,
+                    "t_api_ms": int((time.time() - t0) * 1000),
+                    "via": f"Deterministic ({snippet_src or eff_backend})",
+                    "error": "",
+                    "snippet_count": len(snippets_list),
+                    "snippet_backend": snippet_src or eff_backend,
+                    "used_deterministic": True,
+                }
+                if not bypass_cache and not has_explicit_snippets and cache_obj is not None and cache_key:
+                    cache_obj.put(cache_key, det_out, ttl=30.0 * 86400.0)
+                return det_out
+        except Exception:
+            det_fields = {}
 
     if snippet_txt:
         user_txt = (
@@ -2944,7 +3612,11 @@ def enrich_slims_with_web_search(
 
     img_url_obj = None
     b64_jpeg = ""
-    if frame is not None:
+    _need_img_for_disambig = (
+        not snippet_txt
+        or not str(init.get("title") or "").strip()
+    )
+    if frame is not None and _need_img_for_disambig:
         jpeg_bytes, _, _ = extract_and_encode_roi(frame, roi_mode="full", max_dim=640, min_dim=384, jpeg_quality=75, sharpen=True)
         if jpeg_bytes:
             b64_jpeg = base64.b64encode(jpeg_bytes).decode("ascii")
@@ -2952,11 +3624,16 @@ def enrich_slims_with_web_search(
 
     sender = post_fn or _GEMINI_SESSION.post
 
+    def _remaining_timeout() -> float:
+        total_budget = float(timeout or 25.0)
+        elapsed = max(0.0, time.time() - t0)
+        return max(3.0, total_budget - elapsed)
+
     def _call_openrouter_web(use_plugin: bool) -> dict:
         if not or_key:
             return {"ok": False, "fields": {}, "via": "Thiếu OpenRouter Key", "error": "no key"}
         content = [{"type": "text", "text": user_txt}]
-        if img_url_obj is not None and (not snippet_txt or not str(init.get("title") or "").strip()):
+        if img_url_obj is not None and _need_img_for_disambig:
             content.append({"type": "image_url", "image_url": img_url_obj})
         payload = {
             "model": or_mod,
@@ -2979,7 +3656,7 @@ def enrich_slims_with_web_search(
             "X-Title": "BookSort AI",
         }
         try:
-            resp = sender(OPENROUTER_API_URL, headers=headers, json=payload, timeout=float(timeout or 25.0))
+            resp = sender(OPENROUTER_API_URL, headers=headers, json=payload, timeout=_remaining_timeout())
             ms = int((time.time() - t0) * 1000)
             status = int(getattr(resp, "status_code", 500) or 500)
             if status >= 400:
@@ -3000,9 +3677,10 @@ def enrich_slims_with_web_search(
                 "t_api_ms": ms,
                 "via": via_lbl,
                 "error": "",
-                "snippet_count": len(snippets),
+                "snippet_count": len(snippets_list),
                 "snippet_backend": snippet_src or eff_backend,
                 "used_or_plugin": bool(use_plugin),
+                "_used_live_search": bool(use_plugin),
             }
         except Exception as e:
             return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "OpenRouter Web lỗi", "error": str(e)}
@@ -3011,7 +3689,7 @@ def enrich_slims_with_web_search(
         if not gm_key:
             return {"ok": False, "fields": {}, "via": "Thiếu Gemini Key", "error": "no key"}
         parts = [{"text": user_txt}]
-        if b64_jpeg and (not snippet_txt or not str(init.get("title") or "").strip()):
+        if b64_jpeg and _need_img_for_disambig:
             parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}})
         gen_cfg = {"temperature": 0.0, "maxOutputTokens": 700}
         if not use_search_tool:
@@ -3024,8 +3702,13 @@ def enrich_slims_with_web_search(
         if use_search_tool:
             payload["tools"] = [{"google_search": {}}]
         try:
-            url = GEMINI_API_URL_TEMPLATE.format(model=gm_mod)
-            resp = sender(f"{url}?key={gm_key}", json=payload, timeout=float(timeout or 25.0))
+            url = GEMINI_API_URL_TEMPLATE.format(model=eff_gm_mod)
+            resp = sender(
+                url,
+                headers={"x-goog-api-key": gm_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=_remaining_timeout(),
+            )
             ms = int((time.time() - t0) * 1000)
             status = int(getattr(resp, "status_code", 500) or 500)
             if status >= 400:
@@ -3039,65 +3722,96 @@ def enrich_slims_with_web_search(
                 return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini Web JSON lỗi", "error": "invalid json"}
             if not str(data.get("isbn") or "").strip() and fallback_isbn:
                 data["isbn"] = fallback_isbn
-            via_lbl = f"{snippet_src}+Gemini ({gm_mod})" if (not use_search_tool and snippet_src) else f"Gemini Google Search ({gm_mod})"
+            via_lbl = f"{snippet_src}+Gemini ({eff_gm_mod})" if (not use_search_tool and snippet_src) else f"Gemini Google Search ({eff_gm_mod})"
             return {
                 "ok": True,
                 "fields": data,
                 "t_api_ms": ms,
                 "via": via_lbl,
                 "error": "",
-                "snippet_count": len(snippets),
+                "snippet_count": len(snippets_list),
                 "snippet_backend": snippet_src or eff_backend,
                 "used_or_plugin": False,
+                "_used_live_search": bool(use_search_tool),
             }
         except Exception as e:
             return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Web lỗi", "error": str(e)}
 
-    def _save_cache(out_res: dict) -> dict:
-        if not bypass_cache and cache_obj is not None and cache_key and out_res.get("ok"):
-            cache_obj.put(cache_key, out_res, ttl=30.0 * 86400.0)
-        return out_res
+    def _finalize_and_cache(out_res: dict) -> dict:
+        if not isinstance(out_res, dict) or not out_res.get("ok"):
+            return out_res
+        used_live = bool(out_res.pop("_used_live_search", False))
+        sanitized = _sanitize_web_enrich_fields(
+            out_res.get("fields") or {},
+            snippets_list,
+            init,
+            used_live_search=used_live,
+            fallback_isbn=fallback_isbn,
+        )
+        if det_fields:
+            for _dk in _SLIMS_WEB_ENRICH_KEYS:
+                if str(det_fields.get(_dk) or "").strip() and not str(sanitized.get(_dk) or "").strip():
+                    sanitized[_dk] = str(det_fields[_dk]).strip()
+                elif _dk in ("isbn", "nam_xb", "so_trang", "kho_co_cm", "gia_bia") and str(det_fields.get(_dk) or "").strip():
+                    sanitized[_dk] = str(det_fields[_dk]).strip()
+        has_meaningful = any(str(sanitized.get(k) or "").strip() for k in _SLIMS_WEB_ENRICH_KEYS if k != "nguon_tra_cuu")
+        if not has_meaningful:
+            return {
+                "ok": False,
+                "fields": {},
+                "t_api_ms": out_res.get("t_api_ms", int((time.time() - t0) * 1000)),
+                "via": out_res.get("via", ""),
+                "error": "ungrounded_fields_filtered",
+                "snippet_count": out_res.get("snippet_count", len(snippets_list)),
+            }
+        clean_res = dict(out_res, fields=sanitized)
+        if not bypass_cache and not has_explicit_snippets and cache_obj is not None and cache_key:
+            raw_isbn = re.sub(r"[^0-9X]", "", str(sanitized.get("isbn") or "").upper())
+            if raw_isbn and not _valid_isbn13_chk(raw_isbn):
+                return clean_res
+            cache_obj.put(cache_key, clean_res, ttl=30.0 * 86400.0)
+        return clean_res
 
     if eff_backend in ("serper", "free", "vn_book_api", "auto"):
-        if provider == "gemini" and gm_key and post_fn is None:
+        if provider == "gemini" and gm_key and conf.get("slims_force_openrouter") is not True:
             res = _call_gemini_grounding(use_search_tool=False)
             if res.get("ok"):
-                return _save_cache(res)
+                return _finalize_and_cache(res)
             if or_key:
                 r_or = _call_openrouter_web(use_plugin=False)
                 if r_or.get("ok"):
-                    return _save_cache(r_or)
+                    return _finalize_and_cache(r_or)
             return res
         elif or_key:
             res = _call_openrouter_web(use_plugin=False)
             if res.get("ok"):
-                return _save_cache(res)
+                return _finalize_and_cache(res)
             if gm_key:
                 r_gm = _call_gemini_grounding(use_search_tool=False)
                 if r_gm.get("ok"):
-                    return _save_cache(r_gm)
+                    return _finalize_and_cache(r_gm)
             return res
         elif gm_key:
             res = _call_gemini_grounding(use_search_tool=False)
-            return _save_cache(res) if res.get("ok") else res
-    elif provider == "gemini":
+            return _finalize_and_cache(res) if res.get("ok") else res
+    elif provider == "gemini" and conf.get("slims_force_openrouter") is not True:
         res = _call_gemini_grounding()
         if res.get("ok"):
-            return _save_cache(res)
+            return _finalize_and_cache(res)
         if or_key:
             r_or = _call_openrouter_web(use_plugin=(eff_backend == "openrouter_plugin"))
             if r_or.get("ok"):
-                return _save_cache(r_or)
+                return _finalize_and_cache(r_or)
         return res
     else:
         res = _call_openrouter_web(use_plugin=(eff_backend == "openrouter_plugin"))
         if res.get("ok"):
-            return _save_cache(res)
+            return _finalize_and_cache(res)
         if gm_key:
             r_gm = _call_gemini_grounding()
             if r_gm.get("ok"):
-                return _save_cache(r_gm)
+                return _finalize_and_cache(r_gm)
         if eff_backend == "openrouter_plugin":
             r_fb = _call_openrouter_web(use_plugin=False)
-            return r_fb if r_fb.get("ok") else res
+            return _finalize_and_cache(r_fb) if r_fb.get("ok") else res
         return res

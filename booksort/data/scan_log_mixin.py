@@ -11,7 +11,6 @@ import os
 import threading
 import time
 from time import monotonic as _monotonic
-import webbrowser
 from contextlib import nullcontext
 from tkinter import filedialog, messagebox
 
@@ -57,7 +56,8 @@ def _encode_csv_rows(rows, header, bom):
     buf = io.StringIO(newline="")
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(header)
-    writer.writerows(rows)
+    for r in rows:
+        writer.writerow([_csv_safe(v) for v in r])
     data = buf.getvalue().encode("utf-8")
     return (b"\xef\xbb\xbf" + data) if bom else data
 
@@ -218,9 +218,18 @@ def _format_scan_row(row, header, canonical_norm):
     return values
 
 
+def _csv_safe(val):
+    if val is None or isinstance(val, (int, float, bool)):
+        return val
+    s = str(val)
+    if s.lstrip()[:1] in ("=", "+", "-", "@"):
+        return "'" + s
+    return s
+
+
 def _append_scan_row_values(path, values, ending):
     buf = io.StringIO(newline="")
-    csv.writer(buf, lineterminator="\r\n").writerow(values)
+    csv.writer(buf, lineterminator="\r\n").writerow([_csv_safe(v) for v in values])
     payload = buf.getvalue().encode("utf-8")
     prefix = b"" if ending in (b"\n", b"\r") else b"\r\n"
     with open(path, "ab") as f:
@@ -454,6 +463,15 @@ class ScanLoggingMixin:
             self._write_scan_log_sync(scan, crop, cover_phash)
 
     def _write_scan_log_sync(self, scan: dict, crop=None, cover_phash: str = ""):
+        mode_key_now = str(scan.get("mode_key") or getattr(self, "active_mode", "mode1") or "mode1").strip().lower()
+        cfg_now = getattr(self, "config", None)
+        sync_enabled = bool(
+            getattr(self, "classification_sync_enabled", False)
+            or (isinstance(cfg_now, dict) and cfg_now.get("classification_sync_enabled", False))
+        )
+        # Cô lập Mode Phân loại (mode1..mode6): chỉ giữ lịch sử phiên trong RAM (không ghi ảnh/SQLite/CSV/Drive/Firebase/SLiMS-bg).
+        if mode_key_now in ("mode1", "mode2", "mode3", "mode4", "mode5", "mode6") and not sync_enabled:
+            return
         img_rel = ""
         try:
             scan_id = _scan_identity(scan)
@@ -532,7 +550,11 @@ class ScanLoggingMixin:
                             str(cfg_bg.get("openrouter_api_key") or "").strip()
                             or str(cfg_bg.get("gemini_api_key") or "").strip()
                         )
-                        if cfg_bg.get("slims_bg_auto_enrich", True) and has_ck:
+                        if (
+                            cfg_bg.get("slims_bg_auto_enrich", False)
+                            and str(row.get("engine") or "").strip().lower() != "fast"
+                            and has_ck
+                        ):
                             from booksort.vision.slims_bg_worker import get_slims_bg_pool
 
                             def _on_bg_done(meta: dict):
@@ -613,21 +635,28 @@ class ScanLoggingMixin:
             return False
         text = str(scan.get("text") or "").strip()
         mode = scan.get("mode_key") or getattr(self, "active_mode", "mode1")
+        cfg_fb = getattr(self, "config", None)
+        sync_fb = bool(
+            getattr(self, "classification_sync_enabled", False)
+            or (isinstance(cfg_fb, dict) and cfg_fb.get("classification_sync_enabled", False))
+        )
         if text and not gv.is_generic_book_label(text):
             if code in ("1R", "2R", "PASS"):
-                try:
-                    ldb.get_db().upsert_learned(text, code, source="user", mode_key=mode)
-                except Exception as exc:
-                    self.log_ai(f"Không lưu được nhãn cho lượt {scan['id']}: {exc}")
-                    return False
+                if sync_fb:
+                    try:
+                        ldb.get_db().upsert_learned(text, code, source="user", mode_key=mode)
+                    except Exception as exc:
+                        self.log_ai(f"Không lưu được nhãn cho lượt {scan['id']}: {exc}")
+                        return False
                 self.store.add(text, code, src="user", mode_key=mode)
             elif previous in ("1R", "2R", "PASS"):
-                try:
-                    ldb.get_db().retract_user_pattern(text, previous, mode)
-                    self.store.retract_user_pattern(text, previous, mode)
-                except Exception as exc:
-                    self.log_ai(f"Không thể thu hồi nhãn của lượt {scan['id']}: {exc}")
-                    return False
+                if sync_fb:
+                    try:
+                        ldb.get_db().retract_user_pattern(text, previous, mode)
+                    except Exception as exc:
+                        self.log_ai(f"Không thể thu hồi nhãn của lượt {scan['id']}: {exc}")
+                        return False
+                self.store.retract_user_pattern(text, previous, mode)
             cb = getattr(self, "cover_bank", None)
             crop = scan.get("review_crop")
             if (
@@ -715,7 +744,7 @@ class ScanLoggingMixin:
             w = csv.writer(f)
             w.writerow(["Môn học", "Lớp 10", "Lớp 11", "Lớp 12", "Khác", "Tổng"])
             for item in self.inv_tree.get_children():
-                w.writerow(self.inv_tree.item(item, "values"))
+                w.writerow([_csv_safe(v) for v in self.inv_tree.item(item, "values")])
         messagebox.showinfo("Xuất CSV", f"Đã lưu bảng kiểm kê tại:\n{path}")
 
     def _clear_inventory(self):

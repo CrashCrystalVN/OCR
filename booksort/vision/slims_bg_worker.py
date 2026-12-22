@@ -53,7 +53,7 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
             publisher=str(publisher or "").strip(),
             isbn=str(isbn or "").strip(),
             google_books_api_key=gb_key,
-            timeout=3.5,
+            timeout=1.8,
             cache=cache,
             author=str(author or "").strip(),
             curriculum=str(curriculum or "").strip(),
@@ -61,8 +61,6 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
         if web_res and web_res.get("found"):
             return web_res
         off_res = blookup.lookup_offline_catalog(q_clean, cache=cache)
-        if off_res and "vn_catalog" in (off_res.get("sources") or []):
-            return None
         if off_res and off_res.get("found"):
             out_fast = dict(off_res)
             if out_fast.get("authors") and not out_fast.get("author"):
@@ -73,7 +71,19 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
     def _web_enrich_cb(im, init_fields):
         if not has_cloud:
             return None
-        return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=5.5)
+        return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=3.5)
+
+    _batch_dktq = ""
+    _batch_prefix = ""
+    _batch_seq = 1
+    try:
+        import os as _os
+        _st = ld.InvoiceBatchManager(_os.environ.get("BOOKSORT_DATA_DIR") or _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))).get_state()
+        _batch_dktq = str(_st.get("so_so_dktq") or "").strip()
+        _batch_prefix = str(_st.get("dkcb_prefix") or "").strip()
+        _batch_seq = max(1, int(_st.get("next_dkcb_seq") or 1))
+    except Exception:
+        _LOG.debug("Bỏ qua lỗi đọc InvoiceBatchManager", exc_info=True)
 
     return ld.digitize_book_image(
         img_bgr=img_bgr,
@@ -82,13 +92,14 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
         invoice_items=None,
         invoice_header=None,
         vision_fn=_vision_cb if has_cloud else None,
-        so_so_dktq="01/NH26-27",
-        dkcb_prefix="GK",
-        next_dkcb_seq=1,
+        so_so_dktq=_batch_dktq,
+        dkcb_prefix=_batch_prefix,
+        next_dkcb_seq=_batch_seq,
         copy_count=1,
         web_enrich_fn=_web_enrich_cb if has_cloud else None,
         use_cover_cache=True,
-        local_ocr_fn=_local_ocr_cb if not ocr_text else None,
+        local_ocr_fn=_local_ocr_cb if (not str(ocr_text or "").strip() and not has_cloud) else None,
+        parallel_web_enrich=True,
     )
 
 
@@ -195,7 +206,7 @@ class BackgroundSlimsPool:
                 info = self._digitize_fn(img_copy, ocr_text=ocr_text) or {}
                 ms = int((time.perf_counter() - t0) * 1000)
                 shelf_detail = str(info.get("shelf_location_detail") or info.get("shelf_location") or "").strip()
-                meta = {
+                raw_meta = {
                     "title": str(info.get("title") or "").strip(),
                     "author": str(info.get("author") or "").strip(),
                     "co_authors": str(info.get("co_authors") or "").strip(),
@@ -209,12 +220,18 @@ class BackgroundSlimsPool:
                     "slims_record": info.get("slims_record") if isinstance(info.get("slims_record"), dict) else {},
                     "isbd_card": str(info.get("isbd_card") or ""),
                     "marc21_mrk": str(info.get("marc21_mrk") or ""),
-                    "slims_latency_ms": ms,
-                    "slims_enriched": True,
-                    "scan_uid": scan_uid,
                 }
-                if meta["author"] or meta["co_authors"]:
-                    meta["authors"] = ", ".join(x for x in (meta["author"], meta["co_authors"]) if x)
+                # Không gửi giá trị rỗng/None vào merge=True để tránh xóa trắng metadata đang có trong DB.
+                meta = {k: v for k, v in raw_meta.items() if v not in ("", None, {})}
+                has_meaningful = bool(
+                    meta.get("title") or meta.get("author") or meta.get("publisher")
+                    or meta.get("isbn") or meta.get("price_vnd")
+                )
+                meta["slims_latency_ms"] = ms
+                meta["slims_enriched"] = has_meaningful
+                meta["scan_uid"] = scan_uid
+                if meta.get("author") or meta.get("co_authors"):
+                    meta["authors"] = ", ".join(x for x in (meta.get("author", ""), meta.get("co_authors", "")) if x)
 
                 db = self._db_getter()
                 if db is not None and int(db_scan_id or 0) > 0:
@@ -230,10 +247,9 @@ class BackgroundSlimsPool:
                             _LOG.debug("Bỏ qua lỗi (%s:217)", __name__, exc_info=True)
 
                 with self._lock:
-                    self._in_flight = max(0, self._in_flight - 1)
                     self._completed += 1
                     self._total_ms += ms
-                    self._last_title = meta["title"] or str(ocr_text or "")
+                    self._last_title = meta.get("title") or str(ocr_text or "")
                     self._last_error = ""
 
                 if on_done is not None:
@@ -243,9 +259,11 @@ class BackgroundSlimsPool:
                         _LOG.debug("Bỏ qua lỗi (%s:230)", __name__, exc_info=True)
             except Exception as exc:
                 with self._lock:
-                    self._in_flight = max(0, self._in_flight - 1)
                     self._failed += 1
                     self._last_error = str(exc)[:200]
+            finally:
+                with self._lock:
+                    self._in_flight = max(0, self._in_flight - 1)
 
         try:
             self._pool.submit(_worker)

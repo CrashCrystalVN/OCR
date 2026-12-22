@@ -114,6 +114,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app.ui_q = core.queue.Queue()
         app.store = type("S", (), {"lookup": lambda self, t: None})()
         app.ml = type("M", (), {"predict": lambda self, t: None})()
+        app.enable_phash_cache = True
         sent = []
         logs = []
         app.send_cmd = lambda cmd: sent.append(cmd)
@@ -339,10 +340,12 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app.models_ready.set()
         app.ui_q = core.queue.Queue()
         app._vision_cache = []
+        app.enable_phash_cache = True
         app._vision_cache_max = 128
         app._vision_cache_ttl = 3600.0
         app.store = type("S", (), {"lookup": lambda self, t: None})()
         app.ml = type("M", (), {"predict": lambda self, t: None})()
+        app.enable_phash_cache = True
         sent = []
         app.send_cmd = lambda cmd: sent.append(cmd)
         app.log_ai = lambda msg: None
@@ -445,6 +448,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app.models_ready.set()
         app.ui_q = core.queue.Queue()
         app._vision_cache = []
+        app.enable_phash_cache = True
         app._vision_cache_max = 128
         app._vision_cache_ttl = 3600.0
         app.store = type("S", (), {"lookup": lambda self, t: None})()
@@ -754,6 +758,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app.ui_q = core.queue.Queue()
         app.store = type("S", (), {"lookup": lambda self, t: None})()
         app.ml = type("M", (), {"predict": lambda self, t: None})()
+        app.enable_phash_cache = True
         sent = []
         app.send_cmd = lambda cmd: sent.append(cmd)
         app.log_ai = lambda msg: None
@@ -770,6 +775,10 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
                 "layout": {}, "debug_code": "OK", "debug_msg": "",
             },
         ) as mock_ocr, patch.object(
+            core,
+            "rapidocr_fallback_read",
+            return_value=None,
+        ), patch.object(
             ui_modern.gv,
             "classify_image_with_gemini",
             return_value={
@@ -945,6 +954,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app.tracked_roi_full = None
         app.enable_phash_cache = True
         app._vision_cache = []
+        app.enable_phash_cache = True
         app._vision_cache_max = 128
         app._vision_cache_ttl = 3600.0
         app._gemini_fail_streak = 0
@@ -958,6 +968,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app.ui_q = core.queue.Queue()
         app.store = type("S", (), {"lookup": lambda self, t: None})()
         app.ml = type("M", (), {"predict": lambda self, t: None})()
+        app.enable_phash_cache = True
         sent = []
         ai_logs = []
         esp_logs = []
@@ -1036,7 +1047,6 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             self.assertIn(token, ino_src, f"Thiếu {token} trong esp32_firmware.ino")
 
     def test_16_ledc_safe_reverse_fast_eject_and_single_request_guard(self):
-        import glob
         import time as _time
         import cv2
         import ui_modern
@@ -1243,6 +1253,7 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         app.ui_q = core.queue.Queue()
         app.store = type("S", (), {"lookup": lambda self, t: None})()
         app.ml = type("M", (), {"predict": lambda self, t: None})()
+        app.enable_phash_cache = True
         sent = []
         app.send_cmd = lambda cmd: sent.append(cmd)
         app.log_ai = lambda msg: None
@@ -2786,7 +2797,6 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
         self.assertEqual(hw_evts[0]["limits"], [25, 125, 20, 85])
 
     def test_28_minimal_icons_app_and_reports(self):
-        import glob
         import re
         import threading
         import docx
@@ -3252,7 +3262,6 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
                 db.close()
 
     def test_31_hybrid_zero_stall_fast_tier1_local_ocr_typos_and_mode3_reject(self):
-        import json
         import queue
         import tempfile
         import threading
@@ -3571,14 +3580,11 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_33_groups_1_to_3_entry_gate_early_badge_artwork_bank_local_llm_and_seed_cover(self):
         import io
         import json
-        import queue
         import tempfile
-        import threading
         import time
         import cv2
         import book_lookup as blookup
         import dashboard_server as dash
-        import gemini_vision as gv
         import library_db as ldb
         import phone_cam_server as pcs
         import ui_modern
@@ -4266,10 +4272,17 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
             app4.send_cmd = lambda c: True
             self.assertEqual(app4._refine_mode4_cloud_result("REJECT", "Doraemon Tập 1", "", "", "OpenRouter", is_book=True)[0], "PASS")
             self.assertEqual(app4._refine_mode4_cloud_result("PASS", "Toán 10", "10", "", "OpenRouter", is_book=True)[0], "1R")
-            app4._commit_book_scan("2R", "Vật Lí 11", "Hybrid", "Lớp 11", 0.95, 220, "ok", mode4_subj="", mode4_grade="", force_mode4=True)
-            self.assertEqual(app4.inventory.data["Vật Lí"]["11"], 1)
-            app4._commit_book_scan("1R", "Sách bí ẩn", "Cloud", "", 0.92, 300, "ok", mode4_subj="Hóa học", mode4_grade="10", force_mode4=True)
-            self.assertEqual(app4.inventory.data["Hóa Học"]["10"], 1)
+            import library_db as _ldb_iso
+            _iso_db4 = _ldb_iso.LibraryDB(os.path.join(td, "mode4_iso.db"), td)
+            try:
+                with patch("booksort.data.scan_log_mixin.ldb.get_db", return_value=_iso_db4), \
+                        patch("booksort.hardware.route_tracker.ldb.get_db", return_value=_iso_db4):
+                    app4._commit_book_scan("2R", "Vật Lí 11", "Hybrid", "Lớp 11", 0.95, 220, "ok", mode4_subj="", mode4_grade="", force_mode4=True)
+                    self.assertEqual(app4.inventory.data["Vật Lí"]["11"], 1)
+                    app4._commit_book_scan("1R", "Sách bí ẩn", "Cloud", "", 0.92, 300, "ok", mode4_subj="Hóa học", mode4_grade="10", force_mode4=True)
+                    self.assertEqual(app4.inventory.data["Hóa Học"]["10"], 1)
+            finally:
+                _iso_db4.close()
 
             # Mode 5: khóa chặt sách lạ không khớp 3 môn cả Offline & Cloud refine
             app5 = _mk_app("mode5")
@@ -4605,8 +4618,6 @@ class TestRealWorldLessonsFixes(unittest.TestCase):
     def test_39_mode6_per_class_quota_routing_ui_web_and_judge(self):
         """Mode 6: chia sách theo từng lớp (10/1, 10/2, 10/3...), kiểm khối lớp, đủ định mức đi lùi, pHash/Cloud, Web & Judge View."""
         import copy
-        import csv
-        import io
         import json
         import queue
         import re

@@ -2947,6 +2947,7 @@ async function saveBook(e) {
       return;
     }
     window._bookSaveUid = '';
+    _lendableCache = [];
     closeModals();
     toast(d.deduplicated ? 'Đã gộp vào đầu sách hiện có' : (id ? 'Đã cập nhật đầu sách' : 'Đã lưu đầu sách mới'));
     loadBooks(booksPage); loadDashboard();
@@ -2961,7 +2962,7 @@ async function saveBook(e) {
 async function deleteBook(id, title) {
   if (!confirm(`Xóa đầu sách "${title}" khỏi kho thư viện?`)) return;
   const r = await fetch(`/api/books/${id}`, {method: 'DELETE'});
-  if (r.ok) { toast('Đã xóa đầu sách'); loadBooks(booksPage); loadDashboard(); }
+  if (r.ok) { _lendableCache = []; toast('Đã xóa đầu sách'); loadBooks(booksPage); loadDashboard(); }
 }
 
 async function importScansToBooks() {
@@ -3026,8 +3027,8 @@ function clearRfidDesk() {
     loadLoans();
   }
 }
-async function ensureLendableCache() {
-  if (_lendableCache && _lendableCache.length) return _lendableCache;
+async function ensureLendableCache(forceFresh = false) {
+  if (!forceFresh && _lendableCache && _lendableCache.length) return _lendableCache;
   try {
     const r = await fetch('/api/loans/available-items', {cache: 'no-store'});
     const d = await r.json();
@@ -3089,6 +3090,8 @@ async function uploadQuickBorrowPhoto() {
 }
 async function submitQuickBorrowFromRfid(e) {
   e.preventDefault();
+  const submitBtn = e.target && e.target.querySelector ? e.target.querySelector('button[type="submit"]') : null;
+  if (submitBtn && submitBtn.disabled) return;
   const tag = (currentRfidTapData && currentRfidTapData.tag) || {};
   const uid = (currentRfidTapData && currentRfidTapData.uid) || '';
   const rawSel = document.getElementById('rfid-quick-book')?.value || '';
@@ -3104,15 +3107,22 @@ async function submitQuickBorrowFromRfid(e) {
   };
   if (rawSel.startsWith('scan:')) payload.scan_id = Number(rawSel.slice(5));
   else if (rawSel.startsWith('book:')) payload.book_id = Number(rawSel.slice(5));
-  const r = await fetch('/api/loans', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
-  const d = await r.json();
-  if (!r.ok) { toast(d.error || 'Không thể tạo phiếu mượn', 'err'); return; }
-  toast(`Đã cho "${payload.borrower_name}" mượn sách!`);
-  _lendableCache = [];
-  await loadLoans();
-  await loadDashboard();
-  await loadLoansDashboard();
-  if (uid) await openStudentOnDeskByUid(uid);
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const r = await fetch('/api/loans', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    const d = await r.json();
+    if (!r.ok) { toast(d.error || 'Không thể tạo phiếu mượn', 'err'); return; }
+    toast(`Đã cho "${payload.borrower_name}" mượn sách!`);
+    _lendableCache = [];
+    await loadLoans();
+    await loadDashboard();
+    await loadLoansDashboard();
+    if (uid) await openStudentOnDeskByUid(uid);
+  } catch (err) {
+    toast('Lỗi kết nối khi tạo phiếu mượn', 'err');
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
 }
 async function saveInlineRfidCard(e) {
   e.preventDefault();
@@ -3277,6 +3287,17 @@ async function pollRfidLatest(forceRefresh = false) {
       return;
     }
     if (evId !== lastRfidEventId || forceRefresh) {
+      const regNameEl = document.getElementById('rfid-reg-name');
+      const regDirty = !forceRefresh && regNameEl && (
+        document.activeElement === regNameEl ||
+        (regNameEl.value || '').trim().length > 0 ||
+        ((document.getElementById('rfid-reg-class')?.value || '').trim().length > 0) ||
+        ((document.getElementById('rfid-reg-code')?.value || '').trim().length > 0)
+      );
+      if (regDirty) {
+        toast(`Đã nhận thẻ mới ${d.uid || ''} — lưu/xóa form hiện tại trước khi chuyển thẻ`);
+        return;
+      }
       lastRfidEventId = evId;
       await renderRfidDesk(d);
       if (d.uid && d.tag && d.tag.tag_type === 'borrower') {
@@ -3581,17 +3602,20 @@ async function openReturnModal(id, title, borrower, borrowImageUrl = '') {
   document.getElementById('rm-file').value = '';
   document.getElementById('rm-fog-alert').style.display = 'none';
   document.getElementById('rm-cmp-result').style.display = 'none';
+  let baselineOk = false;
   try {
     const rs = await fetch('/api/scans?per_page=15', {cache: 'no-store'});
+    if (!rs.ok) throw new Error('HTTP ' + rs.status);
     const ds = await rs.json();
     const scans = (ds.items || []).filter(s => s.image_url);
     returnBaselineScanId = scans.length ? scans[0].id : 0;
+    baselineOk = true;
     document.getElementById('rm-scan-sel').innerHTML =
       '<option value="">-- Tự chọn ảnh quét mới nhất --</option>' +
       scans.map(s => `<option value="${Number(s.id)}">Quét #${Number(s.id)} (${esc(s.scanned_at)}) — ${esc((s.ocr_text || '').slice(0, 40))}</option>`).join('');
   } catch (e) { returnBaselineScanId = 0; }
   document.getElementById('return-modal').classList.add('open');
-  startConveyorReturnWatch();
+  if (baselineOk) startConveyorReturnWatch();
 }
 async function captureConveyorCameraForReturn() {
   const id = document.getElementById('rm-id').value;

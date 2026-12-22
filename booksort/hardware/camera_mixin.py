@@ -251,8 +251,11 @@ class CameraPreviewMixin:
                             except Exception:
                                 _LOG.debug("Bỏ qua lỗi (%s:246)", __name__, exc_info=True)
             except Exception as e:
-                if seq == getattr(self, "_cam_open_seq", seq):
-                    self._opening_cam_idx = None
+                with self.cam_lock:
+                    stale_err = seq != getattr(self, "_cam_open_seq", seq)
+                    if not stale_err:
+                        self._opening_cam_idx = None
+                if not stale_err:
                     self.log_ai(f"Không mở được Camera {src}: {e}")
                 return
 
@@ -273,7 +276,10 @@ class CameraPreviewMixin:
                 if not stale:
                     self.log_ai(f"Không mở được Camera {src}")
                 return
-            threading.Thread(target=self._cam_loop, args=(cap,), daemon=True).start()
+            loop_done = threading.Event()
+            with self.cam_lock:
+                self._cam_loop_done = loop_done
+            threading.Thread(target=self._cam_loop, args=(cap, loop_done), daemon=True).start()
             cam_name = next((c["label"] for c in cams_snap if c["index"] == src), f"Camera {src}")
             self.log_ai(f"[Camera] Đã mở {cam_name}")
 
@@ -289,55 +295,64 @@ class CameraPreviewMixin:
             self.latest_frame_ts = 0.0
             old_cap = self.cap
             self.cap = None
+            loop_done = getattr(self, "_cam_loop_done", None)
+            self._cam_loop_done = None
             if getattr(self, "_frame_ready", None) is not None:
                 self._frame_ready.notify_all()
         if old_cap is not None:
-            def _release_bg(c):
+            def _release_bg(c, ev):
+                # Đợi vòng đọc _cam_loop thoát khỏi cap.read() trước khi release() để tránh crash DirectShow
+                if ev is not None:
+                    ev.wait(timeout=1.5)
                 try:
                     c.release()
                 except Exception:
                     _LOG.debug("Bỏ qua lỗi (%s:294)", __name__, exc_info=True)
 
-            t_rel = threading.Thread(target=_release_bg, args=(old_cap,), daemon=True)
+            t_rel = threading.Thread(target=_release_bg, args=(old_cap, loop_done), daemon=True)
             self._cam_release_thread = t_rel
             t_rel.start()
 
-    def _cam_loop(self, cap):
+    def _cam_loop(self, cap, loop_done=None):
         fail_streak = 0
-        while self.cam_run and self.cap is cap:
-            try:
-                ok, frame = cap.read()
-            except Exception as e:
-                dbglog.log_debug_error("ERR_HW_CAM_READ", "Lỗi đọc khung hình từ camera", err=e)
-                break
-            if ok and frame is not None:
-                fail_streak = 0
-                with self.cam_lock:
-                    if not self.cam_run or self.cap is not cap:
-                        return
-                    self.latest_frame = frame
-                    self.latest_frame_ts = time.monotonic()
-                    self.frame_id += 1
-                    if getattr(self, "_frame_ready", None) is not None:
-                        self._frame_ready.notify_all()
-            else:
-                if isinstance(cap, phone_cam.PhoneRelayCapture):
-                    time.sleep(0.03)
-                    continue
-                fail_streak += 1
-                if fail_streak >= 65 and self.cam_run and self.cap is cap:
-                    self.log_ai("[Camera] Mất tín hiệu, đang tự kết nối lại...")
-                    dbglog.log_debug_error("ERR_HW_CAM_STALL", "Camera mất tín hiệu liên tiếp, thử mở lại")
-                    if getattr(self, "root", None) is not None:
-                        try:
-                            def reopen():
-                                if self.cap is cap and self.cam_run and not self._closing:
-                                    self.open_camera()
-                            self.ui_q.put(("call", lambda: self.root.after(600, reopen)))
-                        except Exception:
-                            _LOG.debug("Bỏ qua lỗi (%s:323)", __name__, exc_info=True)
+        try:
+            while self.cam_run and self.cap is cap:
+                try:
+                    ok, frame = cap.read()
+                except Exception as e:
+                    dbglog.log_debug_error("ERR_HW_CAM_READ", "Lỗi đọc khung hình từ camera", err=e)
                     break
-                time.sleep(0.03)
+                if ok and frame is not None:
+                    fail_streak = 0
+                    with self.cam_lock:
+                        if not self.cam_run or self.cap is not cap:
+                            return
+                        self.latest_frame = frame
+                        self.latest_frame_ts = time.monotonic()
+                        self.frame_id += 1
+                        if getattr(self, "_frame_ready", None) is not None:
+                            self._frame_ready.notify_all()
+                else:
+                    if isinstance(cap, phone_cam.PhoneRelayCapture):
+                        time.sleep(0.03)
+                        continue
+                    fail_streak += 1
+                    if fail_streak >= 65 and self.cam_run and self.cap is cap:
+                        self.log_ai("[Camera] Mất tín hiệu, đang tự kết nối lại...")
+                        dbglog.log_debug_error("ERR_HW_CAM_STALL", "Camera mất tín hiệu liên tiếp, thử mở lại")
+                        if getattr(self, "root", None) is not None:
+                            try:
+                                def reopen():
+                                    if self.cap is cap and self.cam_run and not self._closing:
+                                        self.open_camera()
+                                self.ui_q.put(("call", lambda: self.root.after(600, reopen)))
+                            except Exception:
+                                _LOG.debug("Bỏ qua lỗi (%s:323)", __name__, exc_info=True)
+                        break
+                    time.sleep(0.03)
+        finally:
+            if loop_done is not None:
+                loop_done.set()
 
     def _camera_is_live(self, now):
         stamp = getattr(self, "latest_frame_ts", 0.0) or 0.0

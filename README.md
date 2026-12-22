@@ -17,7 +17,7 @@ Hệ thống tích hợp phần cứng băng tải + servo (ESP32-S3), thị gi�
 | `phone_cam_server.py` | Stream camera điện thoại qua Wi-Fi/USB (HTTPS + token). |
 | `esp32_firmware/` | Firmware ESP32-S3 **V2.8.0**: FIFO 2 trạm, debounce cảm biến, checksum Serial `*XX`, watchdog mất host 5s, nút E-stop cứng GPIO13, tự dừng băng tải khi kẹt. |
 | `web_templates/` | Giao diện web `public.html`, `judge.html`, `index.html`, `index_classic.html`. |
-| `tests/` | Bộ kiểm thử `unittest` (208 test, gồm bảo mật web, FTS trigger, Drive sync, protocol/firmware an toàn). |
+| `tests/` | Bộ kiểm thử `unittest`/`pytest` (497 test, gồm bảo mật web, FTS trigger, Drive sync, thống kê trạm, protocol/firmware an toàn). |
 | `scripts/verify_assets.py` | Kiểm tra SHA-256 model/asset theo `assets_checksums.sha256` (asset lớn dùng Git LFS). |
 
 ## 2. Cách khởi chạy

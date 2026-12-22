@@ -410,7 +410,7 @@ def _sanitized_config(base_dir: str = BASE_DIR) -> dict:
         "capture_delay_ms": raw_cfg.get("capture_delay_ms", 180),
         "stop_to_capture": bool(raw_cfg.get("stop_to_capture", True)),
         "stop_settle_ms": max(40, min(800, _safe_int(raw_cfg.get("stop_settle_ms", 140), 140))),
-        "conveyor_speed": max(20, min(100, _safe_int(raw_cfg.get("conveyor_speed", 68), 68))),
+        "conveyor_speed": max(0, min(255, _safe_int(raw_cfg.get("conveyor_speed", 68), 68))),
         "sweep_hold_ms": raw_cfg.get("sweep_hold_ms", 380),
         "auto_reject_non_book": bool(raw_cfg.get("auto_reject_non_book", True)),
         "reject_rev_ms": raw_cfg.get("reject_rev_ms", 3000),
@@ -672,6 +672,31 @@ def _match_official_pdf_cover(base_dir: str, title: str, subject: str = "", grad
 
 
 _ONLINE_COVER_CACHE: dict[str, tuple[float, str]] = {}
+_ONLINE_COVER_CACHE_LOCK = threading.Lock()
+_ONLINE_COVER_CACHE_MAX = 512
+
+
+def _get_online_cover_cache(cache_key: str, now: float) -> str | None:
+    with _ONLINE_COVER_CACHE_LOCK:
+        cached = _ONLINE_COVER_CACHE.get(cache_key)
+        if not cached:
+            return None
+        if (now - cached[0]) < 86400.0:
+            return cached[1]
+        _ONLINE_COVER_CACHE.pop(cache_key, None)
+        return None
+
+
+def _set_online_cover_cache(cache_key: str, now: float, url: str) -> None:
+    with _ONLINE_COVER_CACHE_LOCK:
+        if len(_ONLINE_COVER_CACHE) >= _ONLINE_COVER_CACHE_MAX:
+            expired = [k for k, v in _ONLINE_COVER_CACHE.items() if (now - v[0]) >= 86400.0]
+            for k in expired:
+                _ONLINE_COVER_CACHE.pop(k, None)
+            while len(_ONLINE_COVER_CACHE) >= _ONLINE_COVER_CACHE_MAX:
+                oldest_k = min(_ONLINE_COVER_CACHE, key=lambda k: _ONLINE_COVER_CACHE[k][0])
+                _ONLINE_COVER_CACHE.pop(oldest_k, None)
+        _ONLINE_COVER_CACHE[cache_key] = (now, url)
 
 
 def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", isbn: str = "") -> tuple[str, bool]:
@@ -688,9 +713,9 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
         return "", True
     cache_key = f"{norm_t}|{_norm_vn_text(author)}|{str(isbn or '').strip()}"
     now = time.time()
-    cached = _ONLINE_COVER_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < 86400.0:
-        return cached[1], True
+    cached_url = _get_online_cover_cache(cache_key, now)
+    if cached_url is not None:
+        return cached_url, True
 
     def _clean_th(th_raw: str) -> str:
         th = str(th_raw or "").strip()
@@ -707,7 +732,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
         if isinstance(entry, dict):
             th = _clean_th(entry.get("thumbnail") or "")
             if th:
-                _ONLINE_COVER_CACHE[cache_key] = (now, th)
+                _set_online_cover_cache(cache_key, now, th)
                 return th, True
 
     def _from_tiki() -> str:
@@ -788,7 +813,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
         if url_found:
             break
     url_found = _safe_cover_url(url_found)
-    _ONLINE_COVER_CACHE[cache_key] = (now, url_found)
+    _set_online_cover_cache(cache_key, now, url_found)
     return url_found, False
 
 def _friendly_via_vn(via: str) -> str:
@@ -1245,8 +1270,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     backups_root = os.path.join(target_db.base_dir, "backups")
     _pin_fail_lock = threading.Lock()
     _pin_fails: dict[str, list[float]] = {}
+    _PIN_FAILS_MAX = 1024
     _pin_sessions: dict[str, float] = {}
     _pin_sessions_lock = threading.Lock()
+    _PIN_SESSIONS_MAX = 256
     _PIN_SESSION_TTL = 12 * 3600
     _COVER_CACHE_LOCK = threading.Lock()
     _COVER_REBUILD_LOCK = threading.Lock()
@@ -1299,7 +1326,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     def _pin_locked(remote: str, now_m: float) -> bool:
         with _pin_fail_lock:
             fails = [t for t in _pin_fails.get(remote, []) if (now_m - t) < 60.0]
-            _pin_fails[remote] = fails
+            if fails:
+                _pin_fails[remote] = fails
+            else:
+                _pin_fails.pop(remote, None)
             return len(fails) >= 8
 
     def _verify_pin_value(got: str, req_pin: str) -> tuple:
@@ -1310,6 +1340,16 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             return 429, "Quá nhiều lần nhập sai mã PIN, vui lòng thử lại sau 60s"
         if not got or not hmac.compare_digest(got.encode("utf-8"), req_pin.encode("utf-8")):
             with _pin_fail_lock:
+                if remote not in _pin_fails and len(_pin_fails) >= _PIN_FAILS_MAX:
+                    stale = [
+                        k for k, ts in _pin_fails.items()
+                        if not ts or (now_m - max(ts)) >= 60.0
+                    ]
+                    for k in stale:
+                        _pin_fails.pop(k, None)
+                    while len(_pin_fails) >= _PIN_FAILS_MAX:
+                        oldest_ip = min(_pin_fails, key=lambda k: max(_pin_fails[k]) if _pin_fails[k] else 0.0)
+                        _pin_fails.pop(oldest_ip, None)
                 lst = [t for t in _pin_fails.get(remote, []) if (now_m - t) < 60.0]
                 lst.append(now_m)
                 _pin_fails[remote] = lst
@@ -1385,6 +1425,9 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         with _pin_sessions_lock:
             for k in [k for k, v in _pin_sessions.items() if v < now_s]:
                 _pin_sessions.pop(k, None)
+            while len(_pin_sessions) >= _PIN_SESSIONS_MAX:
+                oldest_tok = min(_pin_sessions, key=lambda k: _pin_sessions[k])
+                _pin_sessions.pop(oldest_tok, None)
             _pin_sessions[tok] = now_s + _PIN_SESSION_TTL
         resp = jsonify({"ok": True})
         secure_cookie = bool(request.is_secure) or str(os.environ.get("BOOKSORT_HTTPS") or "").strip() == "1"
@@ -1416,7 +1459,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             "/api/db/", "/api/export/", "/api/loans", "/api/scans",
             "/api/rfid", "/api/books", "/api/book-search", "/api/inventory", "/api/events",
             "/api/learned", "/api/dashboard", "/api/firebase", "/api/statistics",
-            "/api/digitize/", "/api/slims/",
+            "/api/digitize/", "/api/slims/", "/api/health", "/api/telemetry",
+            "/api/slims_bg_status", "/api/web-ui-mode",
         ))
         if not (is_write_api or is_sensitive_get):
             return None
@@ -1834,9 +1878,9 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
 
         if "conveyor_speed" in body:
             try:
-                raw_cfg["conveyor_speed"] = max(20, min(100, int(float(body.get("conveyor_speed")))))
+                raw_cfg["conveyor_speed"] = max(0, min(255, int(float(body.get("conveyor_speed")))))
             except (TypeError, ValueError):
-                return jsonify({"ok": False, "error": "Tốc độ băng tải không hợp lệ (20-100)"}), 400
+                return jsonify({"ok": False, "error": "Tốc độ băng tải không hợp lệ (0-255 PWM)"}), 400
 
         if "cloud_provider" in body:
             cp = str(body.get("cloud_provider") or "").strip().lower()
@@ -2159,7 +2203,10 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         exp = body.get("expected_bin")
         if not exp:
             return jsonify({"ok": False, "error": "Thiếu nhãn ngăn expected_bin (1R/2R/PASS)"}), 400
-        updated = target_db.verify_scan(scan_id, exp, teach=bool(body.get("teach", True)))
+        try:
+            updated = target_db.verify_scan(scan_id, exp, teach=bool(body.get("teach", True)))
+        except ValueError as e:
+            return jsonify({"ok": False, "error": _client_error(e)}), 400
         if not updated:
             return jsonify({"ok": False, "error": "Không tìm thấy lượt quét"}), 404
         return jsonify({"ok": True, "item": _decorate_scan(updated)})
@@ -2374,6 +2421,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
 
         raw_cfg = _read_json(os.path.join(target_db.base_dir, "config.json"), {})
         cam_src = cam_utils.parse_camera_source(raw_cfg.get("cam_idx"), default=0)
+        cap = None
         try:
             import cv2
             if isinstance(cam_src, int) and os.name == "nt":
@@ -2381,7 +2429,6 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             else:
                 cap = cv2.VideoCapture(cam_src)
             if not cap.isOpened():
-                cap.release()
                 return jsonify({
                     "ok": False,
                     "camera_busy": True,
@@ -2392,7 +2439,6 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 ok_f, fr = cap.read()
                 if ok_f and fr is not None and fr.size > 0:
                     frame = fr
-            cap.release()
             if frame is None:
                 return jsonify({
                     "ok": False,
@@ -2406,6 +2452,12 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             return jsonify({"ok": True, "image_path": rel, "image_url": _scan_url(rel)})
         except Exception as e:
             return jsonify({"ok": False, "error": _client_error(e, "Lỗi chụp ảnh lúc mượn")}), 500
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
 
     @app.post("/api/loans/<int:loan_id>/compare-return")
     def api_compare_return_loan(loan_id: int):
@@ -2416,6 +2468,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         loan = target_db.get_loan(loan_id)
         if not loan:
             return jsonify({"ok": False, "error": "Không tìm thấy phiếu mượn"}), 404
+        if str(loan.get("status") or "").upper() == "RETURNED":
+            return jsonify({"ok": False, "error": "Phiếu mượn đã trả xong, không thể đối chứng lại"}), 409
 
         before_rel = loan.get("borrow_image") or loan.get("book_cover_image") or ""
         before_abs = target_db._resolve_scan_image_abs(before_rel)
@@ -2437,10 +2491,12 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
             if decoded is None or getattr(decoded, "size", 0) == 0:
                 return jsonify({"ok": False, "error": "Tệp tải lên không phải ảnh hợp lệ"}), 400
+            if (decoded.shape[0] * decoded.shape[1]) > 20_000_000:
+                return jsonify({"ok": False, "error": "Ảnh quá lớn (tối đa 20 MP)"}), 413
             ok_enc, jbuf = cv2.imencode(".jpg", decoded, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
             if not ok_enc:
                 return jsonify({"ok": False, "error": "Không mã hóa được ảnh tải lên"}), 500
-            fname = f"return_loan_{loan_id}_{int(time.time())}.jpg"
+            fname = f"return_loan_{loan_id}_{int(time.time() * 1000)}.jpg"
             after_abs = os.path.join(scans_root, fname)
             with open(after_abs, "wb") as out_fh:
                 out_fh.write(jbuf.tobytes())
@@ -2448,13 +2504,14 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         else:
             body = request.get_json(silent=True) or {}
             scan_id = _safe_int(body.get("scan_id"), 0)
-            if scan_id:
+            if scan_id > 0:
                 sc = target_db.get_scan_detail(scan_id)
                 if sc:
                     after_rel = sc.get("image_path") or ""
                     after_abs = target_db._resolve_scan_image_abs(after_rel)
-            if not after_abs:
-                # Mặc định lấy ảnh quét băng tải gần nhất
+                if not after_abs:
+                    return jsonify({"ok": False, "error": f"Không tìm thấy ảnh hợp lệ cho lượt quét #{scan_id}"}), 404
+            else:
                 latest = target_db.list_scans(page=1, per_page=5)["items"]
                 for s in latest:
                     cand = target_db._resolve_scan_image_abs(s.get("image_path") or "")
@@ -2466,7 +2523,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         if not after_abs:
             return jsonify({"ok": False, "error": "Chưa có ảnh lúc trả (hãy quét sách trên băng tải hoặc chọn tệp ảnh trả)"}), 400
 
-        cmp_name = f"compare_loan_{loan_id}_{int(time.time())}.jpg"
+        cmp_name = f"compare_loan_{loan_id}_{int(time.time() * 1000)}.jpg"
         cmp_abs = os.path.join(scans_root, cmp_name)
         cmp_rel = f"scans/{cmp_name}"
 
@@ -2496,6 +2553,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         loan = target_db.get_loan(loan_id)
         if not loan:
             return jsonify({"ok": False, "error": "Không tìm thấy phiếu mượn"}), 404
+        if str(loan.get("status") or "").upper() == "RETURNED":
+            return jsonify({"ok": False, "error": "Phiếu mượn đã trả xong, không thể đối chứng lại"}), 409
         before_rel = loan.get("borrow_image") or loan.get("book_cover_image") or ""
         before_abs = target_db._resolve_scan_image_abs(before_rel)
         if not before_abs:
@@ -2504,6 +2563,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         raw_cfg = _read_json(os.path.join(target_db.base_dir, "config.json"), {})
         cam_src = cam_utils.parse_camera_source(raw_cfg.get("cam_idx"), default=0)
 
+        cap = None
         try:
             import cv2
             if isinstance(cam_src, int) and os.name == "nt":
@@ -2511,7 +2571,6 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             else:
                 cap = cv2.VideoCapture(cam_src)
             if not cap.isOpened():
-                cap.release()
                 return jsonify({
                     "ok": False,
                     "camera_busy": True,
@@ -2522,7 +2581,6 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 ok_f, fr = cap.read()
                 if ok_f and fr is not None and fr.size > 0:
                     frame = fr
-            cap.release()
             if frame is None:
                 return jsonify({
                     "ok": False,
@@ -2531,7 +2589,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 }), 409
 
             os.makedirs(scans_root, exist_ok=True)
-            ts_id = int(time.time())
+            ts_id = int(time.time() * 1000)
             after_name = f"return_cam_loan_{loan_id}_{ts_id}.jpg"
             after_abs = os.path.join(scans_root, after_name)
             after_rel = f"scans/{after_name}"
@@ -2559,6 +2617,12 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             return jsonify({"ok": True, "comparison": res})
         except Exception as e:
             return jsonify({"ok": False, "error": _client_error(e, "Lỗi chụp từ camera băng tải")}), 500
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
 
     @app.post("/api/loans/<int:loan_id>/return")
     def api_return_loan(loan_id: int):
@@ -2619,8 +2683,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         safe_name = os.path.basename(filename)
         if not safe_name.endswith(".db") or safe_name != filename:
             return jsonify({"ok": False, "error": "Tên tệp không hợp lệ"}), 400
-        full_p = os.path.abspath(os.path.join(backups_root, safe_name))
-        if not full_p.startswith(os.path.abspath(backups_root) + os.sep) or not os.path.isfile(full_p):
+        full_p = os.path.realpath(os.path.join(backups_root, safe_name))
+        if not full_p.startswith(os.path.realpath(backups_root) + os.sep) or not os.path.isfile(full_p):
             return jsonify({"ok": False, "error": "Không tìm thấy bản sao lưu"}), 404
         return send_from_directory(backups_root, safe_name, as_attachment=True)
 
@@ -2655,12 +2719,12 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
         for cname, cc in cr6.get("classes", {}).items():
             dm = (cr6.get("done") or {}).get(cname, {})
             s1, s2, s3 = cc.get("bin1_subject", ""), cc.get("bin2_subject", ""), cc.get("bin3_subject", "")
-            w.writerow([
+            w.writerow([ldb.LibraryDB._csv_safe_cell(x) for x in [
                 cname, cc.get("grade", ""),
                 s1, cc.get("bin1_target", 0), int(dm.get(s1, 0) or 0),
                 s2, cc.get("bin2_target", 0), int(dm.get(s2, 0) or 0),
                 s3, cc.get("bin3_target", 0), int(dm.get(s3, 0) or 0),
-            ])
+            ]])
         return Response(
             buf.getvalue(),
             mimetype="text/csv; charset=utf-8",
@@ -2835,8 +2899,6 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
                 if web_res and web_res.get("found"):
                     return web_res
                 off_res = _bl.lookup_offline_catalog(q_clean, cache=cache)
-                if off_res and "vn_catalog" in (off_res.get("sources") or []):
-                    return None
                 if off_res and off_res.get("found"):
                     out_fast = dict(off_res)
                     if out_fast.get("authors") and not out_fast.get("author"):
@@ -3253,8 +3315,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
             if not _remote_is_local():
                 return Response("Forbidden", status=403, mimetype="text/plain")
             is_public_cover = True
-        full_p = os.path.abspath(os.path.join(scans_root, safe_name))
-        if not full_p.startswith(os.path.abspath(scans_root) + os.sep) or not os.path.isfile(full_p):
+        full_p = os.path.realpath(os.path.join(scans_root, safe_name))
+        if not full_p.startswith(os.path.realpath(scans_root) + os.sep) or not os.path.isfile(full_p):
             return Response("Not Found", status=404)
         resp = send_from_directory(scans_root, safe_name)
         resp.headers["Cache-Control"] = "public, max-age=3600" if is_public_cover else "private, no-store"
@@ -3299,7 +3361,8 @@ def ensure_dashboard_running(host: str = "127.0.0.1", port: int = 8080, open_bro
                 except OSError:
                     _LOG.debug("Bỏ qua lỗi (%s:2477)", __name__, exc_info=True)
     if open_browser:
-        webbrowser.open(url)
+        open_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+        webbrowser.open(f"http://{open_host}:{port}")
     return url
 
 

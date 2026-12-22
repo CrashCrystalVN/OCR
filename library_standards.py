@@ -45,6 +45,24 @@ _VN_SURNAMES = {
     "dang", "bui", "do", "ho", "ngo", "duong", "ly", "doan", "trinh",
     "dinh", "mai", "truong", "to", "nam", "cao", "dao", "ha", "luu", "ta",
     "chu", "la", "thai", "trieu", "ton", "phung", "vuong",
+    "luong", "khuat", "quach", "mac", "lam", "diep", "nghiem", "khong",
+    "nong", "bach", "au", "kieu", "luc", "tong", "mach", "thach", "giang",
+    "vi", "ma", "lo", "cam", "sam", "ong", "co", "tu", "ngan", "chiem",
+    "lieu", "phu", "hoa",
+}
+
+_STRICT_VN_FAMILY_SURNAMES = {
+    "nguyen", "tran", "le", "pham", "hoang", "huynh", "phan", "vu", "vo",
+    "dang", "bui", "do", "ho", "ngo", "duong", "luong", "dinh", "truong",
+    "doan", "trinh", "luu", "ta", "dao", "phung", "khuat", "quach", "nghiem",
+    "khong", "nong", "kieu", "luc", "ton", "chu", "trieu", "mac", "diep",
+}
+
+_VN_MIDDLE_TOKENS = {
+    "van", "thi", "huu", "duc", "minh", "quoc", "ngoc", "thanh", "xuan",
+    "gia", "duy", "kim", "phuong", "hong", "thu", "thuy", "hai", "hoai",
+    "tuan", "ba", "dinh", "sy", "si", "the", "khac", "cong", "quang",
+    "tien", "manh", "anh", "bao", "nhat", "hoang",
 }
 
 
@@ -147,10 +165,27 @@ def classify_19_rows(
     d = str(ddc or "").strip()
 
     row = _ROW_BY_ID["D01"]
-    for row_id, ddc_prefixes, kws in _ROW19_RULES:
-        if (ddc_prefixes and any(d.startswith(p) for p in ddc_prefixes)) or any(k in t for k in kws):
-            row = _ROW_BY_ID[row_id]
-            break
+    matched = False
+    # Ưu tiên khớp D18 (tác phẩm văn học cụ thể) trước khi rơi về D14 chung (DDC 8xx).
+    _d18_kws = next((kws for rid, _p, kws in _ROW19_RULES if rid == "D18"), ())
+    if (not d or d.startswith("8")) and any(k in t for k in _d18_kws):
+        row = _ROW_BY_ID["D18"]
+        matched = True
+    # Sau đó ưu tiên khớp mã DDC tường minh trên toàn bảng trước khi fallback sang từ khóa.
+    if not matched and d:
+        for row_id, ddc_prefixes, _kws in _ROW19_RULES:
+            if ddc_prefixes and any(d.startswith(p) for p in ddc_prefixes):
+                row = _ROW_BY_ID[row_id]
+                matched = True
+                break
+    if not matched:
+        for row_id, _ddc_prefixes, kws in _ROW19_RULES:
+            if any(
+                (re.search(rf"\b{re.escape(k.strip())}\b", t) if len(k.strip()) <= 5 else (k in t))
+                for k in kws
+            ):
+                row = _ROW_BY_ID[row_id]
+                break
 
     eff_ddc = d or row["ddc_map"]
     lcc = infer_lcc_code(eff_ddc, title, subject)
@@ -289,7 +324,7 @@ def _encode_first_syllable(word: str) -> str:
 def vn_cutter_code(text: str, mode: str = "title") -> str:
     """
     Tạo Ký hiệu Tác giả / Tên sách chuẩn Thư viện Việt Nam (Bảng Kí Hiệu Tác Giả, trang 98-103):
-      - mode="author": Quy tắc 6/7/10 — <Ký hiệu tiếng 1><Chữ cái đầu tiếng 2 IN HOA> (vd: Phạm Hùng -> PH104H, Nguyễn Đình Thi -> NG527Đ).
+      - mode="author": Quy tắc 6/7/10 — <Ký hiệu tiếng 1><Chữ cái đầu TÊN/từ cuối IN HOA> (vd: Phạm Hùng -> PH104H, Nguyễn Đình Thi -> NG527T).
       - mode="title" / "org": Quy tắc 11/13 — <Ký hiệu tiếng 1><Chữ cái đầu tiếng 2 viết thường> (vd: Đại số 10 -> Đ103s, Viện chăn nuôi -> V305c).
       - Quy tắc 12: Tên viết tắt (C, CB, Đ.X, N.K.H) -> <Chữ 1>000<Chữ 2 nếu có>.
     """
@@ -388,12 +423,106 @@ def _clean_single_author_name(entry: str) -> str:
     return " ".join(s.split())
 
 
+_VN_SPECIFIC_CHARS = frozenset("ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ")
+
+
+def normalize_vn_author_name(name: str, hint_author: str = "") -> str:
+    """
+    Khôi phục trật tự tên tác giả Việt Nam bị đảo từ API/biên mục (vd: 'Hoàng, Văn Vân',
+    'Vân, Hoàng Văn', 'Văn Vân Hoàng' -> 'Hoàng Văn Vân') và dạng 'Last, First' ('Coelho, Paulo'),
+    nhưng giữ nguyên danh sách nhiều tác giả và không đảo nhầm tên nước ngoài hay tên VN hợp lệ.
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+
+    # 1) Dạng 1 dấu phẩy: 'left, right' với left chỉ có 1 từ
+    if (
+        ";" not in raw
+        and "\n" not in raw
+        and "(" not in raw
+        and raw.count(",") == 1
+        and not _AUTHOR_ROLE_PREFIX_RE.search(raw)
+    ):
+        left, right = [" ".join(x.split()) for x in raw.split(",", 1)]
+        if left and right and len(left.split()) == 1:
+            left_n = _norm(left)
+            right_parts_n = _norm(right).split()
+            if (
+                len(right.split()) >= 2
+                and right_parts_n
+                and right_parts_n[0] in _STRICT_VN_FAMILY_SURNAMES
+                and left_n not in _STRICT_VN_FAMILY_SURNAMES
+            ):
+                return f"{right} {left}"
+            if left_n in _VN_SURNAMES:
+                return f"{left} {right}"
+            if right_parts_n and right_parts_n[0] in _VN_SURNAMES:
+                return f"{right} {left}"
+            if 1 <= len(right.split()) <= 2 and not any(ch in _VN_SPECIFIC_CHARS for ch in raw.lower()):
+                return f"{right} {left}"
+        return " ".join(raw.split()).strip()
+
+    if "," in raw or ";" in raw or "\n" in raw or "(" in raw:
+        return raw if "\n" in raw else " ".join(raw.split()).strip()
+
+    s = " ".join(raw.split()).strip()
+    parts = s.split()
+    norm_parts = _norm(s).split()
+    if len(parts) < 3 or len(norm_parts) != len(parts):
+        return s
+
+    # 2a) Anagram so với hint_author (khôi phục cả thứ tự và dấu tiếng Việt)
+    hint_clean = " ".join(str(hint_author or "").split()).strip()
+    if hint_clean:
+        hint_norm_parts = _norm(hint_clean).split()
+        if (
+            len(hint_norm_parts) == len(norm_parts)
+            and sorted(norm_parts) == sorted(hint_norm_parts)
+            and norm_parts != hint_norm_parts
+        ):
+            return hint_clean
+
+    # 2b) Heuristic chặt chẽ: token đầu là tên đệm VN (không phải họ chặt), token cuối là họ VN chặt
+    _nfd = unicodedata.normalize("NFD", s.lower())
+    has_vn_diacritic = any(c in "ăâđêôơư" for c in s.lower()) or any(
+        c in "\u0306\u0309\u0323\u031b" for c in _nfd
+    )
+    all_short_vn_alpha = all(p.isalpha() and len(p) <= 7 for p in parts)
+    if (
+        (has_vn_diacritic or all_short_vn_alpha)
+        and norm_parts[-1] in _STRICT_VN_FAMILY_SURNAMES
+        and norm_parts[0] in _VN_MIDDLE_TOKENS
+        and norm_parts[0] not in _STRICT_VN_FAMILY_SURNAMES
+    ):
+        return " ".join([parts[-1]] + parts[:-1])
+
+    return s
+
+
 def extract_primary_author(raw_author: str, raw_co_authors: str = "") -> tuple[str, str]:
     """
     Tách đúng 1 tên Tác giả chính (ưu tiên Tổng Chủ biên -> Chủ biên -> tác giả đầu tiên),
     loại bỏ chức danh/ngoặc đơn và đẩy toàn bộ đồng tác giả còn lại sang Đồng tác giả.
+    Hỗ trợ dạng AACR2 'Họ, Tên' (vd: 'Coelho, Paulo', 'Hoàng, Văn Vân', 'Vân, Hoàng Văn').
     """
-    a_parts = [p.strip() for p in re.split(r"[,;\n]+", str(raw_author or "")) if p.strip()]
+    raw_a = str(raw_author or "").strip()
+    # Chuẩn hóa dạng đảo 1 dấu phẩy trước khi tách danh sách nhiều tác giả
+    if (
+        raw_a
+        and ";" not in raw_a
+        and "\n" not in raw_a
+        and raw_a.count(",") == 1
+        and "(" not in raw_a
+        and not _AUTHOR_ROLE_PREFIX_RE.search(raw_a)
+    ):
+        norm_single = normalize_vn_author_name(raw_a)
+        if "," not in norm_single:
+            a_parts = [norm_single]
+        else:
+            a_parts = [p.strip() for p in re.split(r"[,;\n]+", raw_a) if p.strip()]
+    else:
+        a_parts = [p.strip() for p in re.split(r"[,;\n]+", raw_a) if p.strip()]
     c_parts = [p.strip() for p in re.split(r"[,;\n]+", str(raw_co_authors or "")) if p.strip()]
     all_parts = a_parts + c_parts
     if not all_parts:
@@ -408,10 +537,10 @@ def extract_primary_author(raw_author: str, raw_co_authors: str = "") -> tuple[s
         if found_cb is not None:
             chosen_idx = found_cb
 
-    primary = _clean_single_author_name(all_parts[chosen_idx])
+    primary = normalize_vn_author_name(_clean_single_author_name(all_parts[chosen_idx]))
     if not primary:
         for i, p in enumerate(all_parts):
-            cand = _clean_single_author_name(p)
+            cand = normalize_vn_author_name(_clean_single_author_name(p))
             if cand:
                 primary = cand
                 chosen_idx = i
@@ -424,7 +553,7 @@ def extract_primary_author(raw_author: str, raw_co_authors: str = "") -> tuple[s
     for i, p in enumerate(all_parts):
         if i == chosen_idx:
             continue
-        cleaned = _clean_single_author_name(p)
+        cleaned = normalize_vn_author_name(_clean_single_author_name(p))
         if cleaned and cleaned.lower() not in seen:
             seen.add(cleaned.lower())
             co_list.append(cleaned)
@@ -441,8 +570,9 @@ def format_aacr2_author(author: str) -> dict:
     if not raw:
         return {"raw": "", "formatted": "", "is_foreign": False, "cutter": ""}
 
-    # Nếu có ký tự tiếng Việt có dấu (trừ chữ thuần ASCII) -> tác giả Việt Nam
-    has_vn_diacritic = any(ord(c) > 127 for c in raw)
+    # Chỉ nhận ký tự đặc thù tiếng Việt (ăâđêôơư và dấu thanh/móc VN), tránh nhầm 'Saint-Exupéry'/'José' là tác giả VN
+    _nfd = unicodedata.normalize("NFD", raw.lower())
+    has_vn_diacritic = any(c in "ăâđêôơư" for c in raw.lower()) or any(c in "\u0306\u0309\u0323\u031b" for c in _nfd)
     first_tok = _norm(raw).split()[0] if _norm(raw).split() else ""
     is_vn = has_vn_diacritic or (first_tok in _VN_SURNAMES)
 
@@ -567,67 +697,75 @@ def build_marc21_text(
     dkcb = str(r.get("Mã ĐKCB") or "").strip()
     price = str(r.get("Giá Bìa") or "").strip()
 
+    def _msafe(val: str) -> str:
+        return str(val or "").replace("$", " ").replace("\r", " ").replace("\n", " ").strip()
+
     lines = ["=LDR  00000nam a2200000Ia 4500"]
     if isbn or price:
         f020 = "=020  \\\\"
         if isbn:
-            f020 += f"$a{isbn}"
+            f020 += f"$a{_msafe(isbn)}"
         if price:
-            f020 += f"$c{price} VND"
+            f020 += f"$c{_msafe(price)} VND"
         lines.append(f020)
     if ddc:
-        lines.append(f"=082  04$a{ddc}$223")
+        lines.append(f"=082  04$a{_msafe(ddc)}$223")
     if bbk_code:
-        lines.append(f"=084  \\\\$a{bbk_code}$2bbk")
+        lines.append(f"=084  \\\\$a{_msafe(bbk_code)}$2bbk")
 
     if author:
         a_info = format_aacr2_author(author)
         ind1 = "1" if a_info["is_foreign"] else "0"
-        lines.append(f"=100  {ind1}\\$a{a_info['formatted']}")
+        lines.append(f"=100  {ind1}\\$a{_msafe(a_info['formatted'])}")
 
     ind1_245 = "1" if author else "0"
-    f245 = f"=245  {ind1_245}0$a{title}"
+    f245 = f"=245  {ind1_245}0$a{_msafe(title)}"
     if subtitle:
-        f245 += f"$b{subtitle}"
+        f245 += f"$b{_msafe(subtitle)}"
     if author or co_auth:
-        resp = "; ".join(x for x in (author, co_auth) if x)
+        resp = "; ".join(_msafe(x) for x in (author, co_auth) if x)
         f245 += f"$c{resp}"
     lines.append(f245)
 
     if edition:
-        lines.append(f"=250  \\\\$a{edition}")
+        lines.append(f"=250  \\\\$a{_msafe(edition)}")
     if place or pub or year:
         f264 = "=264  \\1"
         if place:
-            f264 += f"$a{place}"
+            f264 += f"$a{_msafe(place)}"
         if pub:
-            f264 += f"$b{pub}"
+            f264 += f"$b{_msafe(pub)}"
         if year:
-            f264 += f"$c{year}"
+            f264 += f"$c{_msafe(year)}"
         lines.append(f264)
     if pages or size:
         f300 = "=300  \\\\"
         if pages:
-            f300 += f"$a{pages} tr."
+            f300 += f"$a{_msafe(pages)} tr."
         if size:
-            f300 += f"$c{size} cm"
+            f300 += f"$c{_msafe(size)} cm"
         lines.append(f300)
     if series:
-        lines.append(f"=490  0\\$a{series}")
+        lines.append(f"=490  0\\$a{_msafe(series)}")
     if note1:
-        lines.append(f"=500  \\\\$a{note1}")
+        lines.append(f"=500  \\\\$a{_msafe(note1)}")
     if co_auth and author:
-        lines.append(f"=700  0\\$a{co_auth}")
+        for _ca in re.split(r"[;\n]+", str(co_auth)):
+            _ca_s = _msafe(_ca)
+            if _ca_s:
+                _ca_info = format_aacr2_author(_ca_s)
+                _ind1_700 = "1" if _ca_info["is_foreign"] else "0"
+                lines.append(f"=700  {_ind1_700}\\$a{_msafe(_ca_info['formatted'])}")
     if ddc or cutter or dkcb or row_19_id:
         f852 = "=852  \\\\"
         if row_19_id:
-            f852 += f"$b{row_19_id}"
+            f852 += f"$b{_msafe(row_19_id)}"
         if ddc:
-            f852 += f"$h{ddc}"
+            f852 += f"$h{_msafe(ddc)}"
         if cutter:
-            f852 += f"$i{cutter}"
+            f852 += f"$i{_msafe(cutter)}"
         if dkcb:
-            f852 += f"$p{dkcb}"
+            f852 += f"$p{_msafe(dkcb)}"
         lines.append(f852)
 
     return "\n".join(lines)
@@ -641,8 +779,19 @@ def export_marc21_bytes(biblio_rows: list[dict]) -> bytes:
         if not title:
             continue
         ddc = str(row.get("Mã P.Loại") or "").strip()
-        r19 = classify_19_rows(title, ddc=ddc)
-        records.append(build_marc21_text(row, bbk_code=r19["bbk_code"], row_19_id=r19["row_id"]))
+        r19 = classify_19_rows(
+            title,
+            ddc=ddc,
+            author=str(row.get("Tác giả chính") or ""),
+        )
+        records.append(
+            build_marc21_text(
+                row,
+                isbn=str(row.get("ISBN") or row.get("Mã Thư Mục") or ""),
+                bbk_code=r19["bbk_code"],
+                row_19_id=r19["row_id"],
+            )
+        )
     return ("\n\n".join(records) + ("\n" if records else "")).encode("utf-8")
 
 

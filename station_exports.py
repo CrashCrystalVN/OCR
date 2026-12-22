@@ -225,9 +225,9 @@ def _text(value):
 
 
 def _safe(value):
-    """Giá trị an toàn để ghi vào CSV/Excel: chống công thức + ký tự điều khiển."""
+    """Giá trị an toàn để ghi vào CSV/Excel: chống công thức (kể cả khoảng trắng đầu) + ký tự điều khiển."""
     text = _text(value)
-    if text[:1] in ("=", "+", "-", "@") and not _is_number(text):
+    if text.lstrip()[:1] in ("=", "+", "-", "@") and not _is_number(text):
         return "'" + text
     return text
 
@@ -248,7 +248,7 @@ def _num(value, decimals=0):
 
 
 def _fmt_metric(key, value):
-    if value is None:
+    if value is None or value == _EMPTY:
         return _EMPTY
     if key in _PCT_METRICS:
         return _num(value, 1) + "%"
@@ -488,16 +488,17 @@ def _render_xlsx(data):
     for r, row_data in enumerate(rows, start=2):
         for idx, col in enumerate(columns, start=1):
             detail.cell(row=r, column=idx, value=_safe(_localized_row_value(col, row_data))).font = base_font
+    from openpyxl.utils import get_column_letter
     for idx, col in enumerate(columns, start=1):
         width = 14
         if col == "title":
             width = 42
         elif col in ("id", "bin", "via", "latency_ms", "status", "expected_bin", "verified"):
             width = 12
-        detail.column_dimensions[chr(64 + idx) if idx <= 26 else "A"].width = width
+        detail.column_dimensions[get_column_letter(idx)].width = width
     detail.freeze_panes = "A2"
     detail.auto_filter.ref = "A1:%s%d" % (
-        (chr(64 + len(columns)) if len(columns) <= 26 else "Z"),
+        get_column_letter(max(1, len(columns))),
         max(1, len(rows) + 1),
     )
 
@@ -720,11 +721,11 @@ def _pdf_footers(writer):
 
 def _import_fitz():
     try:
-        import fitz  # PyMuPDF < 1.24
+        import pymupdf as fitz  # PyMuPDF >= 1.24
 
         return fitz
     except ImportError:  # pragma: no cover
-        import pymupdf as fitz  # PyMuPDF >= 1.24
+        import fitz  # PyMuPDF < 1.24
 
         return fitz
 
@@ -733,46 +734,53 @@ def _render_pdf(data):
     fitz = _import_fitz()
 
     doc = fitz.open()
-    reg_file, bold_file = _pdf_font_files()
-    if reg_file:
-        reg_font = fitz.Font(fontfile=reg_file)
-        if bold_file and bold_file != reg_file:
-            reg_name, bold_name = "VReg", "VBold"
-            bold_font = fitz.Font(fontfile=bold_file)
-        else:
-            reg_name = bold_name = "VReg"
-            bold_file = reg_file
-            bold_font = reg_font
-    else:  # pragma: no cover - phụ thuộc hệ thống không có font Unicode
-        reg_name, bold_name = "helv", "hebo"
-        reg_font = fitz.Font("helv")
-        bold_font = fitz.Font("hebo")
+    try:
+        reg_file, bold_file = _pdf_font_files()
+        if reg_file:
+            reg_font = fitz.Font(fontfile=reg_file)
+            if bold_file and bold_file != reg_file:
+                reg_name, bold_name = "VReg", "VBold"
+                bold_font = fitz.Font(fontfile=bold_file)
+            else:
+                reg_name = bold_name = "VReg"
+                bold_file = reg_file
+                bold_font = reg_font
+        else:  # pragma: no cover - phụ thuộc hệ thống không có font Unicode
+            reg_name, bold_name = "helv", "hebo"
+            reg_font = fitz.Font("helv")
+            bold_font = fitz.Font("hebo")
 
-    writer = _PdfWriter(doc, reg_name, bold_name, reg_font, bold_font, reg_file, bold_file)
+        writer = _PdfWriter(doc, reg_name, bold_name, reg_font, bold_font, reg_file, bold_file)
 
-    writer.text("BÁO CÁO THỐNG KÊ TRẠM PHÂN LOẠI", size=16, bold=True, center=True, gap=4, color=(0.06, 0.31, 0.28))
-    for line in _filter_lines(data):
-        writer.text(line, size=9, color=(0.35, 0.35, 0.35))
-    writer.text("Tạo lúc: " + _now_str(), size=9, color=(0.35, 0.35, 0.35), gap=8)
+        writer.text("BÁO CÁO THỐNG KÊ TRẠM PHÂN LOẠI", size=16, bold=True, center=True, gap=4, color=(0.06, 0.31, 0.28))
+        for line in _filter_lines(data):
+            writer.text(line, size=9, color=(0.35, 0.35, 0.35))
+        writer.text("Tạo lúc: " + _now_str(), size=9, color=(0.35, 0.35, 0.35), gap=8)
 
-    writer.text("CHỈ SỐ TỔNG QUAN", size=11, bold=True, gap=4)
-    _pdf_metrics(writer, data)
+        writer.text("CHỈ SỐ TỔNG QUAN", size=11, bold=True, gap=4)
+        _pdf_metrics(writer, data)
 
-    for key, title in _DIST_SECTIONS:
-        items = _dist_items(data.get(key))
-        writer.text(title, size=11, bold=True, gap=4)
-        if not items:
-            writer.leader(_EMPTY, _num(0, 0))
-        else:
-            for label, count in items:
-                writer.leader(_text(_localize_dist_label(key, label)), _num(count, 0))
-        writer.y += 5
+        for key, title in _DIST_SECTIONS:
+            items = _dist_items(data.get(key))
+            writer.text(title, size=11, bold=True, gap=4)
+            if not items:
+                writer.leader(_EMPTY, _num(0, 0))
+            else:
+                for label, count in items:
+                    writer.leader(_text(_localize_dist_label(key, label)), _num(count, 0))
+            writer.y += 5
 
-    writer.text("LỊCH SỬ CHI TIẾT", size=11, bold=True, gap=4)
-    _pdf_detail(writer, data)
+        writer.text("LỊCH SỬ CHI TIẾT", size=11, bold=True, gap=4)
+        _pdf_detail(writer, data)
 
-    _pdf_footers(writer)
-    return doc.tobytes()
+        _pdf_footers(writer)
+        try:
+            doc.subset_fonts()
+        except Exception:
+            pass
+        return doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()
 
 
 # ---------------------------------------------------------------------------

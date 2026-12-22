@@ -63,15 +63,15 @@ GRADE_UNKNOWN = "Khác"
 
 _SUBJECT_CANON = (
     ("Toán", ("toan",)),
-    ("Ngữ Văn", ("ngu van", "van hoc", "van")),
+    ("Ngữ Văn", ("ngu van", "van hoc")),
     ("Tiếng Anh", ("tieng anh", "english", "anh van")),
-    ("Vật Lí", ("vat li", "vat ly", "ly")),
-    ("Hóa Học", ("hoa hoc", "hoa")),
-    ("Sinh Học", ("sinh hoc", "sinh")),
-    ("Lịch Sử", ("lich su", "su")),
-    ("Địa Lí", ("dia li", "dia ly", "dia")),
+    ("Vật Lí", ("vat li", "vat ly")),
+    ("Hóa Học", ("hoa hoc",)),
+    ("Sinh Học", ("sinh hoc",)),
+    ("Lịch Sử", ("lich su",)),
+    ("Địa Lí", ("dia li", "dia ly")),
     ("GDKT & PL", ("gdkt", "kinh te phap luat", "giao duc kinh te")),
-    ("Tin Học", ("tin hoc", "tin")),
+    ("Tin Học", ("tin hoc",)),
     ("Công Nghệ", ("cong nghe",)),
     ("HĐTN & HN", ("hdtn", "trai nghiem huong nghiep")),
     ("GDQP & AN", ("gdqp", "quoc phong")),
@@ -277,7 +277,7 @@ def _subject_from_value(value):
         if n == canon_norm:
             return canon
         for key in keys:
-            if re.search(rf"(^|\s){re.escape(key)}(\s|$)", n) or (len(key) >= 4 and key in n):
+            if re.search(rf"(^|\s){re.escape(key)}(\s|$)", n):
                 return canon
     return None
 
@@ -333,7 +333,8 @@ def _motion_stats(events):
     DISCONNECT cắt đứt tính liên tục: đoạn chạy bị chặn tại thời điểm ngắt.
     """
     motion = sorted(
-        (str(r["created_at"] or ""), str(r["code"] or "")) for r in events if str(r["code"] or "") in MOTION_CODES
+        (str(r["created_at"] or ""), int(r["id"] or 0), str(r["code"] or ""))
+        for r in events if str(r["code"] or "") in MOTION_CODES
     )
     disconnect_dts = [
         dt
@@ -344,7 +345,7 @@ def _motion_stats(events):
     running_s = 0
     stopped_s = 0
     intervals = []
-    for (t1, c1), (t2, _c2) in zip(motion, motion[1:]):
+    for (t1, _id1, c1), (t2, _id2, _c2) in zip(motion, motion[1:], strict=False):
         d1 = _parse_dt(t1)
         d2 = _parse_dt(t2)
         if d1 is None or d2 is None:
@@ -425,9 +426,10 @@ def _build_where(start, end, qv, bf):
         like = _like(qv)
         clauses.append(
             "(ocr_text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\' OR ai_note LIKE ? ESCAPE '\\' "
+            "OR metadata_json LIKE ? ESCAPE '\\' "
             "OR book_id IN (SELECT id FROM books WHERE title LIKE ? ESCAPE '\\'))"
         )
-        params.extend([like, like, like, like])
+        params.extend([like, like, like, like, like])
     if bf:
         clauses.append("bin = ?")
         params.append(bf)
@@ -452,8 +454,8 @@ def _route_map(conn):
 def _station_events(conn, start, end):
     codes = tuple(HW_CODES) + tuple(MOTION_CODES)
     placeholders = ",".join("?" * len(codes))
-    clauses = ["code IN (%s)" % placeholders]
-    params = list(codes)
+    clauses = ["category = ?", "code IN (%s)" % placeholders]
+    params = [STATION_CATEGORY, *codes]
     if start:
         clauses.append("created_at >= ?")
         params.append(start)
@@ -494,12 +496,25 @@ def _compute(db, period, start, end, q, bin_filter):
     period = _norm_period(period)
     start_bound = _parse_bound(start, False)
     end_bound = _parse_bound(end, True)
+    if start_bound and end_bound and start_bound > end_bound:
+        start_bound, end_bound = end_bound, start_bound
     qv = _clean_q(q)
     bf = _clean_bin(bin_filter)
 
-    conn = db._connect()
-    where_sql, params = _build_where(start_bound, end_bound, qv, bf)
-    scans = _fetch_scans(conn, where_sql, params)
+    def _run_queries(conn):
+        where_sql, params = _build_where(start_bound, end_bound, qv, bf)
+        scans_q = _fetch_scans(conn, where_sql, params)
+        route_map_q = _route_map(conn)
+        events_q = _station_events(conn, start_bound, end_bound)
+        book_ids_q = {s["book_id"] for s in scans_q if s["book_id"] is not None}
+        titles_q, book_subjects_q, book_grades_q = _books_meta(conn, book_ids_q)
+        return scans_q, route_map_q, events_q, titles_q, book_subjects_q, book_grades_q
+
+    if hasattr(db, "transaction"):
+        with db.transaction() as conn:
+            scans, route_map, events, titles, book_subjects, book_grades = _run_queries(conn)
+    else:
+        scans, route_map, events, titles, book_subjects, book_grades = _run_queries(db._connect())
     total = len(scans)
 
     prepared = []
@@ -508,12 +523,6 @@ def _compute(db, period, start, end, q, bin_filter):
         uid = str(scan["scan_uid"] or "").strip()
         route_uid = _pick_meta(meta, _META_ROUTE_UID_KEYS) or uid
         prepared.append((scan, meta, route_uid))
-
-    route_map = _route_map(conn)
-    events = _station_events(conn, start_bound, end_bound)
-
-    book_ids = {s["book_id"] for s in scans if s["book_id"] is not None}
-    titles, book_subjects, book_grades = _books_meta(conn, book_ids)
 
     hardware = Counter()
     for row in events:

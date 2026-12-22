@@ -323,6 +323,8 @@ class EventBus:
             if not self._connected:
                 return False
             self._connected = False
+            self._motion_state = None
+            self._motion_last_emit = None
         return self.emit(DISCONNECT, {})
 
     def note_motion(self, running):

@@ -8,17 +8,13 @@ Sử dụng trực tiếp lõi OCR, Fast-Rule, ML, Google Gemini Vision (Cloud) 
 import io
 import os
 import re
-import csv
 import copy
-import json
 import math
 import time
 import wave
 import queue
 import struct
 import threading
-import statistics
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import logging
@@ -34,12 +30,10 @@ import tkinter as tk
 import cv2
 import numpy as np
 from PIL import Image
-import serial
-import serial.tools.list_ports
+import serial  # noqa: F401
 import customtkinter as ctk
 
 import app_gui_ocr as core
-import book_condition_compare as bcc
 import book_lookup as blookup
 import camera_utils as cam_utils
 import drive_cache_sync as dsync
@@ -51,7 +45,7 @@ from booksort.data import ScanLoggingMixin
 from booksort.hardware import CameraPreviewMixin, SerialHardwareMixin
 from booksort.hardware.route_tracker import get_route_tracker, resolve_app_route_ttl_s
 from booksort.hardware.esp32_protocol import (
-    SERIAL_CRITICAL_CMDS as _SERIAL_CRITICAL_CMDS,
+    SERIAL_CRITICAL_CMDS as _SERIAL_CRITICAL_CMDS,  # noqa: F401
     is_critical_serial_cmd as _is_critical_serial_cmd_impl,
 )
 from booksort.vision import ClassificationPipelineMixin
@@ -61,7 +55,7 @@ from booksort.ui.theme import (
     C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED,
     C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK, C_SKY_DK_H, C_SKY_H,
     C_SURFACE, C_TEXT, MAX_HISTORY_ITEMS, PREVIEW_DISP_H, PREVIEW_DISP_W,
-    PREVIEW_H, PREVIEW_STALE_SEC, PREVIEW_W, STALE_FRAME_SEC,
+    PREVIEW_H, PREVIEW_W,
 )
 
 _ALARM_WAV_CACHE = {}
@@ -598,6 +592,9 @@ class ModernBookSortApp(
         self._show_drive_token = False
         self._checking_models = False
         self.drive_sync_enabled = bool(self.config.get("drive_sync_enabled", False))
+        self.classification_sync_enabled = bool(self.config.get("classification_sync_enabled", False))
+        self.slims_bg_auto_enrich = bool(self.config.get("slims_bg_auto_enrich", False))
+        self.prewarm_cloud_on_startup = bool(self.config.get("prewarm_cloud_on_startup", False))
         self.drive_webhook_url = str(self.config.get("drive_webhook_url") or "").strip()
         self.drive_webhook_token = str(self.config.get("drive_webhook_token") or "").strip()
         self.drive_idle_delay_sec = dsync.clamp_idle_delay(self.config.get("drive_idle_delay_sec", 10.0))
@@ -627,7 +624,8 @@ class ModernBookSortApp(
         self.sensor1_delay_ms = min(2000, max(0, int(self.config.get("sensor1_delay_ms", 0) or 0)))
         self.sensor2_delay_ms = min(2000, max(0, int(self.config.get("sensor2_delay_ms", 0) or 0)))
         self.conveyor_speed = int(self.config.get("conveyor_speed", 68))
-        self.sweep_hold_ms = int(self.config.get("sweep_hold_ms", 380) or 380)
+        self.sweep_hold_ms = max(150, min(5000, int(self.config.get("sweep_hold_ms", 380) or 380)))
+        self.sensor_debounce_ms = max(5, min(200, int(self.config.get("sensor_debounce_ms", 25) or 25)))
         self.auto_reject_non_book = bool(self.config.get("auto_reject_non_book", True))
         self.reject_rev_ms = int(self.config.get("reject_rev_ms", 3000) or 3000)
         self.stop_to_capture = bool(self.config.get("stop_to_capture", True))
@@ -826,12 +824,14 @@ class ModernBookSortApp(
                 ctx.acquire()
             with getattr(self, "_quota_lock", nullcontext()):
                 self.config = collect_app_config(self, core, gv, cam_utils, dsync)
-            core.atomic_save_json  # giữ tham chiếu cho test tương thích
+            _ = core.atomic_save_json  # giữ tham chiếu cho test tương thích
             self.config = gv.save_app_config(core.CONFIG_FILE, dict(self.config))
             self._config_mtime = self._read_config_mtime()
             try:
-                import firebase_sync as _fbs
-                _fbs.schedule_judge_live_push()
+                _cfg_now = self.config if isinstance(getattr(self, "config", None), dict) else {}
+                if _cfg_now.get("classification_sync_enabled", False):
+                    import firebase_sync as _fbs
+                    _fbs.schedule_judge_live_push()
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:793)", __name__, exc_info=True)
             du = getattr(self, "drive_uploader", None)
@@ -997,10 +997,14 @@ class ModernBookSortApp(
                     new_spd = ext_cfg.get("conveyor_speed")
                     if new_spd is not None:
                         try:
-                            nsp = max(20, min(100, int(float(new_spd))))
+                            nsp = max(0, min(255, int(float(new_spd))))
                             if nsp != int(getattr(self, "conveyor_speed", 68)):
                                 self.conveyor_speed = nsp
                                 cfg_changed = True
+                                if hasattr(self, "spd_lbl"):
+                                    self.spd_lbl.configure(text=f"{nsp} ({int(nsp*100/255)}%)")
+                                if hasattr(self, "spd_slider"):
+                                    self.spd_slider.set(nsp)
                         except Exception:
                             _LOG.debug("Bỏ qua lỗi (%s:958)", __name__, exc_info=True)
 
@@ -2052,7 +2056,7 @@ class ModernBookSortApp(
         sw_row.pack(fill="x", padx=14, pady=4)
         ctk.CTkLabel(sw_row, text="Giữ gạt (ms)", width=132, anchor="w", text_color=C_MUTED,
                      font=ctk.CTkFont("Segoe UI", 11)).pack(side="left")
-        init_sw = min(2500, max(150, int(getattr(self, "sweep_hold_ms", 380))))
+        init_sw = min(5000, max(150, int(getattr(self, "sweep_hold_ms", 380))))
         self.sweep_hold_lbl = ctk.CTkLabel(sw_row, text=f"{init_sw} ms", width=56,
                                            font=ctk.CTkFont("Consolas", 11, "bold"), text_color=C_SKY)
         self.sweep_hold_lbl.pack(side="right")
@@ -2065,7 +2069,7 @@ class ModernBookSortApp(
             self.sweep_hold_lbl.configure(text=f"{ms} ms")
             self._debounce_ui("sweep_hold", 250, lambda val=ms: (self.send_cmd(f"SWEEP_HOLD:{val}"), self._save_config()))
 
-        self.sweep_hold_slider = ctk.CTkSlider(sw_row, from_=150, to=2500, number_of_steps=47,
+        self.sweep_hold_slider = ctk.CTkSlider(sw_row, from_=150, to=5000, number_of_steps=97,
                                                button_color=C_SKY, progress_color=C_SKY,
                                                command=_on_sweep_hold)
         self.sweep_hold_slider.set(init_sw)
@@ -2127,7 +2131,7 @@ class ModernBookSortApp(
         deb_row.pack(fill="x", padx=14, pady=2)
         ctk.CTkLabel(deb_row, text="Lọc nhiễu (Debounce)", width=118, anchor="w", text_color=C_MUTED,
                      font=ctk.CTkFont("Segoe UI", 11)).pack(side="left")
-        init_deb = min(100, max(5, int(getattr(self, "sensor_debounce_ms", 25))))
+        init_deb = min(200, max(5, int(getattr(self, "sensor_debounce_ms", 25))))
         self.debounce_lbl = ctk.CTkLabel(deb_row, text=f"{init_deb} ms", width=58,
                                          font=ctk.CTkFont("Consolas", 11, "bold"), text_color=C_EMERALD)
         self.debounce_lbl.pack(side="right")
@@ -2138,9 +2142,9 @@ class ModernBookSortApp(
                 return
             self.sensor_debounce_ms = ms
             self.debounce_lbl.configure(text=f"{ms} ms")
-            self._debounce_ui("sensor_debounce_ms", 250, lambda val=ms: self.send_cmd(f"DEBOUNCE:{val}"))
+            self._debounce_ui("sensor_debounce_ms", 250, lambda val=ms: (self.send_cmd(f"DEBOUNCE:{val}"), self._save_config()))
 
-        self.debounce_slider = ctk.CTkSlider(deb_row, from_=5, to=100, number_of_steps=19,
+        self.debounce_slider = ctk.CTkSlider(deb_row, from_=5, to=200, number_of_steps=39,
                                              button_color=C_EMERALD, progress_color=C_EMERALD,
                                              command=_on_debounce_ms)
         self.debounce_slider.set(init_deb)
@@ -2653,6 +2657,35 @@ class ModernBookSortApp(
             fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11, "bold"),
             command=self._seed_cover_from_camera,
         ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        # Cô lập dữ liệu & kiểm soát chi phí API nền
+        ctk.CTkFrame(c2, height=1, fg_color=C_BORDER).pack(fill="x", padx=14, pady=(2, 8))
+        ctk.CTkLabel(c2, text="Đồng bộ & Chi phí API nền",
+                     font=ctk.CTkFont("Segoe UI", 12, "bold"), text_color=C_TEXT).pack(anchor="w", padx=14, pady=(0, 4))
+
+        def _toggle_cls_sync():
+            self.classification_sync_enabled = bool(self.cls_sync_switch.get())
+            self._save_config()
+
+        self.cls_sync_switch = ctk.CTkSwitch(
+            c2, text="Lưu & đồng bộ Mode Phân loại lên Web/SQLite/Thống kê",
+            progress_color=C_EMERALD, command=_toggle_cls_sync,
+        )
+        if self.classification_sync_enabled:
+            self.cls_sync_switch.select()
+        self.cls_sync_switch.pack(anchor="w", padx=14, pady=(2, 4))
+
+        def _toggle_slims_bg():
+            self.slims_bg_auto_enrich = bool(self.slims_bg_switch.get())
+            self._save_config()
+
+        self.slims_bg_switch = ctk.CTkSwitch(
+            c2, text="Tự làm giàu SLiMS chạy nền sau khi quét (tốn API)",
+            progress_color=C_AMBER, command=_toggle_slims_bg,
+        )
+        if self.slims_bg_auto_enrich:
+            self.slims_bg_switch.select()
+        self.slims_bg_switch.pack(anchor="w", padx=14, pady=(2, 6))
 
         # Google Drive Cache Uploader (Training Data thật sau 10s rảnh)
         ctk.CTkFrame(c2, height=1, fg_color=C_BORDER).pack(fill="x", padx=14, pady=(2, 8))
@@ -3433,7 +3466,6 @@ class ModernBookSortApp(
             t0 = time.perf_counter()
             try:
                 import library_digitization as ld
-                import slims_exporter as sx
                 if isinstance(img_bgr, (str, os.PathLike)):
                     raw = np.fromfile(img_bgr, dtype=np.uint8)
                     image = cv2.imdecode(raw, cv2.IMREAD_COLOR) if raw.size else None
@@ -3470,7 +3502,7 @@ class ModernBookSortApp(
                         publisher=str(publisher or "").strip(),
                         isbn=str(isbn or "").strip(),
                         google_books_api_key=gb_key,
-                        timeout=2.8,
+                        timeout=1.8,
                         cache=cache,
                         author=str(author or "").strip(),
                         curriculum=str(curriculum or "").strip(),
@@ -3478,8 +3510,6 @@ class ModernBookSortApp(
                     if web_res and web_res.get("found"):
                         return web_res
                     off_res = blookup.lookup_offline_catalog(q_clean, cache=cache)
-                    if off_res and "vn_catalog" in (off_res.get("sources") or []):
-                        return None
                     if off_res and off_res.get("found"):
                         out_fast = dict(off_res)
                         if out_fast.get("authors") and not out_fast.get("author"):
@@ -3490,7 +3520,7 @@ class ModernBookSortApp(
                 def _web_enrich_cb(im, init_fields):
                     if not has_cloud_key:
                         return None
-                    return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=5.5)
+                    return gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=cfg, timeout=3.5)
 
                 import uuid
                 scan_uid = "slims_" + uuid.uuid4().hex
@@ -3510,20 +3540,21 @@ class ModernBookSortApp(
                     invoice_items=st.get("items"),
                     invoice_header=st.get("header"),
                     vision_fn=_vision_cb if has_cloud_key else None,
-                    so_so_dktq=str(st.get("so_so_dktq") or "01/NH26-27"),
-                    dkcb_prefix=str(st.get("dkcb_prefix") or "GK"),
+                    so_so_dktq=str(st.get("so_so_dktq") or ""),
+                    dkcb_prefix=str(st.get("dkcb_prefix") or ""),
                     next_dkcb_seq=int(st.get("next_dkcb_seq") or 1),
                     copy_count=1,
                     web_enrich_fn=_web_enrich_cb if (has_cloud_key and not merge_with_last) else None,
                     use_cover_cache=(not merge_with_last),
                     on_partial=_on_partial_cb,
-                    local_ocr_fn=_local_ocr_cb if not merge_with_last else None,
+                    local_ocr_fn=_local_ocr_cb if (merge_with_last or not has_cloud_key) else None,
+                    parallel_web_enrich=(has_cloud_key and not merge_with_last),
                 )
                 if merge_with_last and merge_snapshot is not None:
                     info = ld.merge_slims_scans(
                         merge_snapshot,
                         info,
-                        so_so_dktq=str(st.get("so_so_dktq") or "01/NH26-27"),
+                        so_so_dktq=str(st.get("so_so_dktq") or ""),
                         copy_count=1,
                     )
                     if merge_snapshot_uid:
@@ -4055,7 +4086,8 @@ class ModernBookSortApp(
         self.root.bind("<KeyRelease>", release, add="+")
         self.root.bind("<FocusOut>", lambda _e: held.clear(), add="+")
         for sequence in ("1", "2", "p", "P", "r", "R", "<space>", "<Return>"):
-            self.root.bind(sequence, lambda e, key=sequence.strip("<>").lower(): dispatch(e, key))
+            _k = sequence.strip("<>").lower()
+            self.root.bind(sequence, lambda e, key=_k: dispatch(e, key))
 
     def _manual_route(self, command):
         if (not getattr(self, "_station_connected", False) or self._operator_locked()
@@ -5523,7 +5555,8 @@ class ModernBookSortApp(
         mk = str(mode_key or getattr(self, "active_mode", "mode1") or "mode1").strip().lower()
         target_scans = scans_dir or getattr(core, "SCANS_DIR", os.path.join(core.BASE_DIR, "scans"))
         os.makedirs(target_scans, exist_ok=True)
-        fname = f"seed_{int(time.time() * 1000)}.jpg"
+        import uuid as _uuid_seed
+        fname = f"seed_{int(time.time() * 1000)}_{_uuid_seed.uuid4().hex[:6]}.jpg"
         abs_p = os.path.join(target_scans, fname)
         rel_p = f"scans/{fname}"
         ok_enc, jbuf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
@@ -5541,7 +5574,7 @@ class ModernBookSortApp(
             vis_ok = bool(cb.add_cover(tight, clean_t, conf=0.99, scan_path=rel_p))
         if hasattr(self, "_store_vision_cache") and tight is not None:
             try:
-                self._store_vision_cache(tight, code, clean_t, "Mẫu bìa đã nạp", 0.99)
+                self._store_vision_cache(tight, code, clean_t, "Mẫu bìa đã nạp", 0.99, mode=mk)
             except Exception:
                 _LOG.debug("Bỏ qua lỗi (%s:4549)", __name__, exc_info=True)
         store = getattr(self, "store", None)
@@ -6063,7 +6096,7 @@ class ModernBookSortApp(
                         self.spd_lbl.configure(text=f"{spd} ({int(spd*100/255)}%)")
                         self.spd_slider.set(spd)
                     if "sweep" in info and hasattr(self, "sweep_hold_slider") and hasattr(self, "sweep_hold_lbl"):
-                        sw = max(150, min(2500, int(info["sweep"])))
+                        sw = max(150, min(5000, int(info["sweep"])))
                         self.sweep_hold_ms = sw
                         self.sweep_hold_lbl.configure(text=f"{sw} ms")
                         self.sweep_hold_slider.set(sw)
@@ -6088,7 +6121,7 @@ class ModernBookSortApp(
                         for sl, val in zip((self.s1_c, self.s1_o, self.s2_c, self.s2_o), lvals):
                             sl.set(val)
                     if "flt" in info and hasattr(self, "debounce_lbl") and hasattr(self, "debounce_slider"):
-                        flt = max(5, min(100, int(info["flt"])))
+                        flt = max(5, min(200, int(info["flt"])))
                         self.sensor_debounce_ms = flt
                         self.debounce_lbl.configure(text=f"{flt} ms")
                         self.debounce_slider.set(flt)
@@ -6261,8 +6294,9 @@ class ModernBookSortApp(
         self._closing = True
         self._conveyor_user_stopped = True
         if getattr(self, "ser", None) is not None:
-            if not self._write_serial_cmd_sync("CONV_OFF"):
-                _LOG.error("Không gửi được lệnh dừng băng tải khi thoát")
+            _stop_thr = threading.Thread(target=lambda: self._write_serial_cmd_sync("CONV_OFF"), daemon=True)
+            _stop_thr.start()
+            _stop_thr.join(timeout=0.5)
         self._invalidate_pending_captures()
         for job_attr in ("_poll_job", "_preview_job"):
             jid = getattr(self, job_attr, None)
@@ -6337,16 +6371,14 @@ class ModernBookSortApp(
                          "_capture_thread", "_ai_thread"):
                 worker = getattr(self, attr, None)
                 if worker is not None:
-                    worker.join(timeout=None if attr == "_ai_thread" else 1.5)
+                    worker.join(timeout=5.0 if attr == "_ai_thread" else 1.5)
             if getattr(self, "_io_thread", None) is not None:
                 self._io_q.put(None)
-                self._io_thread.join()
+                self._io_thread.join(timeout=2.0)
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
             if hasattr(self, "_slims_jobs"):
-                self._slims_jobs.shutdown(wait=True)
-            get_slims_bg_pool().shutdown(wait=True)
-            while getattr(self, "_slims_inflight", 0):
-                time.sleep(0.05)
+                self._slims_jobs.shutdown(wait=False, cancel_futures=True)
+            get_slims_bg_pool().shutdown(wait=False)
 
         self.root.withdraw()
         drain = threading.Thread(target=drain_workers, name="BookSortShutdown")

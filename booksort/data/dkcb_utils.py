@@ -15,11 +15,16 @@ def normalize_isbn(raw: Any) -> str:
     return re.sub(r"[^0-9Xx]", "", str(raw or "").strip()).upper()
 
 
-def parse_dkcb_code(code: Any) -> tuple[str, int, int] | None:
-    """Tách mã ĐKCB (vd 'GK00001' hoặc 'GK.0001') thành (prefix, số_thứ_tự, độ_rộng_số)."""
+def parse_dkcb_code(code: Any, prefix: str = "") -> tuple[str, int, int] | None:
+    """Tách mã ĐKCB (vd 'GK00001', 'GK.0001' hoặc prefix chứa số 'G100005') thành (prefix, số_thứ_tự, độ_rộng_số)."""
     s = str(code or "").strip().upper()
     if not s:
         return None
+    pref_hint = str(prefix or "").strip().upper()
+    if pref_hint and s.startswith(pref_hint):
+        rest = s[len(pref_hint):]
+        if rest.isdigit():
+            return (pref_hint, int(rest), len(rest))
     m = _DKCB_CODE_RE.fullmatch(s)
     if not m:
         return None

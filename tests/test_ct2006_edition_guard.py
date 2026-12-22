@@ -139,6 +139,7 @@ class TestCt2006AndReprintEditionGuard(unittest.TestCase):
             lookup_fn=slow_lookup,
             web_enrich_fn=slow_web,
             invoice_items=None,
+            parallel_web_enrich=True,
         )
         elapsed = time.perf_counter() - t0
         self.assertEqual(calls["lookup"], 1)

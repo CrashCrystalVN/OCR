@@ -488,44 +488,47 @@ class LibraryDB:
                 ]
                 conn.commit()
                 conn.execute("PRAGMA foreign_keys=OFF;")
-                conn.execute(
-                    """
-                    CREATE TABLE scans_v4 (
-                        id                INTEGER PRIMARY KEY AUTOINCREMENT,
-                        scan_uid          TEXT UNIQUE,
-                        scanned_at        TEXT NOT NULL,
-                        book_id           INTEGER REFERENCES books(id) ON DELETE SET NULL,
-                        ocr_text          TEXT DEFAULT '',
-                        bin               TEXT NOT NULL CHECK(bin IN ('1R', '2R', 'PASS', 'REJECT', 'STOP', 'EMPTY')),
-                        via               TEXT DEFAULT '',
-                        ai_note           TEXT DEFAULT '',
-                        ocr_conf          REAL DEFAULT 0.0,
-                        latency_ms        INTEGER DEFAULT 0,
-                        mode_key          TEXT DEFAULT 'mode1',
-                        engine            TEXT DEFAULT 'hybrid',
-                        image_path        TEXT DEFAULT '',
-                        verified          INTEGER DEFAULT 0 CHECK(verified IN (0, 1)),
-                        expected_bin      TEXT CHECK(expected_bin IS NULL OR expected_bin IN ('1R', '2R', 'PASS')),
-                        metadata_json     TEXT DEFAULT '{}',
-                        cover_phash       TEXT DEFAULT '',
-                        is_duplicate_scan INTEGER DEFAULT 0,
-                        tier_hit          TEXT DEFAULT '',
-                        t0_ms             INTEGER DEFAULT 0,
-                        t1_ms             INTEGER DEFAULT 0,
-                        t2_ms             INTEGER DEFAULT 0,
-                        shelf_location    TEXT DEFAULT ''
+                try:
+                    conn.execute("DROP TABLE IF EXISTS scans_v4")
+                    conn.execute(
+                        """
+                        CREATE TABLE scans_v4 (
+                            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                            scan_uid          TEXT UNIQUE,
+                            scanned_at        TEXT NOT NULL,
+                            book_id           INTEGER REFERENCES books(id) ON DELETE SET NULL,
+                            ocr_text          TEXT DEFAULT '',
+                            bin               TEXT NOT NULL CHECK(bin IN ('1R', '2R', 'PASS', 'REJECT', 'STOP', 'EMPTY')),
+                            via               TEXT DEFAULT '',
+                            ai_note           TEXT DEFAULT '',
+                            ocr_conf          REAL DEFAULT 0.0,
+                            latency_ms        INTEGER DEFAULT 0,
+                            mode_key          TEXT DEFAULT 'mode1',
+                            engine            TEXT DEFAULT 'hybrid',
+                            image_path        TEXT DEFAULT '',
+                            verified          INTEGER DEFAULT 0 CHECK(verified IN (0, 1)),
+                            expected_bin      TEXT CHECK(expected_bin IS NULL OR expected_bin IN ('1R', '2R', 'PASS')),
+                            metadata_json     TEXT DEFAULT '{}',
+                            cover_phash       TEXT DEFAULT '',
+                            is_duplicate_scan INTEGER DEFAULT 0,
+                            tier_hit          TEXT DEFAULT '',
+                            t0_ms             INTEGER DEFAULT 0,
+                            t1_ms             INTEGER DEFAULT 0,
+                            t2_ms             INTEGER DEFAULT 0,
+                            shelf_location    TEXT DEFAULT ''
+                        )
+                        """
                     )
-                    """
-                )
-                conn.execute(f"INSERT INTO scans_v4 ({col_csv}) SELECT {', '.join(select_exprs)} FROM scans")
-                conn.execute("DROP TABLE scans")
-                conn.execute("ALTER TABLE scans_v4 RENAME TO scans")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_time ON scans(scanned_at DESC)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_bin ON scans(bin)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_book ON scans(book_id)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_phash ON scans(cover_phash)")
-                conn.commit()
-                conn.execute("PRAGMA foreign_keys=ON;")
+                    conn.execute(f"INSERT INTO scans_v4 ({col_csv}) SELECT {', '.join(select_exprs)} FROM scans")
+                    conn.execute("DROP TABLE scans")
+                    conn.execute("ALTER TABLE scans_v4 RENAME TO scans")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_time ON scans(scanned_at DESC)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_bin ON scans(bin)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_book ON scans(book_id)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_scans_phash ON scans(cover_phash)")
+                    conn.commit()
+                finally:
+                    conn.execute("PRAGMA foreign_keys=ON;")
             loan_cols = {r["name"] for r in conn.execute("PRAGMA table_info(loans)").fetchall()}
             for col_name, col_def in (
                 ("borrow_image", "TEXT DEFAULT ''"),
@@ -756,26 +759,38 @@ class LibraryDB:
             "backups": self.list_backups(),
         }
 
-    def prune_old_events(self, keep_last: int = 1000) -> int:
+    def prune_old_events(self, keep_last: int = 1000, keep_stats: int = 50000) -> int:
         """Giữ lại tối đa `keep_last` nhật ký hệ thống mới nhất để giữ DB luôn gọn nhẹ.
 
-        Nhật ký telemetry trạm (STATION_STATS) được loại khỏi CẢ mốc cắt (cutoff) LẪN câu lệnh
-        xóa, nên dù sinh ra dày đặc cũng không bị prune và không đẩy nhật ký thường ra khỏi
-        cửa sổ retention.
+        Nhật ký telemetry trạm (STATION_STATS) được tách riêng khỏi mốc cắt (cutoff) của nhật
+        ký thường và chỉ áp dụng ngưỡng an toàn rất rộng `keep_stats` để vừa bảo toàn lịch sử
+        telemetry, vừa ngăn DB phình vô hạn khi chạy 24/7.
         """
         keep = max(50, int(keep_last))
+        stats_keep = max(1000, int(keep_stats))
+        removed = 0
         with self.transaction() as conn:
             cutoff = conn.execute(
                 "SELECT id FROM system_events WHERE category <> ? ORDER BY id DESC LIMIT 1 OFFSET ?",
                 (STATION_STATS_CATEGORY, keep - 1),
             ).fetchone()
-            if not cutoff:
-                return 0
-            cur = conn.execute(
-                "DELETE FROM system_events WHERE category <> ? AND id < ?",
-                (STATION_STATS_CATEGORY, int(cutoff["id"])),
-            )
-            return int(cur.rowcount or 0)
+            if cutoff:
+                cur = conn.execute(
+                    "DELETE FROM system_events WHERE category <> ? AND id < ?",
+                    (STATION_STATS_CATEGORY, int(cutoff["id"])),
+                )
+                removed += int(cur.rowcount or 0)
+            stats_cutoff = conn.execute(
+                "SELECT id FROM system_events WHERE category = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                (STATION_STATS_CATEGORY, stats_keep - 1),
+            ).fetchone()
+            if stats_cutoff:
+                cur_s = conn.execute(
+                    "DELETE FROM system_events WHERE category = ? AND id < ?",
+                    (STATION_STATS_CATEGORY, int(stats_cutoff["id"])),
+                )
+                removed += int(cur_s.rowcount or 0)
+        return removed
 
     def log_event(self, level: str, category: str, code: str, message: str, details: dict = None):
         with self.transaction() as conn:
@@ -808,6 +823,7 @@ class LibraryDB:
         borrower_class: str = "",
         borrower_code: str = "",
         notes: str = "",
+        force_change_type: bool = False,
     ) -> dict:
         norm_uid = re.sub(r"[^0-9A-Za-z]", "", str(uid or "")).upper()
         if not norm_uid:
@@ -831,6 +847,11 @@ class LibraryDB:
                     eff_author = eff_author or str(brow["author"] or "")
                     eff_shelf = eff_shelf or str(brow["shelf_location"] or "")
             now = now_str()
+            existing_tag = conn.execute("SELECT tag_type FROM rfid_tags WHERE uid = ?", (norm_uid,)).fetchone()
+            if existing_tag and existing_tag["tag_type"] != eff_type and not bool(force_change_type):
+                raise ValueError(
+                    f"Thẻ RFID {norm_uid} đã đăng ký loại '{existing_tag['tag_type']}', không được ghi đè thành '{eff_type}'"
+                )
             conn.execute(
                 """
                 INSERT INTO rfid_tags(
@@ -856,14 +877,14 @@ class LibraryDB:
                 ),
             )
             row = conn.execute("SELECT * FROM rfid_tags WHERE uid = ?", (norm_uid,)).fetchone()
-        return dict(row) if row else {}
+        return self._annotate_loan_due(dict(row)) if row else {}
 
     def get_rfid_tag(self, uid: str):
         norm_uid = re.sub(r"[^0-9A-Za-z]", "", str(uid or "")).upper()
         if not norm_uid:
             return None
         today = time.strftime("%Y-%m-%d")
-        with self.transaction() as conn:
+        with self.transaction(immediate=True) as conn:
             conn.execute(
                 "UPDATE loans SET status='OVERDUE' WHERE status='BORROWED' AND substr(due_at, 1, 10) < ?",
                 (today,),
@@ -919,6 +940,11 @@ class LibraryDB:
                     out["active_loan"] = dict(lrow)
             return out
 
+    @staticmethod
+    def _escape_like(term: str) -> str:
+        s = str(term or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{s}%"
+
     def list_rfid_tags(self, q: str = "", tag_type: str = "", limit: int = 200) -> list:
         q_s = str(q or "").strip()
         t_s = str(tag_type or "").strip().lower()
@@ -928,8 +954,13 @@ class LibraryDB:
             sql += " AND tag_type = ?"
             params.append(t_s)
         if q_s:
-            like = f"%{q_s}%"
-            sql += " AND (uid LIKE ? OR book_title LIKE ? OR dkcb_code LIKE ? OR shelf_location LIKE ? OR borrower_name LIKE ? OR borrower_class LIKE ? OR borrower_code LIKE ?)"
+            like = self._escape_like(q_s)
+            sql += (
+                " AND (uid LIKE ? ESCAPE '\\' OR book_title LIKE ? ESCAPE '\\'"
+                " OR dkcb_code LIKE ? ESCAPE '\\' OR shelf_location LIKE ? ESCAPE '\\'"
+                " OR borrower_name LIKE ? ESCAPE '\\' OR borrower_class LIKE ? ESCAPE '\\'"
+                " OR borrower_code LIKE ? ESCAPE '\\')"
+            )
             params.extend([like, like, like, like, like, like, like])
         sql += " ORDER BY updated_at DESC LIMIT ?"
         params.append(max(1, min(1000, int(limit or 200))))
@@ -1023,9 +1054,20 @@ class LibraryDB:
         params = []
         if q:
             qn = normalize_text(q)
-            ql = f"%{q.strip()}%"
-            where.append("(normalized_title LIKE ? OR title LIKE ? OR isbn LIKE ? OR publisher LIKE ? OR author LIKE ?)")
-            params.extend([f"%{qn}%", ql, ql, ql, ql])
+            ql = self._escape_like(q.strip())
+            if qn:
+                where.append(
+                    "(normalized_title LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\'"
+                    " OR isbn LIKE ? ESCAPE '\\' OR publisher LIKE ? ESCAPE '\\'"
+                    " OR author LIKE ? ESCAPE '\\')"
+                )
+                params.extend([self._escape_like(qn), ql, ql, ql, ql])
+            else:
+                where.append(
+                    "(title LIKE ? ESCAPE '\\' OR isbn LIKE ? ESCAPE '\\'"
+                    " OR publisher LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\')"
+                )
+                params.extend([ql, ql, ql, ql])
         if subject:
             where.append("subject = ?")
             params.append(subject)
@@ -1094,7 +1136,7 @@ class LibraryDB:
                 (normalize_text(data["title"]),),
             ).fetchone()
             if row is not None:
-                return dict(row)
+                return self._annotate_loan_due(dict(row))
             return self.create_book({**data, "source": "seed_cover"}, conn=conn)
 
     def _batch_base_dir(self) -> str:
@@ -1547,10 +1589,10 @@ class LibraryDB:
         )
         if conn is not None:
             row = conn.execute(sql, (n,)).fetchone()
-            return dict(row) if row else None
+            return self._annotate_loan_due(dict(row)) if row else None
         with self.transaction() as c:
             row = c.execute(sql, (n,)).fetchone()
-            return dict(row) if row else None
+            return self._annotate_loan_due(dict(row)) if row else None
 
     def find_book_by_edition_key(
         self,
@@ -1740,7 +1782,7 @@ class LibraryDB:
                 row = _insert(c)
         self.log_event("INFO", "DB", "BOOK_CREATED", f"Thêm đầu sách: {title}", {"book_id": row["id"], "isbn": isbn})
         self._sync_book_subject_inventory(row["subject"], row["grade"], conn=conn)
-        return dict(row)
+        return self._annotate_loan_due(dict(row))
 
     def _sync_book_subject_inventory(self, subject: str, grade: str, *, conn: sqlite3.Connection | None = None):
         """Đồng bộ tổng số bản trong bảng `books` sang bảng kiểm kê `inventory` (12 môn x 3 khối)."""
@@ -2237,7 +2279,7 @@ class LibraryDB:
                 ),
             )
             row = conn.execute("SELECT * FROM scans WHERE scan_uid = ?", (uid,)).fetchone()
-        return dict(row) if row else {}
+        return self._annotate_loan_due(dict(row)) if row else {}
 
     def get_telemetry_summary(self, limit: int = 500) -> dict:
         lim = max(1, min(5000, _safe_int(limit, 500)))
@@ -2259,8 +2301,8 @@ class LibraryDB:
         where = []
         params = []
         if q:
-            ql = f"%{q.strip()}%"
-            where.append("(ocr_text LIKE ? OR via LIKE ? OR ai_note LIKE ?)")
+            ql = self._escape_like(q.strip())
+            where.append("(ocr_text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\' OR ai_note LIKE ? ESCAPE '\\')")
             params.extend([ql, ql, ql])
         if bin_filter:
             where.append("bin = ?")
@@ -2373,10 +2415,10 @@ class LibraryDB:
         sql = "SELECT b.* FROM book_save_ops o JOIN books b ON b.id = o.book_id WHERE o.op_key = ?"
         if conn is not None:
             row = conn.execute(sql, (key,)).fetchone()
-            return dict(row) if row else None
+            return self._annotate_loan_due(dict(row)) if row else None
         with self.transaction() as c:
             row = c.execute(sql, (key,)).fetchone()
-        return dict(row) if row else None
+        return self._annotate_loan_due(dict(row)) if row else None
 
     def link_book_save_op(self, op_key: str, book_id: int, *, conn: sqlite3.Connection | None = None) -> None:
         key = str(op_key or "").strip()
@@ -3094,8 +3136,12 @@ class LibraryDB:
             where.append("(UPPER(l.borrower_rfid_uid) = ? OR UPPER(l.borrower_code) = ?)")
             params.extend([rfid_clean, rfid_clean])
         if q:
-            ql = f"%{q.strip()}%"
-            where.append("(l.borrower_name LIKE ? OR l.borrower_class LIKE ? OR l.borrower_code LIKE ? OR l.borrower_rfid_uid LIKE ? OR b.title LIKE ?)")
+            ql = self._escape_like(q.strip())
+            where.append(
+                "(l.borrower_name LIKE ? ESCAPE '\\' OR l.borrower_class LIKE ? ESCAPE '\\'"
+                " OR l.borrower_code LIKE ? ESCAPE '\\' OR l.borrower_rfid_uid LIKE ? ESCAPE '\\'"
+                " OR b.title LIKE ? ESCAPE '\\')"
+            )
             params.extend([ql, ql, ql, ql, ql])
         where_sql = (" WHERE " + " AND ".join(where)) if where else ""
         limit_sql = ""
@@ -3104,7 +3150,7 @@ class LibraryDB:
             limit_sql = "LIMIT ?"
             query_params.append(max(1, int(limit)))
         today = time.strftime("%Y-%m-%d")
-        with self.transaction() as conn:
+        with self.transaction(immediate=True) as conn:
             # Tự động đánh dấu quá hạn nếu due_at < hôm nay
             conn.execute(
                 "UPDATE loans SET status='OVERDUE' WHERE status='BORROWED' AND substr(due_at, 1, 10) < ?",
@@ -3125,7 +3171,7 @@ class LibraryDB:
 
     def get_loans_dashboard(self) -> dict:
         today = time.strftime("%Y-%m-%d")
-        with self.transaction() as conn:
+        with self.transaction(immediate=True) as conn:
             conn.execute(
                 "UPDATE loans SET status='OVERDUE' WHERE status='BORROWED' AND substr(due_at, 1, 10) < ?",
                 (today,),
@@ -3396,7 +3442,9 @@ class LibraryDB:
             )
             loan_id = cur.lastrowid
             if borrower_rfid_uid:
-                exists_tag = conn.execute("SELECT 1 FROM rfid_tags WHERE uid = ?", (borrower_rfid_uid,)).fetchone()
+                exists_tag = conn.execute("SELECT tag_type FROM rfid_tags WHERE uid = ?", (borrower_rfid_uid,)).fetchone()
+                if exists_tag and exists_tag["tag_type"] != "borrower":
+                    raise ValueError(f"UID thẻ {borrower_rfid_uid} đã gắn cho loại '{exists_tag['tag_type']}', không phải thẻ học sinh")
                 if not exists_tag:
                     conn.execute(
                         """
@@ -3430,7 +3478,12 @@ class LibraryDB:
         regions: list,
         fog_warning: bool,
     ) -> dict | None:
-        with self.transaction() as conn:
+        with self.transaction(immediate=True) as conn:
+            existing_l = conn.execute("SELECT status FROM loans WHERE id = ?", (int(loan_id),)).fetchone()
+            if not existing_l:
+                return None
+            if existing_l["status"] == "RETURNED":
+                raise ValueError("Phiếu mượn đã trả xong, không thể cập nhật ảnh đối chứng")
             cur = conn.execute(
                 """
                 UPDATE loans
@@ -3468,8 +3521,24 @@ class LibraryDB:
             total_c = int(book_row["total_copies"]) if book_row else 1
             new_avail = min(total_c, (int(book_row["available_copies"]) if book_row else 0) + 1)
             cond_clean = str(condition_after or "Tốt").strip()
-            if total_c > 1 and cond_clean != "Tốt":
-                summary_cond = f"Có bản {cond_clean} (Còn {new_avail}/{total_c} bản)"
+            if cond_clean not in VALID_CONDITIONS:
+                cond_clean = "Tốt"
+            has_other_damaged = False
+            if total_c > 1 and cond_clean == "Tốt":
+                dmg_row = conn.execute(
+                    "SELECT COUNT(*) AS c FROM loans WHERE book_id = ? AND status = 'RETURNED' AND condition_after != 'Tốt' AND id != ?",
+                    (loan["book_id"], int(loan_id)),
+                ).fetchone()
+                has_other_damaged = bool(dmg_row and int(dmg_row["c"] or 0) > 0)
+            if total_c > 1 and (cond_clean != "Tốt" or has_other_damaged):
+                prev_book_cond = conn.execute(
+                    "SELECT condition_summary FROM books WHERE id = ?", (loan["book_id"],)
+                ).fetchone()
+                summary_cond = (
+                    f"Có bản {cond_clean} (Còn {new_avail}/{total_c} bản)"
+                    if cond_clean != "Tốt"
+                    else str((prev_book_cond["condition_summary"] if prev_book_cond else "") or "Có bản hư hại")
+                )
             else:
                 summary_cond = cond_clean
             conn.execute(
@@ -3491,7 +3560,7 @@ class LibraryDB:
             f"Trả sách phiếu #{loan_id} (tình trạng: {condition_after})",
             {"loan_id": loan_id, "condition_before": loan["condition_before"], "condition_after": condition_after},
         )
-        return dict(row)
+        return self._annotate_loan_due(dict(row))
 
     # ============================ LEARNED PATTERNS ============================
     def list_learned(self, mode_key: str = "") -> list:
@@ -3567,10 +3636,8 @@ class LibraryDB:
                     "hits": int(r["hits"] or 1),
                     "t": now_t,
                 }
-            tmp = learn_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"known": known}, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, learn_path)
+            from booksort.core.io_utils import atomic_write_json
+            atomic_write_json(learn_path, {"known": known})
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:1968)", __name__, exc_info=True)
 

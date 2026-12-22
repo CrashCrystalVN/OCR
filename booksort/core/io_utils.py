@@ -53,7 +53,7 @@ def file_lock(path: str, timeout: float = 10.0):
                             break
                         except OSError:
                             if time.monotonic() >= deadline:
-                                raise TimeoutError(f"Không lấy được khóa tệp: {lock_path}")
+                                raise TimeoutError(f"Không lấy được khóa tệp: {lock_path}") from None
                             time.sleep(0.03)
                 else:
                     import fcntl

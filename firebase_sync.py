@@ -28,7 +28,8 @@ import logging
 
 _LOG = logging.getLogger(__name__)
 
-BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
+CODE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.environ.get("BOOKSORT_DATA_DIR") or CODE_DIR
 DEFAULT_PROJECT_ID = "ocr-book-15529"
 JUDGE_SITE_ID = "sachai"
 HOSTING_DIR = os.path.join(BASE_DIR, "firebase_hosting")
@@ -617,7 +618,7 @@ def _inline_template_includes(html_txt: str) -> str:
     """Nhúng include tĩnh cho bản xuất Firebase Hosting (chỉ nạp file trực tiếp trong web_templates/)."""
     if not html_txt or "{%" not in html_txt:
         return html_txt
-    tmpl_dir = os.path.realpath(os.path.join(BASE_DIR, "web_templates"))
+    tmpl_dir = os.path.realpath(os.path.join(CODE_DIR, "web_templates"))
 
     def _repl(match: re.Match) -> str:
         raw_name = (match.group(1) or "").strip()
@@ -669,7 +670,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
         json.dump(cat, f, ensure_ascii=False, indent=2)
 
     # Tạo index.html từ web_templates/public.html kèm Cloud Mode Adapter
-    src_html_path = os.path.join(BASE_DIR, "web_templates", "public.html")
+    src_html_path = os.path.join(CODE_DIR, "web_templates", "public.html")
     with open(src_html_path, "r", encoding="utf-8") as f:
         html_txt = f.read()
     if "<head>" in html_txt:
@@ -762,7 +763,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
         with open(admin_snap_path, "w", encoding="utf-8") as f:
             json.dump(admin_snap, f, ensure_ascii=False, indent=2)
 
-        src_admin_path = os.path.join(BASE_DIR, "web_templates", "index.html")
+        src_admin_path = os.path.join(CODE_DIR, "web_templates", "index.html")
         with open(src_admin_path, "r", encoding="utf-8") as f:
             admin_html = f.read()
         if "<head>" in admin_html:
@@ -980,7 +981,7 @@ def export_judge_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = JUDGE_H
     with open(snap_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    src_html_path = os.path.join(BASE_DIR, "web_templates", "judge.html")
+    src_html_path = os.path.join(CODE_DIR, "web_templates", "judge.html")
     with open(src_html_path, "r", encoding="utf-8") as f:
         judge_html = f.read()
     if "<head>" in judge_html:
@@ -1071,7 +1072,7 @@ def push_judge_live_to_firestore(
 
 def schedule_judge_live_push(db: ldb.LibraryDB = None, min_interval_sec: float = 0.8):
     """Lên lịch đẩy dữ liệu Ban Giám Khảo lên Cloud ở luồng nền, tự gộp dồn sự kiện nhanh."""
-    global _LIVE_PUSH_PENDING, _LIVE_PUSH_ACTIVE, _LIVE_PUSH_LAST_MONO, _LIVE_PUSH_TARGET_ARGS
+    global _LIVE_PUSH_PENDING, _LIVE_PUSH_ACTIVE, _LIVE_PUSH_TARGET_ARGS
     if os.environ.get("BOOKSORT_DISABLE_CLOUD_LIVE_PUSH") == "1":
         return
     import sys

@@ -5,7 +5,7 @@ booksort_launcher.py - Điểm khởi chạy hợp nhất cho ứng dụng Windo
 
 Khi người dùng bấm đúp vào biểu tượng BookSort AI trên Desktop:
   1. Tự động định vị thư mục dữ liệu bền vững (booksort_library.db, config.json, scans/, backups/).
-  2. Tự động khởi chạy nền máy chủ Web Database SQLite WAL tại cổng 8080:
+  2. Chỉ khởi chạy nền máy chủ Web Database SQLite WAL tại cổng 8080 khi đặt BOOKSORT_AUTO_START_WEB=1:
      - Bản Quản Trị / Thủ Thư: http://127.0.0.1:8080/admin
      - Bản Công Khai Bạn Đọc:  http://127.0.0.1:8080/public
   3. Mở giao diện Desktop BookSort AI (CustomTkinter + Camera + EasyOCR + Gemini + ESP32).

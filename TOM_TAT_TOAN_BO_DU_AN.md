@@ -102,7 +102,13 @@ BookSort AI kết hợp **phần cứng băng tải ESP32-S3 + RFID MFRC522**, *
   - `%USERPROFILE%\Downloads\OCR\tests\test_library_db_web.py`
   - `%USERPROFILE%\Downloads\OCR\tests\test_library_digitization.py`, `test_library_standards.py`, `test_slims_exporter.py`, `test_dual_stream_slims.py`, `test_ct2006_edition_guard.py`
   - `%USERPROFILE%\Downloads\OCR\tests\test_book_lookup.py`, `test_gemini_vision.py`, `test_real_world_fixes.py`
-  - `%USERPROFILE%\Downloads\OCR\tests\test_phone_cam.py`, `test_drive_cache_sync.py`, `test_conveyor_eval.py`, `test_web_ui_mode.py`
+  - `%USERPROFILE%\Downloads\OCR\tests\test_phone_cam.py`, `test_drive_cache_sync.py`, `test_conveyor_eval.py`, `test_web_ui_mode.py`, `conftest.py`
+  - `%USERPROFILE%\Downloads\OCR\tests\test_station_events.py`, `test_station_stats.py`, `test_station_exports.py`, `test_station_stats_api.py`, `test_stats_retention.py`, `test_audit_regressions.py`
+- **Thống kê V10.1 & Module bổ sung (`bbf8402` / `63707f6`)**:
+  - `%USERPROFILE%\Downloads\OCR\station_events.py`, `station_stats.py`, `station_exports.py`
+  - `%USERPROFILE%\Downloads\OCR\booksort\ui\station_monitor.py`, `booksort\ui\statistics_window.py`
+  - `%USERPROFILE%\Downloads\OCR\web_templates\statistics.html`
+  - `%USERPROFILE%\Downloads\OCR\booksort\hardware\route_tracker.py`, `booksort\data\dkcb_utils.py`, `booksort\vision\local_models.py`
 - **Benchmark & Thực nghiệm**:
   - `%USERPROFILE%\Downloads\OCR\benchmark_diverse_150.py` / `benchmark_diverse_150_results.csv`
   - `%USERPROFILE%\Downloads\OCR\benchmark_slims_scaling.py` / `benchmark_scaling_50.csv`, `benchmark_scaling_100.csv`, `benchmark_scaling_150.csv`

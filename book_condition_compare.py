@@ -137,6 +137,31 @@ def dehaze_and_normalize(img_bgr, strong: bool = False):
     return cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
 
 
+def _is_valid_homography(H, w: int, h: int) -> bool:
+    """Kiểm tra ma trận Homography hợp lệ: lồi, không lật ngược, không co/phóng quá mức (0.55x..1.60x)."""
+    if H is None or getattr(H, "shape", None) != (3, 3):
+        return False
+    if not np.all(np.isfinite(H)):
+        return False
+    try:
+        det = float(np.linalg.det(H[:2, :2]))
+        if not (0.25 <= det <= 4.0):
+            return False
+        corners = np.float32([[0, 0], [w, 0], [w, h], [0, h]]).reshape(-1, 1, 2)
+        warped = cv2.perspectiveTransform(corners, H)
+        if warped is None or not np.all(np.isfinite(warped)):
+            return False
+        quad = warped.reshape(4, 2).astype(np.float32)
+        if not cv2.isContourConvex(quad):
+            return False
+        orig_area = float(max(1, w * h))
+        warped_area = float(abs(cv2.contourArea(quad)))
+        area_ratio = warped_area / orig_area
+        return 0.55 <= area_ratio <= 1.60
+    except Exception:
+        return False
+
+
 def _align_images(before_bgr, after_bgr):
     """Căn chỉnh ảnh Lúc trả khớp hình học với ảnh Lúc mượn bằng ORB + RANSAC Homography."""
     h, w = before_bgr.shape[:2]
@@ -159,7 +184,7 @@ def _align_images(before_bgr, after_bgr):
         pts1 = np.float32([kp1[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
         pts2 = np.float32([kp2[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
         H, mask = cv2.findHomography(pts2, pts1, cv2.RANSAC, 5.0)
-        if H is None or mask is None or int(mask.sum()) < 8:
+        if H is None or mask is None or int(mask.sum()) < 8 or not _is_valid_homography(H, w, h):
             return after_resized, False, None
 
         aligned = cv2.warpPerspective(after_resized, H, (w, h), borderMode=cv2.BORDER_REPLICATE)
@@ -266,7 +291,14 @@ def compare_book_condition(before_path: str, after_path: str, out_compare_path: 
             break
 
     damage_score = round(min(100.0, (damaged_pixels / total_area) * 100.0), 2)
-    if damage_score >= 6.0 or len(regions) >= 4:
+    alignment_failed = not bool(homography_ok)
+    if alignment_failed:
+        # Không căn chỉnh được góc chụp -> không tự gắn nhãn "Rách / Hư hại" tránh báo sai do lệch góc
+        if damage_score >= 0.6 or len(regions) >= 1:
+            suggested = "Cần kiểm tra thủ công (chưa căn chỉnh được góc)"
+        else:
+            suggested = "Tốt"
+    elif damage_score >= 6.0 or len(regions) >= 4:
         suggested = "Rách / Hư hại"
     elif damage_score >= 2.2:
         suggested = "Tróc bìa"
@@ -305,6 +337,7 @@ def compare_book_condition(before_path: str, after_path: str, out_compare_path: 
     return {
         "ok": True,
         "homography_aligned": homography_ok,
+        "alignment_failed": alignment_failed,
         "damage_score": damage_score,
         "damage_count": len(regions),
         "regions": regions,

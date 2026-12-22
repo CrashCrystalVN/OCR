@@ -43,9 +43,25 @@ def is_critical_serial_cmd(cmd: str) -> bool:
 
 
 def parse_esp_status_line(line: str) -> dict:
-    """Phân tích chuỗi trạng thái `SENSORS:0,0,0|POL:HIGH|CONV:OFF|SPD:68|...` thành dict."""
+    """Phân tích chuỗi trạng thái `SENSORS:0,0,0|POL:HIGH|CONV:OFF|SPD:68|...` hoặc `RFID_STATUS:READY=0|EN=0|...`."""
+    raw = str(line or "").strip()
+    if raw.upper().startswith("RFID_STATUS:"):
+        result = {}
+        body = raw.split(":", 1)[1]
+        for part in body.split("|"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            k = k.strip().lower()
+            v = v.strip()
+            if k in ("ready", "en"):
+                result[k] = (v == "1")
+            else:
+                result[k] = v
+        return result
+
     result = {}
-    for part in str(line or "").strip().split("|"):
+    for part in raw.split("|"):
         if ":" not in part:
             continue
         k, v = part.split(":", 1)
@@ -76,7 +92,13 @@ def parse_esp_status_line(line: str) -> dict:
                     result["door"] = v
             else:
                 result["door"] = v
-        elif k in ("SPD", "SWEEP", "S1_DELAY", "S2_DELAY", "REJECT_MS", "FLT"):
+        elif k == "SDLY":
+            bits = [x.strip() for x in v.split(",")]
+            try:
+                result["sdly"] = [int(x) for x in bits if x]
+            except ValueError:
+                result["sdly"] = bits
+        elif k in ("SPD", "SWEEP", "REJ", "S1_DELAY", "S2_DELAY", "REJECT_MS", "FLT"):
             try:
                 result[k.lower()] = int(v)
             except ValueError:

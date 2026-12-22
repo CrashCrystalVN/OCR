@@ -103,6 +103,7 @@ class StationReliability(unittest.TestCase):
     def test_feedback_on_selected_scan_only(self):
         a = self.app
         a._displayed_scan = dict(id=5, bin="1R", text="Toán 10", mode_key="mode1")
+        a.classification_sync_enabled = True
         a.active_mode = "mode5"
         a.last_scan = dict(id=6, bin="2R", text="Hóa 11")
         with patch("booksort.data.scan_log_mixin.ldb.get_db") as db:

@@ -2,17 +2,13 @@
 """Mixin điều phối nhận diện AI 3 tầng (pHash -> Local OCR/Rules -> Cloud Vision) cho ModernBookSortApp."""
 
 import copy
-import math
 import os
 import queue
 from contextlib import nullcontext
 import re
-import statistics
-import sys
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -20,9 +16,7 @@ import numpy as np
 import app_gui_ocr as core
 import book_condition_compare as bcc
 import book_lookup as blookup
-import debug_logger as dbglog
 import gemini_vision as gv
-import library_db as ldb
 from booksort.vision.local_models import reader_for_mode
 from booksort.hardware.route_tracker import (
     commit_mode4_inventory,
@@ -33,11 +27,8 @@ from booksort.hardware.route_tracker import (
 from booksort.ui.theme import (
     C_AMBER,
     C_EMERALD,
-    C_INDIGO,
-    C_MUTED,
     C_ROSE,
     C_SKY,
-    C_TEXT,
     MAX_HISTORY_ITEMS,
     STALE_FRAME_SEC,
 )
@@ -1145,12 +1136,18 @@ class ClassificationPipelineMixin:
             return ""
         return "|".join(f"{k}={rules.get(k, '')}" for k in sorted(rules.keys()))
 
+    def _get_vision_cache_lock(self):
+        lk = getattr(self, "_vision_cache_lock", None)
+        if lk is None:
+            lk = threading.Lock()
+            self._vision_cache_lock = lk
+        return lk
+
     def _lookup_vision_cache(self, frame, custom_roi=None, mode: str = None):
         """Kiểm tra bộ nhớ đệm pHash theo phiên (<10ms) để nhận diện tức thì sách trùng lặp trên băng tải."""
-        if not getattr(self, "enable_phash_cache", True):
+        if not getattr(self, "enable_phash_cache", False):
             return None
-        cache = getattr(self, "_vision_cache", None)
-        if not cache or frame is None or getattr(frame, "size", 0) == 0:
+        if frame is None or getattr(frame, "size", 0) == 0:
             return None
         try:
             _, crop = self._extract_roi_crop(frame, custom_roi=custom_roi)
@@ -1163,24 +1160,28 @@ class ClassificationPipelineMixin:
             now = time.time()
             ttl = float(getattr(self, "_vision_cache_ttl", 3600.0))
             rsig = ClassificationPipelineMixin._rules_signature(self, mode=mk) if mk in ("mode3", "mode5") else ""
-            for idx in range(len(cache) - 1, -1, -1):
-                entry = cache[idx]
-                if now - entry.get("ts", 0.0) > ttl:
-                    cache.pop(idx)
-                    continue
-                if entry.get("mode_key") != mk or entry.get("rules_sig", "") != rsig:
-                    continue
-                if bcc.phash_distance(ph, entry.get("phash", "")) <= 6:
-                    # Đưa mục vừa trúng lên cuối danh sách (LRU)
-                    cache.append(cache.pop(idx))
-                    return dict(entry), crop
+            with ClassificationPipelineMixin._get_vision_cache_lock(self):
+                cache = getattr(self, "_vision_cache", None)
+                if not cache:
+                    return None
+                for idx in range(len(cache) - 1, -1, -1):
+                    entry = cache[idx]
+                    if now - entry.get("ts", 0.0) > ttl:
+                        cache.pop(idx)
+                        continue
+                    if entry.get("mode_key") != mk or entry.get("rules_sig", "") != rsig:
+                        continue
+                    if bcc.phash_distance(ph, entry.get("phash", "")) <= 6:
+                        # Đưa mục vừa trúng lên cuối danh sách (LRU)
+                        cache.append(cache.pop(idx))
+                        return dict(entry), crop
         except Exception:
             return None
         return None
 
     def _store_vision_cache(self, crop, route: str, text: str, note: str, conf: float, mode: str = None):
         """Lưu kết quả nhận diện tin cậy vào bộ nhớ đệm pHash theo phiên."""
-        if not getattr(self, "enable_phash_cache", True):
+        if not getattr(self, "enable_phash_cache", False):
             return
         if crop is None or getattr(crop, "size", 0) == 0 or gv.is_generic_book_label(text):
             return
@@ -1191,30 +1192,31 @@ class ClassificationPipelineMixin:
             if not ph:
                 return
             mk, _, _, _ = _resolve_job_ctx(self, mode=mode)
-            cache = getattr(self, "_vision_cache", None)
-            if cache is None:
-                cache = []
-                self._vision_cache = cache
             rsig = ClassificationPipelineMixin._rules_signature(self, mode=mk) if mk in ("mode3", "mode5") else ""
-            # Cập nhật nếu đã tồn tại phash rất gần
-            for idx, entry in enumerate(cache):
-                if entry.get("mode_key") == mk and entry.get("rules_sig", "") == rsig:
-                    if bcc.phash_distance(ph, entry.get("phash", "")) <= 4:
-                        cache.pop(idx)
-                        break
-            cache.append({
-                "phash": ph,
-                "mode_key": mk,
-                "rules_sig": rsig,
-                "route": route,
-                "text": text,
-                "note": note,
-                "conf": float(conf or 0.0),
-                "ts": time.time(),
-            })
-            max_items = int(getattr(self, "_vision_cache_max", 128))
-            while len(cache) > max_items:
-                cache.pop(0)
+            with ClassificationPipelineMixin._get_vision_cache_lock(self):
+                cache = getattr(self, "_vision_cache", None)
+                if cache is None:
+                    cache = []
+                    self._vision_cache = cache
+                # Cập nhật nếu đã tồn tại phash rất gần
+                for idx, entry in enumerate(cache):
+                    if entry.get("mode_key") == mk and entry.get("rules_sig", "") == rsig:
+                        if bcc.phash_distance(ph, entry.get("phash", "")) <= 4:
+                            cache.pop(idx)
+                            break
+                cache.append({
+                    "phash": ph,
+                    "mode_key": mk,
+                    "rules_sig": rsig,
+                    "route": route,
+                    "text": text,
+                    "note": note,
+                    "conf": float(conf or 0.0),
+                    "ts": time.time(),
+                })
+                max_items = int(getattr(self, "_vision_cache_max", 128))
+                while len(cache) > max_items:
+                    cache.pop(0)
         except Exception:
             _LOG.debug("Bỏ qua lỗi (%s:925)", __name__, exc_info=True)
 
@@ -1313,11 +1315,16 @@ class ClassificationPipelineMixin:
         )
         has_price_rule = bool(re.search(r"(<|>|duoi|tren|nho hon|lon hon|cao hon|it hon|tro len|tro xuong|\d+\s*k\b|\d+[.,]\d{3})", rules_blob))
         meta_rule_kws = (
-            "nxb", "nha xuat ban", "kim dong", "tre", "nha nam", "giao duc", "phu nu", "lao dong",
+            "nxb", "nha xuat ban", "kim dong", "nha nam", "giao duc", "phu nu", "lao dong",
             "tac gia", "van hoc", "ky nang", "thieu nhi", "kinh doanh", "tam ly", "trinh tham", "manga",
-            "isbn", "gia", "dong", "vnd", "tien",
+            "isbn", "vnd",
         )
-        needs_web_meta = has_price_rule or any(k in rules_blob for k in meta_rule_kws)
+        short_meta_kws = ("tre", "gia", "dong", "tien")
+        needs_web_meta = (
+            has_price_rule
+            or any(k in rules_blob for k in meta_rule_kws)
+            or any(re.search(rf"\b{k}\b", rules_blob) for k in short_meta_kws)
+        )
         return has_price_rule, needs_web_meta
 
     def _clear_pending_triggers(self, send_cancel: bool = True, reason: str = "") -> int:
@@ -1984,7 +1991,7 @@ class ClassificationPipelineMixin:
             self._store_vision_cache(store_cache_crop, route, text, note, conf)
         if (
             route in ("1R", "2R", "PASS")
-            and mk_now != "mode6"
+            and mk_now not in ("mode3", "mode6")
             and float(conf or 0.0) >= 0.92
             and text
             and not gv.is_generic_book_label(text)
@@ -2158,7 +2165,8 @@ class ClassificationPipelineMixin:
                     )
                 ):
                     try:
-                        gres = cloud_bundle[0].result()
+                        _fut_to = min(float(getattr(self, "gemini_timeout", 10.0) or 10.0), 6.5) + 1.0
+                        gres = cloud_bundle[0].result(timeout=_fut_to)
                     except Exception as e:
                         gres = {"ok": False, "status": 0, "error": str(e), "via": "Cloud Error"}
                 elif isinstance(cloud_bundle, tuple) and cloud_bundle and hasattr(cloud_bundle[0], "cancel"):

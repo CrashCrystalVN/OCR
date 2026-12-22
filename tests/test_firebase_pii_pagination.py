@@ -123,7 +123,7 @@ class TestFirebasePiiPagination(unittest.TestCase):
         self.assertEqual(seen_exact, [1, 2])
 
     def test_inline_template_includes_whitespace_and_path_traversal_guard(self):
-        csrf_path = os.path.join(fbs.BASE_DIR, "web_templates", "_csrf_fetch.html")
+        csrf_path = os.path.join(fbs.CODE_DIR, "web_templates", "_csrf_fetch.html")
         with open(csrf_path, "r", encoding="utf-8") as fh:
             csrf_content = fh.read().strip()
 

@@ -11,6 +11,7 @@ library_digitization.py - Bộ mô-đun Số hóa Thư viện Toàn diện (4 Tr
 from __future__ import annotations
 
 import copy
+import difflib
 import json
 import os
 import re
@@ -94,7 +95,7 @@ class InvoiceBatchManager:
                         "invoice_no": hdr_d.get("invoice_no", ""),
                         "invoice_date": hdr_d.get("invoice_date", ""),
                         "supplier": hdr_d.get("supplier", ""),
-                        "supply_source": hdr_d.get("supply_source", "Kinh phí"),
+                        "supply_source": hdr_d.get("supply_source", ""),
                         "total_qty": sum(int(it.get("qty") or 0) for it in its_d),
                         "items": [dict(it) for it in its_d],
                     }
@@ -190,7 +191,8 @@ class InvoiceBatchManager:
         if not items:
             raise ValueError(f"Không trích xuất được dòng hàng nào từ tệp chứng từ ({filename})")
         hdr = parsed.get("header") or {}
-        with self._lock:
+        with self._lock, file_lock(self.state_path):
+            self._state = self._load_state()
             eff_dktq = str(so_so_dktq or hdr.get("dktq_no") or "").strip()[:40]
             if eff_dktq:
                 self._state["so_so_dktq"] = eff_dktq
@@ -220,7 +222,7 @@ class InvoiceBatchManager:
                     "invoice_no": first_it.get("invoice_no") or hdr.get("invoice_no", ""),
                     "invoice_date": first_it.get("invoice_date") or hdr.get("invoice_date", ""),
                     "supplier": first_it.get("supplier") or hdr.get("supplier", ""),
-                    "supply_source": first_it.get("supply_source") or hdr.get("supply_source", "Kinh phí"),
+                    "supply_source": first_it.get("supply_source") or hdr.get("supply_source", ""),
                     "total_qty": sum(int(x.get("qty") or 0) for x in grp_items),
                     "items": [dict(x) for x in grp_items],
                 }
@@ -436,11 +438,11 @@ class InvoiceBatchManager:
         return {
             "header": hdr,
             "settings": {
-                "so_so_dktq": st.get("so_so_dktq", "01/NH26-27"),
-                "dkcb_prefix": st.get("dkcb_prefix", "GK"),
+                "so_so_dktq": st.get("so_so_dktq", ""),
+                "dkcb_prefix": st.get("dkcb_prefix", ""),
                 "next_dkcb_seq": int(st.get("next_dkcb_seq") or 1),
                 "operation_mode": st.get("operation_mode", "conveyor"),
-                "school_name": st.get("school_name", "THPT NGUYEN THUONG HIEN"),
+                "school_name": st.get("school_name", ""),
             },
             "summary": {
                 "total_titles": len(rows_out),
@@ -465,6 +467,86 @@ def validate_isbn13(code: str) -> bool:
     total = sum((int(d) * (1 if i % 2 == 0 else 3)) for i, d in enumerate(digits[:12]))
     chk = (10 - (total % 10)) % 10
     return chk == int(digits[12])
+
+
+def validate_isbn10(code: str) -> bool:
+    cleaned = re.sub(r"[^0-9Xx]", "", str(code or "")).upper()
+    if len(cleaned) != 10:
+        return False
+    if not cleaned[:9].isdigit() or (not cleaned[9].isdigit() and cleaned[9] != "X"):
+        return False
+    total = sum((10 - i) * (10 if ch == "X" else int(ch)) for i, ch in enumerate(cleaned))
+    return (total % 11) == 0
+
+
+_PUB_BOILERPLATE_TOKENS = frozenset({
+    "nha", "xuat", "ban", "nxb", "viet", "nam", "cong", "ty", "tnhh", "cp",
+    "publishing", "press", "house",
+})
+
+
+def _publishers_conflict(pub_a: str, pub_b: str) -> bool:
+    ta = {t for t in sx._norm_text(pub_a).split() if t and t not in _PUB_BOILERPLATE_TOKENS}
+    tb = {t for t in sx._norm_text(pub_b).split() if t and t not in _PUB_BOILERPLATE_TOKENS}
+    return bool(ta and tb and ta.isdisjoint(tb))
+
+
+_VALID_PUB_MARKERS = (
+    "nha xuat ban", "nxb", "press", "publishing", "publisher", "wiley",
+    "pearson", "norton", "penguin", "harper", "cambridge", "oxford",
+    "macmillan", "springer", "elsevier", "megabook", "alphabooks",
+)
+
+
+def _prefer_ext_publisher_over_garbled(vis_pub: str, ext_pub: str) -> bool:
+    if not vis_pub or not ext_pub:
+        return False
+    vn = sx._norm_text(vis_pub)
+    en = sx._norm_text(ext_pub)
+    if not vn or not en or vn == en:
+        return False
+    has_valid = any(k in vn for k in _VALID_PUB_MARKERS) and "bai hoc" not in vn
+    if has_valid:
+        return False
+    return (
+        difflib.SequenceMatcher(None, vn, en).ratio() >= 0.55
+        or ("quoc gia" in vn and "quoc gia" in en)
+    )
+
+
+def _is_near_duplicate_author(a: str, b: str) -> bool:
+    na = sx._norm_text(a)
+    nb = sx._norm_text(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    ta = na.split()
+    tb = nb.split()
+    if len(ta) >= 3 and len(ta) == len(tb) and ta[-2:] == tb[-2:]:
+        return True
+    if len(ta) == len(tb) and difflib.SequenceMatcher(None, na, nb).ratio() >= 0.80:
+        diff_cnt = sum(1 for x, y in zip(ta, tb) if x != y)
+        if diff_cnt <= 1:
+            return True
+    return False
+
+
+def _isbn_matches_publisher_safe(isbn_digits: str, publisher: str) -> bool:
+    try:
+        from gemini_vision import _isbn_matches_publisher
+        return _isbn_matches_publisher(isbn_digits, publisher)
+    except Exception:
+        return True
+
+
+def _normalize_valid_isbn(code: str) -> str:
+    cleaned = re.sub(r"[^0-9Xx]", "", str(code or "")).upper()
+    if len(cleaned) == 13 and validate_isbn13(cleaned):
+        return cleaned
+    if len(cleaned) == 10 and validate_isbn10(cleaned):
+        return cleaned
+    return ""
 
 
 def decode_isbn_barcode(img_bgr) -> dict | None:
@@ -533,12 +615,12 @@ def parse_cip_text(raw_text: str) -> dict:
         return {}
     out: dict[str, str] = {}
 
-    # ISBN (13 hoặc 10 số có gạch ngang)
-    m_isbn = re.search(r"ISBN\s*[:\-]?\s*([0-9][0-9\-\s]{10,17}[0-9Xx])", txt, flags=re.I)
+    # ISBN (13 hoặc 10 số có gạch ngang, giữ ký tự 'X' và kiểm tra checksum)
+    m_isbn = re.search(r"ISBN\s*[:\-]?\s*([0-9][0-9\-\s]{8,17}[0-9Xx])", txt, flags=re.I)
     if m_isbn:
-        digits = re.sub(r"[^0-9]", "", m_isbn.group(1))
-        if validate_isbn13(digits) or len(digits) == 10:
-            out["isbn"] = digits
+        valid_i = _normalize_valid_isbn(m_isbn.group(1))
+        if valid_i:
+            out["isbn"] = valid_i
 
     # Số trang (vd: 176 tr. ; 24 cm hoặc 176 trang)
     m_pg = re.search(r"\b(\d{2,4})\s*(?:tr\.|trang\b)", txt, flags=re.I)
@@ -565,7 +647,7 @@ def parse_cip_text(raw_text: str) -> dict:
             out["publish_year"] = m_pub_line.group(3)
 
     if "publish_year" not in out:
-        m_yr = re.search(r"(?:Năm\s*(?:xuất bản|XB)|In\s*năm)\s*[:\-]?\s*(20\d{2})", txt, flags=re.I)
+        m_yr = re.search(r"(?:Năm\s*(?:xuất bản|XB)|In\s*năm)\s*[:\-]?\s*(19\d{2}|20\d{2})", txt, flags=re.I)
         if m_yr:
             out["publish_year"] = m_yr.group(1)
 
@@ -664,10 +746,31 @@ _CT2006_CHIEF_AUTHORS = (
 )
 
 
+_NON_TEXTBOOK_MARKERS = (
+    "boi duong", "bai tap", "sach bai tap", "sbt", "vo bai tap",
+    "tham khao", "on thi", "luyen thi", "on luyen", "giai thich",
+    "giai bai tap", "huong dan", "phuong phap", "cam nang", "so tay",
+    "trong tam", "chinh phuc", "hoc tot", "de thi", "bo de",
+    "trac nghiem", "tuyen tap", "chuyen khao", "tu hoc", "giao trinh",
+    "tu dien", "truyen", "tieu thuyet",
+)
+_NON_TEXTBOOK_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(m) for m in _NON_TEXTBOOK_MARKERS) + r")\b"
+)
+
+
+def _has_non_textbook_marker(norm_txt: str) -> bool:
+    if not norm_txt:
+        return False
+    return bool(_NON_TEXTBOOK_RE.search(norm_txt))
+
+
 def _lookup_ct2006_chief_author(title: str, subject: str = "") -> str:
     """Tra cứu Tổng Chủ biên chuẩn SGK THPT Chương trình cũ (2006 - NXB GDVN, Chuẩn & Nâng cao)."""
     norm_all = sx._norm_text(f"{title} {subject}")
-    if any(k in norm_all for k in ("truyen", "tieu thuyet", "ket noi tri thuc", "chan troi sang tao", "canh dieu")):
+    if _has_non_textbook_marker(norm_all) or any(
+        k in norm_all for k in ("truyen", "tieu thuyet", "ket noi tri thuc", "chan troi sang tao", "canh dieu")
+    ):
         return ""
     is_nc = "nang cao" in norm_all
     for kws, std_au, nc_au in _CT2006_CHIEF_AUTHORS:
@@ -681,7 +784,7 @@ def _lookup_kntt_catalog_entry(title: str, subject: str = "", series: str = "") 
     norm_all = sx._norm_text(f"{title} {subject} {series}")
     if "ket noi tri thuc" not in norm_all and "global success" not in norm_all:
         return {"chief": "", "co": ""}
-    if any(k in norm_all for k in ("truyen", "tieu thuyet")):
+    if _has_non_textbook_marker(norm_all) or any(k in norm_all for k in ("truyen", "tieu thuyet")):
         return {"chief": "", "co": ""}
     for entry in _KNTT_CATALOG:
         if not any(kw in norm_all for kw in entry["kws"]):
@@ -909,7 +1012,7 @@ def _lookup_slims_cover_cache(dhash: int | None) -> dict | None:
             _schedule_slims_cover_cache_save_locked()
         for h, _ts, info in alive:
             dist = (h ^ dhash).bit_count()
-            if dist <= 5 and dist < best_dist:
+            if dist <= 2 and dist < best_dist:
                 best_dist = dist
                 best_item = info
     return copy.deepcopy(best_item) if isinstance(best_item, dict) else None
@@ -945,6 +1048,9 @@ def digitize_book_image(
     use_cover_cache: bool = False,
     on_partial=None,
     local_ocr_fn=None,
+    parallel_vision: bool = False,
+    parallel_web_enrich: bool = False,
+    local_cover_matcher=None,
 ) -> dict:
     """
     Hợp nhất nhận diện Bìa (Vision AI) + Mã vạch ISBN-13 + Văn bản trang CIP + Hóa đơn + Tra cứu ngoài
@@ -974,14 +1080,24 @@ def digitize_book_image(
             )
             cached_info["slims_record"] = slims_c
             cached_info["isbd_card"] = lstd.format_isbd_card(slims_c, isbn=str(cached_info.get("isbn") or ""))
-            row_19_c = cached_info.get("standard_row_19") or {"bbk_code": "", "row_id": 19}
+            row_19_c = cached_info.get("standard_row_19") or {"bbk_code": "", "row_id": "D19"}
             cached_info["marc21_mrk"] = lstd.build_marc21_text(
                 slims_c,
                 isbn=str(cached_info.get("isbn") or ""),
                 bbk_code=row_19_c.get("bbk_code", ""),
-                row_19_id=row_19_c.get("row_id", 19),
+                row_19_id=row_19_c.get("row_id", "D19"),
             )
             return cached_info
+
+    # Optional Local Visual Cover Index (dHash + ORB homography) — fills verified title seed on <35ms CPU match
+    local_cover_hit: dict[str, Any] | None = None
+    if callable(local_cover_matcher) and img_bgr is not None:
+        try:
+            _lc = local_cover_matcher(img_bgr)
+            if isinstance(_lc, dict) and str(_lc.get("title") or "").strip():
+                local_cover_hit = _lc
+        except Exception:
+            local_cover_hit = None
 
     bc = decode_isbn_barcode(img_bgr) if img_bgr is not None else None
     barcode_fast_path = False
@@ -1038,7 +1154,7 @@ def digitize_book_image(
 
     run_local = img_bgr is not None and not barcode_fast_path and not str(ocr_text or "").strip() and callable(local_ocr_fn)
     run_vision = img_bgr is not None and vision_fn is not None and not barcode_fast_path
-    if run_local and run_vision:
+    if run_local and run_vision and parallel_vision:
         from concurrent.futures import ThreadPoolExecutor as _TPE12
         with _TPE12(max_workers=2) as _p12:
             _f_ocr = _p12.submit(local_ocr_fn, img_bgr)
@@ -1063,9 +1179,7 @@ def digitize_book_image(
             except Exception:
                 vision_fields = {}
 
-    v_isbn = re.sub(r"[^0-9]", "", str(vision_fields.get("isbn") or ""))
-    if v_isbn and not (validate_isbn13(v_isbn) or len(v_isbn) == 10):
-        v_isbn = ""
+    v_isbn = _normalize_valid_isbn(vision_fields.get("isbn") or "")
 
     isbn = (bc.get("isbn") if bc else "") or cip.get("isbn", "") or v_isbn
     dkcb_scanned = (bc.get("dkcb", "") if bc else "") or str(dkcb_code or "").strip().upper() or f"{eff_prefix}{eff_seq:05d}"
@@ -1074,7 +1188,9 @@ def digitize_book_image(
     if vision_used and v_title and not has_real_cip:
         title_seed = v_title
     else:
-        title_seed = cip.get("title") or v_title or str(ocr_text or "").strip()
+        title_seed = cip.get("title") or v_title or str(ocr_text or "").strip() or (
+            str(local_cover_hit.get("title") or "").strip() if local_cover_hit else ""
+        )
     v_grade = str(vision_fields.get("lop") or "").strip()
     if (
         title_seed
@@ -1102,14 +1218,28 @@ def digitize_book_image(
     v_is_tb = vision_fields.get("la_sgk")
     v_curr = str(vision_fields.get("chuong_trinh") or "").strip().lower()
     norm_seed = sx._norm_text(f"{title_seed} {v_series}")
+    has_non_sgk_marker = _has_non_textbook_marker(norm_seed)
+    is_sgk_pub = (not v_pub) or any(
+        k in sx._norm_text(v_pub)
+        for k in ("giao duc", "nxbgd", "gdvn", "education publishing", "pearson", "macmillan", "su pham", "dhsp")
+    )
+    is_explicit_non_tb = (
+        (v_is_tb is False)
+        or has_non_sgk_marker
+        or (v_is_tb is not True and bool(v_pub) and not is_sgk_pub)
+    )
     has_ct2018_series = any(k in norm_seed for k in ("ket noi tri thuc", "chan troi sang tao", "canh dieu", "global success", "friends global", "i learn smart"))
     _kntt_authors_norm = {sx._norm_text(e["chief"]) for e in _KNTT_CATALOG if e.get("chief")} - {"hoang van van"}
     _vis_auth_norm = sx._norm_text(f"{vision_fields.get('tac_gia_chinh', '')} {vision_fields.get('tac_gia_goi_y', '')} {ocr_text}")
     has_ct2018_author = any(a and a in _vis_auth_norm for a in _kntt_authors_norm)
     has_ct2018_year = bool(v_year.isdigit() and int(v_year) >= 2022)
     is_confirmed_ct2018 = bool(has_ct2018_series or has_ct2018_author or has_ct2018_year or v_curr == "ct2018")
-    has_ct2006_marker = bool(re.search(r"\b(dai so|hinh hoc|giai tich|giao duc cong dan|gdcd|nang cao|co ban)\b", norm_seed)) and not is_confirmed_ct2018
-    is_ct2006 = (not is_confirmed_ct2018) and (
+    has_ct2006_marker = (
+        (not is_explicit_non_tb)
+        and bool(re.search(r"\b(dai so|hinh hoc|giai tich|giao duc cong dan|gdcd|nang cao|co ban)\b", norm_seed))
+        and not is_confirmed_ct2018
+    )
+    is_ct2006 = (not is_explicit_non_tb) and (not is_confirmed_ct2018) and (
         v_curr == "ct2006"
         or has_ct2006_marker
         or (
@@ -1157,7 +1287,7 @@ def digitize_book_image(
                 )
 
     inv_has_price = bool(inv_match and int(inv_match.get("price") or 0) > 0)
-    kntt_pre = _lookup_kntt_chief_author(
+    kntt_pre = "" if is_explicit_non_tb else _lookup_kntt_chief_author(
         (inv_match["raw_title"] if inv_match else title_seed),
         subject=str(vision_fields.get("mon_hoc") or ""),
         series=v_series,
@@ -1242,24 +1372,46 @@ def digitize_book_image(
         and (not has_any_fast_author or not has_fast_pub or not v_year or not pre_has_page or not isbn)
     )
     if lookup_fn is not None and (isbn or title_seed) and not skip_lookup_fast:
-        if pre_need_web:
+        title_for_lookup = title_seed
+        if v_is_tb is True and v_series and sx._norm_text(v_series) not in sx._norm_text(title_seed):
+            title_for_lookup = f"{title_seed} ({v_series})".strip()
+        if pre_need_web and parallel_web_enrich:
             from concurrent.futures import ThreadPoolExecutor as _TPE2
             _pre_title = str((inv_match["raw_title"] if inv_match else "") or title_seed or "").strip()
+            kntt_entry_pre = (
+                {"chief": "", "co": ""}
+                if (is_ct2006 or is_explicit_non_tb)
+                else _lookup_kntt_catalog_entry(
+                    _pre_title,
+                    subject=str(vision_fields.get("mon_hoc") or ""),
+                    series=v_series,
+                )
+            )
             _pre_init = {
                 "title": _pre_title,
-                "author": v_auth_hint or (_lookup_ct2006_chief_author(_pre_title) if is_ct2006 else ""),
+                "author": v_auth_hint or (
+                    _lookup_ct2006_chief_author(_pre_title, subject=str(vision_fields.get("mon_hoc") or ""))
+                    if is_ct2006
+                    else kntt_entry_pre["chief"]
+                ),
+                "dong_tac_gia": (
+                    cip.get("co_authors", "")
+                    or str(vision_fields.get("dong_tac_gia") or "").strip()
+                    or kntt_entry_pre.get("co", "")
+                ),
                 "chuong_trinh": eff_curriculum,
                 "bo_sach": v_series,
                 "publisher": v_pub or ("Giáo Dục Việt Nam" if is_ct2006 else ""),
                 "isbn": isbn,
                 "publish_year": v_year,
+                "la_sgk": False if is_explicit_non_tb else ((v_is_tb is True) or is_ct2006 or is_confirmed_ct2018),
             }
             with _TPE2(max_workers=2) as _p2:
                 _f_lkp = _p2.submit(
                     _call_lookup_fn_flex,
                     lookup_fn,
                     isbn or title_seed,
-                    title=title_seed,
+                    title=title_for_lookup,
                     publisher=v_pub,
                     isbn=isbn,
                     img_bgr=img_bgr,
@@ -1281,18 +1433,13 @@ def digitize_book_image(
             ext_meta = _call_lookup_fn_flex(
                 lookup_fn,
                 isbn or title_seed,
-                title=title_seed,
+                title=title_for_lookup,
                 publisher=v_pub,
                 isbn=isbn,
                 img_bgr=img_bgr,
                 author=v_auth_hint,
                 curriculum=eff_curriculum,
             )
-
-    if not isbn and ext_meta.get("isbn"):
-        ext_isbn = re.sub(r"[^0-9]", "", str(ext_meta.get("isbn") or ""))
-        if validate_isbn13(ext_isbn) or len(ext_isbn) == 10:
-            isbn = ext_isbn
 
     final_title_raw = str((inv_match["raw_title"] if inv_match else "") or title_seed or ext_meta.get("title") or "").strip()
 
@@ -1311,6 +1458,7 @@ def digitize_book_image(
     ext_cov_sim = float(ext_meta.get("cover_similarity") or 0.0)
     has_store_src = bool(ext_meta.get("web_match_source"))
     inv_price_val = int(inv_match["price"]) if inv_match else 0
+    price_blocked_by_edition_guard = False
     if v_price > 0:
         price, price_source = v_price, "cover"
     elif inv_price_val > 0:
@@ -1318,8 +1466,10 @@ def digitize_book_image(
     elif ext_price > 0:
         if is_ct2006 and ext_cov_sim < 0.50:
             price, price_source = 0, ""
+            price_blocked_by_edition_guard = True
         elif img_bgr is not None and has_store_src and ext_cov_sim < 0.42:
             price, price_source = 0, ""
+            price_blocked_by_edition_guard = True
             if not edition_warning:
                 edition_warning = (
                     "Ảnh bìa chưa khớp hoàn toàn với bản tái bản đang bán trên mạng nên không tự điền giá bìa — "
@@ -1330,12 +1480,31 @@ def digitize_book_image(
     else:
         price, price_source = 0, ""
 
-    publisher = (
-        cip.get("publisher")
-        or str(vision_fields.get("nha_xb") or "").strip()
-        or str(ext_meta.get("publisher") or "").strip()
-        or ("Giáo Dục Việt Nam" if (code.startswith("G") or is_ct2006) else "")
-    )
+    _vis_pub_raw = str(vision_fields.get("nha_xb") or "").strip()
+    _ext_pub_raw = str(ext_meta.get("publisher") or "").strip()
+    _cip_pub_raw = str(cip.get("publisher") or "").strip()
+    if _cip_pub_raw and (has_real_cip or not (vision_used and _vis_pub_raw)):
+        publisher = _cip_pub_raw
+    elif _vis_pub_raw and _ext_pub_raw and _prefer_ext_publisher_over_garbled(_vis_pub_raw, _ext_pub_raw):
+        publisher = _ext_pub_raw
+    else:
+        publisher = (
+            _vis_pub_raw
+            or _cip_pub_raw
+            or _ext_pub_raw
+            or ("Giáo Dục Việt Nam" if (code.startswith("G") or is_ct2006) else "")
+        )
+    if not isbn and ext_meta.get("isbn"):
+        ext_isbn = _normalize_valid_isbn(ext_meta.get("isbn") or "")
+        cover_pub = cip.get("publisher") or str(vision_fields.get("nha_xb") or "").strip()
+        ext_pub = str(ext_meta.get("publisher") or "").strip()
+        if (
+            ext_isbn
+            and not (is_ct2006 and ext_cov_sim < 0.50)
+            and not (cover_pub and ext_pub and _publishers_conflict(cover_pub, ext_pub))
+            and _isbn_matches_publisher_safe(ext_isbn, publisher)
+        ):
+            isbn = ext_isbn
     if vision_used:
         pub_year = v_year or str(ext_meta.get("publish_year") or "").strip()
     else:
@@ -1358,13 +1527,19 @@ def digitize_book_image(
     cov_auth = str(vision_fields.get("tac_gia_chinh") or "").strip()
     if cov_auth and publisher and sx._norm_text(cov_auth) == sx._norm_text(publisher):
         cov_auth = ""
-    kntt_entry = {"chief": "", "co": ""} if is_ct2006 else _lookup_kntt_catalog_entry(final_title_raw, subject=v_subject, series=v_series)
+    kntt_entry = (
+        {"chief": "", "co": ""}
+        if (is_ct2006 or is_explicit_non_tb)
+        else _lookup_kntt_catalog_entry(final_title_raw, subject=v_subject, series=v_series)
+    )
     kntt_auth = kntt_entry["chief"]
-    ct2006_auth = _lookup_ct2006_chief_author(final_title_raw, subject=v_subject) if is_ct2006 else ""
+    ct2006_auth = "" if is_explicit_non_tb else (_lookup_ct2006_chief_author(final_title_raw, subject=v_subject) if is_ct2006 else "")
     cat_auth = str(ext_meta.get("author") or "").strip()
     ai_auth = str(vision_fields.get("tac_gia_goi_y") or "").strip()
     if cip_auth:
         raw_author, author_source = cip_auth, "cip"
+    elif cov_auth and v_is_tb is not True:
+        raw_author, author_source = cov_auth, "cover"
     elif ct2006_auth:
         raw_author, author_source = ct2006_auth, "ct2006_sgk"
     elif kntt_auth:
@@ -1379,7 +1554,7 @@ def digitize_book_image(
         raw_author, author_source = "", ""
     if author_source in ("kntt_ct2018", "ct2006_sgk"):
         raw_co_authors = cip.get("co_authors", "") or str(vision_fields.get("dong_tac_gia") or "").strip() or str(ext_meta.get("co_authors") or "").strip() or kntt_entry.get("co", "")
-        if cov_auth and sx._norm_text(cov_auth) != sx._norm_text(raw_author) and sx._norm_text(cov_auth) not in sx._norm_text(raw_co_authors):
+        if cov_auth and not _is_near_duplicate_author(cov_auth, raw_author) and sx._norm_text(cov_auth) not in sx._norm_text(raw_co_authors):
             raw_co_authors = f"{cov_auth}, {raw_co_authors}".strip(", ") if raw_co_authors else cov_auth
     else:
         raw_co_authors = cip.get("co_authors", "") or str(vision_fields.get("dong_tac_gia") or "").strip() or str(ext_meta.get("co_authors") or "").strip() or str(vision_fields.get("dong_tac_gia_goi_y") or "").strip()
@@ -1422,11 +1597,13 @@ def digitize_book_image(
             wres = pre_wres if pre_web_ran else (web_enrich_fn(img_bgr, {
                 "title": final_title_raw or clean_title,
                 "author": raw_author,
+                "dong_tac_gia": co_authors,
                 "chuong_trinh": eff_curriculum,
                 "bo_sach": v_series,
                 "publisher": publisher,
                 "isbn": isbn,
                 "publish_year": pub_year,
+                "la_sgk": False if (is_explicit_non_tb or is_tb_flag is False) else (True if (is_tb_flag is True or is_ct2006 or is_confirmed_ct2018) else None),
             }) or {})
             if isinstance(wres, dict) and wres.get("ok") and isinstance(wres.get("fields"), dict):
                 wf = wres["fields"]
@@ -1435,7 +1612,11 @@ def digitize_book_image(
                 w_au = str(wf.get("tac_gia_chinh") or "").strip()
                 w_co = str(wf.get("dong_tac_gia") or "").strip()
                 if w_au or w_co:
-                    w_au_clean, w_co_clean = lstd.extract_primary_author(w_au, w_co)
+                    if raw_author and not w_au:
+                        w_au_clean = ""
+                        _, w_co_clean = lstd.extract_primary_author(f"{raw_author} (Tổng chủ biên)", w_co)
+                    else:
+                        w_au_clean, w_co_clean = lstd.extract_primary_author(w_au, w_co)
                     if not raw_author and w_au_clean:
                         raw_author = w_au_clean
                         author_source = "ai_web_search"
@@ -1444,15 +1625,37 @@ def digitize_book_image(
                         author_source = "ai_web_search"
                     if not co_authors and w_co_clean:
                         co_authors = w_co_clean
+                # Tính lại chương trình (CT2006 vs CT2018) khi web enrich trả đúng tác giả SGK
+                if not eff_curriculum and raw_author:
+                    _ra_norm = sx._norm_text(raw_author)
+                    _ct06_cand = _lookup_ct2006_chief_author(final_title_raw or clean_title, subject=v_subject)
+                    if _ct06_cand and sx._norm_text(_ct06_cand) == _ra_norm:
+                        eff_curriculum = "ct2006"
+                        is_ct2006 = True
+                        pub_year = _sanitize_curriculum_year(pub_year, eff_curriculum)
+                    else:
+                        _kntt_cand = _lookup_kntt_catalog_entry(final_title_raw or clean_title, subject=v_subject, series=v_series).get("chief", "")
+                        if _kntt_cand and sx._norm_text(_kntt_cand) == _ra_norm:
+                            eff_curriculum = "ct2018"
+                            is_confirmed_ct2018 = True
+                            pub_year = _sanitize_curriculum_year(pub_year, eff_curriculum)
                 if not eff_translator and wf.get("dich_gia"):
                     eff_translator = str(wf["dich_gia"]).strip()
                 if not publisher and wf.get("nha_xb"):
                     publisher = str(wf["nha_xb"]).strip()
                 if wf.get("noi_xb"):
                     w_pub_place = str(wf["noi_xb"]).strip()
-                if not pub_year and wf.get("nam_xb"):
+                if wf.get("nam_xb"):
                     clean_wy = _sanitize_curriculum_year(str(wf["nam_xb"]), eff_curriculum)
-                    if clean_wy:
+                    # Cho phép năm từ web enrich thay thế năm cũ trước 2006 nếu không phải đọc trực tiếp từ ảnh/CIP
+                    _old_yr_suspect = (
+                        not v_year
+                        and not cip.get("publish_year")
+                        and pub_year.isdigit()
+                        and int(pub_year) < 2006
+                        and (is_ct2006 or is_confirmed_ct2018 or "giao duc" in sx._norm_text(publisher))
+                    )
+                    if clean_wy and (not pub_year or _old_yr_suspect):
                         pub_year = clean_wy
                 if not eff_page_cnt and wf.get("so_trang"):
                     m_wp = re.search(r"\d{2,4}", str(wf["so_trang"]))
@@ -1463,12 +1666,17 @@ def digitize_book_image(
                 if eff_size_cm:
                     eff_size_cm = re.sub(r"\s*cm\s*$", "", eff_size_cm, flags=re.I).strip()
                 if not isbn and wf.get("isbn"):
-                    w_isbn = re.sub(r"[^0-9]", "", str(wf["isbn"]))
-                    if validate_isbn13(w_isbn) or len(w_isbn) == 10:
+                    w_isbn = _normalize_valid_isbn(wf["isbn"])
+                    if w_isbn and _isbn_matches_publisher_safe(w_isbn, publisher):
                         isbn = w_isbn
                 if not ddc and wf.get("ma_pl_ddc"):
                     ddc = str(wf["ma_pl_ddc"]).strip()
-                if price <= 0 and wf.get("gia_bia"):
+                if (
+                    price <= 0
+                    and not price_blocked_by_edition_guard
+                    and "không tự điền giá bìa" not in edition_warning
+                    and wf.get("gia_bia")
+                ):
                     w_pr = _parse_price_vnd_safe(wf["gia_bia"])
                     if w_pr > 0:
                         price = w_pr
@@ -1477,11 +1685,6 @@ def digitize_book_image(
             _LOG.debug("Bỏ qua lỗi (%s:1190)", __name__, exc_info=True)
     if eff_size_cm:
         eff_size_cm = re.sub(r"\s*cm\s*$", "", eff_size_cm, flags=re.I).strip()
-    if not eff_size_cm and is_tb_flag is not False:
-        if code.startswith("G") or is_confirmed_ct2018:
-            eff_size_cm = "19 x 26.5"
-        elif is_ct2006:
-            eff_size_cm = "17 x 24"
     if sx._norm_text(raw_author) == "nhieu tac gia":
         raw_author = "Nhiều tác giả"
     if not ddc:
@@ -1538,7 +1741,7 @@ def digitize_book_image(
         for place, kws in _PUBLISH_PLACE_MAP:
             if any(k in np for k in kws):
                 return place
-        return "H."
+        return ""
 
     eff_pub_place = cip.get("publish_place") or str(vision_fields.get("noi_xb") or "").strip() or w_pub_place or _infer_publish_place(publisher)
 
@@ -1591,10 +1794,10 @@ def digitize_book_image(
         "school_year": sch_yr,
         "price_vnd": price if price > 0 else "",
         "price_source": price_source,
-        "invoice_no": hdr.get("invoice_no", "") if inv_match else "",
-        "invoice_date": hdr.get("invoice_date", "") if inv_match else "",
-        "supplier": hdr.get("supplier", "") if inv_match else "",
-        "supply_source": hdr.get("supply_source", "Kinh phí") if inv_match else "",
+        "invoice_no": (inv_match.get("invoice_no") or hdr.get("invoice_no", "")) if inv_match else "",
+        "invoice_date": (inv_match.get("invoice_date") or hdr.get("invoice_date", "")) if inv_match else "",
+        "supplier": (inv_match.get("supplier") or hdr.get("supplier", "")) if inv_match else "",
+        "supply_source": (inv_match.get("supply_source") or hdr.get("supply_source", "")) if inv_match else "",
         "vision_used": vision_used,
         "vision_via": vision_via,
         "vision_ms": vision_ms,
@@ -1614,7 +1817,7 @@ def digitize_book_image(
     out_info["slims_record"] = slims_rec
     out_info["isbd_card"] = lstd.format_isbd_card(slims_rec, isbn=isbn)
     out_info["marc21_mrk"] = lstd.build_marc21_text(slims_rec, isbn=isbn, bbk_code=row_19["bbk_code"], row_19_id=row_19["row_id"])
-    if cover_dhash is not None:
+    if cover_dhash is not None and vision_used and not edition_warning and str(out_info.get("author") or "").strip() and str(out_info.get("publish_year") or "").strip():
         _store_slims_cover_cache(cover_dhash, out_info)
     _LOG.info(
         "[SLiMS] title=%r curr=%s ct2006=%s inv=%s auth=%r price=%s via=%s",
@@ -1667,8 +1870,17 @@ def merge_slims_scans(
         merged["price_vnd"] = p_price
         merged["price_source"] = patch.get("price_source") or "cover"
 
-    # Tác giả: nguồn cip/cover ưu tiên hơn ai_cover_match/catalog_lookup
-    _auth_rank = {"cip": 4, "cover": 3, "catalog_lookup": 2, "ai_cover_match": 1, "": 0}
+    # Tác giả: nguồn cip/ct2006_sgk/kntt_ct2018/cover ưu tiên hơn ai_web_search/catalog_lookup/ai_cover_match
+    _auth_rank = {
+        "cip": 5,
+        "ct2006_sgk": 4,
+        "kntt_ct2018": 4,
+        "cover": 3,
+        "ai_web_search": 2,
+        "catalog_lookup": 2,
+        "ai_cover_match": 1,
+        "": 0,
+    }
     b_rank = _auth_rank.get(str(merged.get("author_source") or ""), 0)
     p_rank = _auth_rank.get(str(patch.get("author_source") or ""), 0)
     if patch.get("author") and (not merged.get("author") or p_rank > b_rank):
@@ -1679,9 +1891,17 @@ def merge_slims_scans(
     elif patch.get("co_authors") and not merged.get("co_authors"):
         merged["co_authors"] = patch["co_authors"]
 
+    patch_is_cip = str(patch.get("author_source") or "") == "cip"
     for k in ("publisher", "publish_place", "publish_year", "page_count", "size_cm"):
-        if patch.get(k) and not merged.get(k):
-            merged[k] = patch[k]
+        pv = patch.get(k)
+        if not pv:
+            continue
+        bv = merged.get(k)
+        # Bản quét trang CIP được phép sửa đè thông tin cũ hoặc năm sai (<2006)
+        if not bv or patch_is_cip:
+            merged[k] = pv
+        elif k == "publish_year" and str(bv).isdigit() and int(bv) < 2006 and str(pv).isdigit() and int(pv) >= 2006:
+            merged[k] = pv
 
     clean_title = str(merged.get("title") or "").strip()
     if clean_title:
@@ -1703,12 +1923,14 @@ def merge_slims_scans(
         subject=str(merged.get("subject") or ""),
         category=str(merged.get("category") or ""),
         ddc=ddc_eff,
+        is_textbook=merged.get("is_textbook") if isinstance(merged.get("is_textbook"), bool) else None,
     )
     row_19 = lstd.classify_19_rows(
         clean_title,
         subject=str(merged.get("subject") or ""),
         category=str(merged.get("category") or ""),
         ddc=ddc_eff,
+        author=str(merged.get("author") or ""),
     )
     merged["standard_row_19"] = row_19
     merged["bbk_code"] = row_19["bbk_code"]
@@ -1764,7 +1986,7 @@ def encode_code128b(text: str) -> str:
     """Mã hóa chuỗi ASCII (32..126) sang chuỗi bit ('1'=vạch đen, '0'=khoảng trắng) chuẩn Code128-B."""
     clean = "".join(ch for ch in str(text or "") if 32 <= ord(ch) <= 126)
     if not clean:
-        clean = "GK00001"
+        return ""
     start_val = 104  # Start Code B
     checksum = start_val
     codes = [start_val]
@@ -1784,7 +2006,7 @@ def _ascii_safe(s: str) -> str:
 
 def generate_spine_labels_pdf(
     dkcb_rows: list[dict],
-    school_name: str = "THPT NGUYEN THUONG HIEN",
+    school_name: str = "",
     cols: int = 4,
     rows_per_page: int = 10,
     max_labels: int = 200,
@@ -1901,8 +2123,8 @@ def save_slims_book_to_db(
     pub_year_raw = str(info.get("publish_year") or "").strip()
     page_raw = str(info.get("page_count") or "").strip()
     ddc = str(info.get("ddc") or "").strip()
-    price_raw = str(info.get("price_vnd") or "").strip()
-    price_val = int(price_raw) if price_raw.isdigit() else None
+    price_parsed = _parse_price_vnd_safe(info.get("price_vnd"))
+    price_val = price_parsed if price_parsed > 0 else None
     cnt = max(1, int(copy_count or 1))
     allocation = dkcb_alloc if isinstance(dkcb_alloc, dict) else {}
     alloc_codes = collect_dkcb_codes(allocation.get("dkcb_first"), allocation.get("dkcb_list"))

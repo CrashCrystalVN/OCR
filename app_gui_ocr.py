@@ -16,14 +16,12 @@ import difflib
 import json
 import math
 import os
-import queue
+import queue  # noqa: F401
 import re
-import statistics
 import sys
 import threading
 import time
 import unicodedata
-from collections import Counter
 
 import cv2
 import numpy as np
@@ -36,7 +34,6 @@ _LOG = logging.getLogger(__name__)
 try:
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.linear_model import LogisticRegression
-    from sklearn.model_selection import StratifiedKFold, cross_val_predict
     from sklearn.pipeline import Pipeline
     SKLEARN_OK = True
 except ImportError:

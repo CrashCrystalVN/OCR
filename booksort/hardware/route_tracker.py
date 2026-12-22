@@ -275,16 +275,22 @@ def prune_app_route_pending(app, now: float = None) -> int:
 
 
 def commit_mode4_inventory(app, subj: str, gr: str):
-    """Cộng tồn kho Mode 4 vào InventoryManager, SQLite và gửi tín hiệu làm mới UI."""
+    """Cộng tồn kho Mode 4 vào InventoryManager, SQLite (chỉ khi bật đồng bộ Mode Phân loại) và làm mới UI."""
     inv = getattr(app, "inventory", None)
+    cfg = getattr(app, "config", None)
+    sync_on = bool(
+        getattr(app, "classification_sync_enabled", False)
+        or (isinstance(cfg, dict) and cfg.get("classification_sync_enabled", False))
+    )
     if inv is not None:
         if hasattr(inv, "reload_if_changed"):
             inv.reload_if_changed()
         inv.add(subj, gr)
-    try:
-        ldb.get_db().set_inventory(subj, gr, delta=1)
-    except Exception:
-        _LOG.debug("Bỏ qua lỗi (%s:commit_mode4_inventory)", __name__, exc_info=True)
+    if sync_on:
+        try:
+            ldb.get_db().set_inventory(subj, gr, delta=1)
+        except Exception:
+            _LOG.debug("Bỏ qua lỗi (%s:commit_mode4_inventory)", __name__, exc_info=True)
     ui_q = getattr(app, "ui_q", None)
     if ui_q is not None:
         ui_q.put(("refresh_inv", None))

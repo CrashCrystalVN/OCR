@@ -21,6 +21,7 @@ class ScanDelivery(unittest.TestCase):
         self.app = log.ScanLoggingMixin()
         self.app.csv_lock = threading.Lock()
         self.app._disable_slims_bg = True
+        self.app.classification_sync_enabled = True
         self.scan = dict(id=1, text="Toán 10", bin="1R")
         for target in [
             patch.object(log.ldb, "get_db", return_value=self.db),

@@ -693,6 +693,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         self._set_status("Đang tải…", C_SKY)
 
         def work():
+            db = None
             try:
                 stats = _load_stats_module()
                 if stats is None:
@@ -702,6 +703,12 @@ class StatisticsWindow(ctk.CTkToplevel):
                 self._result_q.put(("report", seq, ("ok", data)))
             except Exception as exc:  # noqa: BLE001 - hiển thị lỗi cho người dùng
                 self._result_q.put(("report", seq, ("err", str(exc))))
+            finally:
+                if db is not None and hasattr(db, "release_thread_connection"):
+                    try:
+                        db.release_thread_connection()
+                    except Exception:
+                        pass
 
         threading.Thread(target=work, daemon=True, name="stats-report").start()
 
@@ -790,7 +797,7 @@ class StatisticsWindow(ctk.CTkToplevel):
                 _cell(row.get("scanned_at")),
                 _cell(row.get("title")),
                 _cell(row.get("bin")),
-                _vi_source(row.get("via")),
+                _vi_source(row.get("source") or row.get("via")),
                 _cell(row.get("latency_ms")),
                 _vi_status(row.get("status")),
                 _cell(row.get("expected_bin")),
@@ -943,7 +950,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             f"#{_cell(row.get('id'))}  ·  {_cell(row.get('scanned_at'))}\n"
             f"{_cell(row.get('title'))}\n"
             f"Ngăn: {_cell(row.get('bin'))}   Mong đợi: {_cell(row.get('expected_bin'))}\n"
-            f"Nguồn: {_vi_source(row.get('via'))}\n"
+            f"Nguồn: {_vi_source(row.get('source') or row.get('via'))}\n"
             f"Trạng thái: {_vi_status(row.get('status'))}   Kiểm chứng: {_yn(row.get('verified'))}"
         )
         self.preview_info.configure(text=info)
@@ -991,6 +998,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         self._set_status(f"Đang xuất {str(fmt).upper()}…", C_SKY)
 
         def work():
+            db = None
             try:
                 stats = _load_stats_module()
                 if stats is None:
@@ -1002,6 +1010,12 @@ class StatisticsWindow(ctk.CTkToplevel):
                 self._result_q.put(("export", fmt, ("ok", path)))
             except Exception as exc:  # noqa: BLE001 - hiển thị lỗi cho người dùng
                 self._result_q.put(("export", fmt, ("err", str(exc))))
+            finally:
+                if db is not None and hasattr(db, "release_thread_connection"):
+                    try:
+                        db.release_thread_connection()
+                    except Exception:
+                        pass
 
         threading.Thread(target=work, daemon=True, name="stats-export").start()
 

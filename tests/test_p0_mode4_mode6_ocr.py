@@ -44,7 +44,7 @@ def _make_minimal_app(mode="mode1", ai_engine="fast"):
     app.custom_rules = dict(core.DEFAULT_CUSTOM_RULES)
     app.subject_rules = dict(core.DEFAULT_SUBJECT_RULES)
     app.class_rules = core.normalize_class_quota_rules(core.DEFAULT_CLASS_QUOTA_RULES)
-    app.config = {"web_lookup": False}
+    app.config = {"web_lookup": False, "classification_sync_enabled": True}
     app.book_cache = None
     app.reader = object()
     app.cover_bank = None

@@ -871,7 +871,7 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         self.assertEqual(r3["bin"], "2R")
         self.assertEqual(len(m3_calls), 1)
 
-        # 3. Fallback từ Decision HTTP 429 sang Qwen 4
+        # 3. Decision HTTP 429 ngắn mạch (không âm thầm gọi Qwen 4 fallback trả phí)
         calls = []
 
         def _post_fb(url, headers=None, json=None, timeout=10.0):
@@ -883,11 +883,10 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
             })
 
         rfb = gv.classify_image_with_openrouter(frame, api_key="sk-or-test", mode_key="mode1", model_name="google/gemini-decision-1", post_fn=_post_fb)
-        self.assertTrue(rfb["ok"])
-        self.assertEqual(rfb["bin"], "PASS")
+        self.assertFalse(rfb["ok"])
         self.assertEqual(calls[0][1], "typesafe/jev-1.14")
         self.assertEqual(calls[1][1], "google/gemini-decision-1")
-        self.assertEqual(calls[2][1], "qwen/qwen4-35b-a3b")
+        self.assertEqual(len(calls), 2)
 
         # Chế độ strict giữ đúng model legacy Decision-1 (phục vụ tái lập báo cáo đã nộp)
         strict_calls = []
@@ -1088,10 +1087,11 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
             self.assertEqual(seen_calls[-1][0], gv.OPENROUTER_API_URL)
             self.assertEqual(seen_calls[-1][1].get("model"), "google/gemma-4-26b-a4b-it")
 
-            # 2. Prewarm tự làm nóng đúng endpoint Decision-1 và Gemma 4
+            # 2. Prewarm tự làm nóng đúng endpoint Decision-1 và Gemma 4 khi bật opt-in
             seen_calls.clear()
-            gv.prewarm_openrouter_connection("or-test-key", "google/gemini-decision-1")
-            gv.prewarm_openrouter_connection("or-test-key", "google/gemma-4-26b-a4b-it")
+            with patch.object(gv, "load_app_config", return_value={"prewarm_cloud_on_startup": True}):
+                gv.prewarm_openrouter_connection("or-test-key", "google/gemini-decision-1")
+                gv.prewarm_openrouter_connection("or-test-key", "google/gemma-4-26b-a4b-it")
             self.assertEqual(len(seen_calls), 2)
             self.assertEqual(seen_calls[0][0], gv.OPENROUTER_DECISIONS_URL)
             self.assertEqual(seen_calls[0][1].get("model"), "typesafe/jev-1.14")

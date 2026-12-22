@@ -261,7 +261,8 @@ def classify_standard_13_bins(
         "kinh te", "phap luat", "quoc phong", "an ninh", "the chat", "trai nghiem", "huong nghiep",
         "khoa hoc tu nhien", "khtn",
     )
-    has_grade = bool(re.search(r"\b(1[0-2]|[1-9])\b", t))
+    t_no_vol = re.sub(r"\bt[aậ]p\s*[123]\b", " ", t, flags=re.I)
+    has_grade = bool(re.search(r"\b(1[0-2]|[1-9])\b", t_no_vol))
     has_story_kw = any(k in t for k in ("truyen", "tieu thuyet", "co tich", "truyen tranh"))
     ref_kws = (
         "chuyen de", "sach bai tap", "sbt", "tham khao", "on thi", "boi duong", "de thi",
@@ -336,7 +337,7 @@ def build_single_slims_record(
     price = src.get("price_vnd")
     price_val = int(price) if str(price or "").isdigit() and int(price) > 0 else (price if isinstance(price, (int, float)) and price > 0 else "")
     dktq_val = str(so_so_dktq or src.get("so_so_dktq") or "").strip()
-    supply_src = str(src.get("supply_source") or "").strip() or ("Kinh phí" if (dktq_val or dkcb) else "")
+    supply_src = str(src.get("supply_source") or "").strip()
 
     return {
         "Mã ĐKCB": dkcb,
@@ -597,7 +598,7 @@ def build_slims_from_invoice(
         subtitle = parsed["subtitle"]
         series = parsed["series"]
         code = str(it.get("code") or "").strip()
-        year = infer_year_from_code(code, fallback="2026")
+        year = infer_year_from_code(code, fallback="")
         ddc = infer_ddc_code(it.get("raw_title", ""))
         cutter = make_title_cutter(title)
         price = int(it.get("price") or 0)
@@ -637,7 +638,7 @@ def build_slims_from_invoice(
             "Lần X. bản": "",
             "Chi tiết lần XB": "",
             "Năm XB": year,
-            "Nơi XB": "H.",
+            "Nơi XB": "H." if publisher and "giao duc" in _norm_text(publisher) else "",
             "Nhà XB": publisher,
             "Số trang": "",
             "Minh họa": "",
@@ -653,11 +654,11 @@ def build_slims_from_invoice(
             "Số Chứng từ": hdr.get("invoice_no", ""),
             "Ngày Chứng từ": hdr.get("invoice_date", ""),
             "Nhà C. cấp": hdr.get("supplier", ""),
-            "Nguồn C. cấp": hdr.get("supply_source", "Kinh phí"),
+            "Nguồn C. cấp": str(hdr.get("supply_source") or ""),
             "Số bản": qty,
-            "Sách Đọc Tại Chỗ": "0",
-            "Sách Trưng Bày": "0",
-            "Tác Giả Ngoại": "0",
+            "Sách Đọc Tại Chỗ": "",
+            "Sách Trưng Bày": "",
+            "Tác Giả Ngoại": "",
         })
 
         for offset in range(qty):
@@ -666,7 +667,7 @@ def build_slims_from_invoice(
                 "Tên Sách": title,
                 "Tập": volume,
                 "Tên Tập": volume_name,
-                "Tác Giả": "",
+                "Tác Giả": chief_author,
                 "Nhà XB": publisher,
                 "Mã hàng": code,
                 "Mã P.Loại": ddc,
@@ -813,7 +814,9 @@ def build_slims_from_db(
             "Tác giả chính": rec["author"],
             "Đồng tác giả": "",
             "Ký hiệu TG (nước ngoài)": "",
-            "Mã hóa T.Giả": "",
+            "Mã hóa T.Giả": (
+                (lambda _a: __import__("library_standards").vn_cutter_code(_a, mode="author") if _a else "")(rec["author"])
+            ),
             "Dịch giả": "",
             "Lần X. bản": "",
             "Chi tiết lần XB": "",
@@ -834,11 +837,11 @@ def build_slims_from_db(
             "Số Chứng từ": hdr.get("invoice_no", "") if matched else "",
             "Ngày Chứng từ": hdr.get("invoice_date", "") if matched else "",
             "Nhà C. cấp": hdr.get("supplier", "") if matched else "",
-            "Nguồn C. cấp": hdr.get("supply_source", "Kinh phí") if matched else "",
+            "Nguồn C. cấp": str(hdr.get("supply_source") or "") if matched else "",
             "Số bản": qty,
-            "Sách Đọc Tại Chỗ": "0",
-            "Sách Trưng Bày": "0",
-            "Tác Giả Ngoại": "0",
+            "Sách Đọc Tại Chỗ": "",
+            "Sách Trưng Bày": "",
+            "Tác Giả Ngoại": "",
         }
         sj = rec.get("slims_saved") or {}
         if isinstance(sj, dict) and sj:
@@ -903,6 +906,16 @@ def export_slims_dkcb_csv_bytes(dkcb_rows: list[dict]) -> bytes:
     return _rows_to_csv_bytes(SLIMS_DKCB_HEADERS, dkcb_rows)
 
 
+def _xlsx_safe_cell(val):
+    """Chặn formula injection cho ô chuỗi khi xuất Excel (.xlsx), giữ nguyên số."""
+    if val is None or isinstance(val, (int, float, bool)):
+        return val
+    s = str(val)
+    if s.lstrip()[:1] in ("=", "+", "-", "@"):
+        return "'" + s
+    return s
+
+
 def export_slims_xlsx_bytes(
     biblio_rows: list[dict],
     dkcb_rows: list[dict],
@@ -925,7 +938,7 @@ def export_slims_xlsx_bytes(
             c.font = header_font
             c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         for r in rows:
-            ws.append([r.get(col, "") for col in headers])
+            ws.append([_xlsx_safe_cell(r.get(col, "")) for col in headers])
         ws.freeze_panes = "A2"
         for col_idx, h in enumerate(headers, start=1):
             max_len = len(str(h))
@@ -1010,36 +1023,36 @@ def export_maubmmoi_xlsx_bytes(
         note = " | ".join(x for x in (str(r.get("Phụ chú 1") or "").strip(), str(r.get("Phụ chú 2") or "").strip()) if x)
         ws.append([
             idx,
-            dkcb,
-            r.get("Nhan đề (Tên sách)", ""),
-            r.get("Nhan đề song song", ""),
-            r.get("Mô tả bổ sung (Phụ đề)", ""),
-            r.get("Tập", ""),
-            r.get("Tên Tập", ""),
-            r.get("Tác giả chính", ""),
-            r.get("Đồng tác giả", ""),
-            r.get("Dịch giả", ""),
-            r.get("Nơi XB", ""),
-            r.get("Nhà XB", ""),
-            r.get("Năm XB", ""),
-            r.get("Lần X. bản", ""),
-            price,
-            price,
-            r.get("Mã P.Loại", ""),
-            r.get("Số trang", ""),
-            r.get("Khổ cỡ (cm)", ""),
+            _xlsx_safe_cell(dkcb),
+            _xlsx_safe_cell(r.get("Nhan đề (Tên sách)", "")),
+            _xlsx_safe_cell(r.get("Nhan đề song song", "")),
+            _xlsx_safe_cell(r.get("Mô tả bổ sung (Phụ đề)", "")),
+            _xlsx_safe_cell(r.get("Tập", "")),
+            _xlsx_safe_cell(r.get("Tên Tập", "")),
+            _xlsx_safe_cell(r.get("Tác giả chính", "")),
+            _xlsx_safe_cell(r.get("Đồng tác giả", "")),
+            _xlsx_safe_cell(r.get("Dịch giả", "")),
+            _xlsx_safe_cell(r.get("Nơi XB", "")),
+            _xlsx_safe_cell(r.get("Nhà XB", "")),
+            _xlsx_safe_cell(r.get("Năm XB", "")),
+            _xlsx_safe_cell(r.get("Lần X. bản", "")),
+            _xlsx_safe_cell(price),
+            _xlsx_safe_cell(price),
+            _xlsx_safe_cell(r.get("Mã P.Loại", "")),
+            _xlsx_safe_cell(r.get("Số trang", "")),
+            _xlsx_safe_cell(r.get("Khổ cỡ (cm)", "")),
             r.get("Số bản", 1),
-            "GV & HS",
-            r.get("Số sổ ĐKTQ", ""),
-            r.get("Tùng Thư", ""),
-            note,
-            r.get("Tài liệu kèm theo", ""),
-            r.get("Mã Thư Mục", ""),
-            r.get("Tác Giả Ngoại", ""),
+            _xlsx_safe_cell(r.get("ĐT Bạn đọc", "")),
+            _xlsx_safe_cell(r.get("Số sổ ĐKTQ", "")),
+            _xlsx_safe_cell(r.get("Tùng Thư", "")),
+            _xlsx_safe_cell(note),
+            _xlsx_safe_cell(r.get("Tài liệu kèm theo", "")),
+            _xlsx_safe_cell(r.get("Mã Thư Mục", "")),
+            _xlsx_safe_cell(r.get("Tác Giả Ngoại", "")),
             "",
-            dkcb,
+            _xlsx_safe_cell(dkcb),
             f'=IF(AND(B{row_num}<>"",AC{row_num}<>""),IF(B{row_num}=AC{row_num},"OK","LỆCH"),"")',
-            ma_doan,
+            _xlsx_safe_cell(ma_doan),
         ])
 
     ws.freeze_panes = "A5"
@@ -1065,14 +1078,19 @@ def parse_invoice_pdf_bytes(pdf_bytes: bytes) -> dict:
     date_m = re.search(r"Ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})", full_text)
     buyer_m = re.search(r"Tên đơn vị\s*:\s*(.+)", full_text)
 
+    sup_pdf_m = re.search(r"(?:Đơn\s*vị\s*bán\s*hàng|Nhà\s*cung\s*cấp)\s*[:：]?\s*(.+)", full_text, re.IGNORECASE)
+    if not sup_pdf_m and "DEIDCO" in full_text.upper():
+        _pdf_supplier = "Công ty Cổ phần Đầu tư và Phát triển Giáo dục Đà Nẵng (DEIDCO)"
+    else:
+        _pdf_supplier = sup_pdf_m.group(1).strip() if sup_pdf_m else ""
     header = {
         "invoice_no": inv_no_m.group(1) if inv_no_m else "",
         "invoice_serial": serial_m.group(1) if serial_m else "",
         "invoice_date": f"{int(date_m.group(1)):02d}/{int(date_m.group(2)):02d}/{date_m.group(3)}" if date_m else "",
-        "supplier": "Công ty Cổ phần Đầu tư và Phát triển Giáo dục Đà Nẵng (DEIDCO)",
+        "supplier": _pdf_supplier,
         "buyer": buyer_m.group(1).strip() if buyer_m else "",
-        "supply_source": "Kinh phí",
-        "dkcb_prefix": "GK",
+        "supply_source": "",
+        "dkcb_prefix": "",
     }
 
     # Ghép các dòng mục hàng kết thúc bằng: (box) <Mã số> <ĐVT> <SL> <Đơn giá> <Thành tiền> (0%)
@@ -1124,7 +1142,10 @@ def _parse_int_money(val) -> int:
         return 0
     if isinstance(val, (int, float)):
         return int(round(val))
-    s = re.sub(r"[^\d]", "", str(val))
+    raw = str(val).strip()
+    # Loại bỏ phần thập phân .00 / ,00 (vd '12000.00' -> '12000', tránh nhân 100 thành 1200000)
+    raw = re.sub(r"[.,]0{1,2}\s*$", "", raw)
+    s = re.sub(r"[^\d]", "", raw)
     return int(s) if s else 0
 
 
@@ -1153,10 +1174,10 @@ def _extract_voucher_header_from_lines(lines: list[str]) -> dict:
         "invoice_serial": serial_m.group(1).strip() if serial_m else "",
         "invoice_date": invoice_date,
         "supplier": sup_m.group(1).strip() if sup_m else "",
-        "supply_source": src_m.group(1).strip() if src_m else "Kinh phí",
+        "supply_source": src_m.group(1).strip() if src_m else "",
         "dktq_no": dktq_m.group(1).strip() if dktq_m else "",
         "buyer": buyer_m.group(1).strip() if buyer_m else "",
-        "dkcb_prefix": "GK",
+        "dkcb_prefix": "",
     }
 
 
@@ -1247,19 +1268,22 @@ def _parse_invoice_xlsx_bytes(xlsx_bytes: bytes) -> dict:
     import openpyxl
 
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=True)
-    ws = wb.active
-    all_rows: list[list[str]] = []
-    top_lines: list[str] = []
-    for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
-        str_row = [_clean_cell_str(c) for c in row]
-        all_rows.append(str_row)
-        if r_idx < 25:
-            joined = " ".join(c for c in str_row if c)
-            if joined:
-                top_lines.append(joined)
-    header = _extract_voucher_header_from_lines(top_lines)
-    items = _parse_tabular_rows(all_rows, header)
-    return {"header": header, "items": items}
+    try:
+        ws = wb.active
+        all_rows: list[list[str]] = []
+        top_lines: list[str] = []
+        for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
+            str_row = [_clean_cell_str(c) for c in row]
+            all_rows.append(str_row)
+            if r_idx < 25:
+                joined = " ".join(c for c in str_row if c)
+                if joined:
+                    top_lines.append(joined)
+        header = _extract_voucher_header_from_lines(top_lines)
+        items = _parse_tabular_rows(all_rows, header)
+        return {"header": header, "items": items}
+    finally:
+        wb.close()
 
 
 def _parse_invoice_docx_bytes(docx_bytes: bytes) -> dict:
@@ -1267,7 +1291,10 @@ def _parse_invoice_docx_bytes(docx_bytes: bytes) -> dict:
     import xml.etree.ElementTree as ET
 
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
-        xml_bytes = zf.read("word/document.xml")
+        info = zf.getinfo("word/document.xml")
+        if info.file_size > 20 * 1024 * 1024:
+            raise ValueError("Tệp DOCX giải nén vượt quá giới hạn an toàn 20 MB")
+        xml_bytes = zf.read(info)
     root = ET.fromstring(xml_bytes)
 
     def _local(tag: str) -> str:

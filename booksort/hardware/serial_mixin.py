@@ -22,7 +22,7 @@ from booksort.hardware.esp32_protocol import (
     split_routing_op_id,
 )
 from booksort.hardware.route_tracker import (
-    DEFAULT_ROUTE_PENDING_TTL_S as ROUTE_PENDING_TTL_S,
+    DEFAULT_ROUTE_PENDING_TTL_S as ROUTE_PENDING_TTL_S,  # noqa: F401
     commit_mode4_inventory,
     get_route_tracker,
     prune_app_route_pending,
@@ -225,7 +225,8 @@ class SerialHardwareMixin:
             try:
                 tx = getattr(self, "_serial_tx_q", None)
                 idle = tx is None or tx.empty()
-                self.send_cmd("PING")
+                if idle:
+                    self.send_cmd("PING")
                 with self._operator_lock():
                     uncertain = getattr(self, "_operator_uncertain", False)
                 if idle and (getattr(self, "_active_page", "") == "monitor"
@@ -257,7 +258,11 @@ class SerialHardwareMixin:
                     partial.clear()
                     overflow = False
                     if line:
-                        if hasattr(self, "ser") and self.ser is not ser:
+                        if hasattr(self, "ser_lock") and hasattr(self, "ser"):
+                            with self.ser_lock:
+                                if self.ser is not ser:
+                                    break
+                        elif hasattr(self, "ser") and self.ser is not ser:
                             break
                         self._on_esp_line(line)
                 except Exception:
@@ -326,13 +331,12 @@ class SerialHardwareMixin:
         if op and hasattr(self, "_station_outcomes"):
             self.ui_q.put(("route_outcome", (op, bool(completed), time.monotonic(), reason)))
         if op and not completed:
-            # Persist an explicit PC-side failure (SERIAL_WRITE_FAIL,
-            # QUEUE_CLEARED:*, SEND_FAILED, OP_FAIL ...).  ``note_route``
-            # de-duplicates by op uid, so a firmware OP_FAIL line already seen
-            # through ``note_line`` is never stored twice.  Telemetry must never
-            # break the serial path, so errors are swallowed here.
+            # Chỉ ghi nhận ROUTE_FAIL cho lệnh định tuyến tự động có đăng ký (bỏ qua lệnh thủ công M1R/M2R/MPASS).
             try:
-                station_events.note_route(op, False)
+                _cmd_base = str(reason or "").upper()
+                _is_manual_fail = _cmd_base.startswith("MANUAL_")
+                if not _is_manual_fail:
+                    station_events.note_route(op, False)
             except Exception:
                 _LOG.debug("Bỏ qua lỗi telemetry ROUTE_FAIL", exc_info=True)
         self._prune_expired_route_pending()
@@ -565,6 +569,7 @@ class SerialHardwareMixin:
             uid = clean.split(":", 1)[1].strip().upper()
             if uid:
                 ts_now = time.time()
+                self.last_rfid_uid = uid
                 self._last_rfid_uid = uid
                 self._last_rfid_time = ts_now
                 self.log_esp(f"[RFID] Đã quét thẻ UID: {uid}")
@@ -593,6 +598,13 @@ class SerialHardwareMixin:
                 _LOG.debug("Bỏ qua lỗi ghi log safety stop (%s)", __name__, exc_info=True)
         elif clean.startswith("ERR:BAD_CHECKSUM"):
             self.log_esp("[CẢNH BÁO] Firmware từ chối lệnh Serial sai checksum (nhiễu đường truyền?)")
+        elif clean.startswith(("ERR:SAFETY_STOP_LATCHED:", "ERR:ESTOP_ACTIVE", "ERR:FIFO_S2_FULL")):
+            self.conveyor_running = False if clean.startswith(("ERR:SAFETY_STOP_LATCHED:", "ERR:ESTOP_ACTIVE")) else self.conveyor_running
+            if clean.startswith(("ERR:SAFETY_STOP_LATCHED:", "ERR:ESTOP_ACTIVE")):
+                self.ui_q.put(("conv", False))
+                self.ui_q.put(("badge", ("KHÓA AN TOÀN", C_ROSE)))
+            self.log_esp(f"[LỖI ESP32] {clean}")
+            self.send_cmd("STATUS")
         elif clean == "STATE:ESTOP":
             self._reject_block_until = 0.0
             self.conveyor_running = False
@@ -707,8 +719,8 @@ class SerialHardwareMixin:
             if cmd is None:
                 break
             if not self._write_serial_cmd_sync(cmd):
-                op = str(cmd).partition("@")[2]
-                if op:
+                base_cmd, op = split_routing_op_id(str(cmd))
+                if op and base_cmd not in ("M1R", "M2R", "MPASS"):
                     self._finish_route(op, False, reason="SERIAL_WRITE_FAIL")
 
     @staticmethod
