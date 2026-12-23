@@ -6,6 +6,7 @@ import logging
 import multiprocessing
 import os
 import socket
+import threading
 
 _LOG = logging.getLogger(__name__)
 
@@ -47,12 +48,14 @@ class DashboardProcessManager:
     """Quản lý vòng đời tiến trình con cho Web Dashboard."""
 
     def __init__(self, worker_fn=None):
+        self._lock = threading.RLock()
         self._proc = None
         self._worker_fn = worker_fn or _run_dashboard_worker
         self._atexit_registered = False
 
     def is_running(self) -> bool:
-        return self._proc is not None and self._proc.is_alive()
+        with self._lock:
+            return self._proc is not None and self._proc.is_alive()
 
     def start(
         self,
@@ -67,33 +70,36 @@ class DashboardProcessManager:
             from booksort.web import server_app as _dash
             if not _dash._required_admin_pin_for_dir(data_dir):
                 raise ValueError("Không thể mở dashboard ra LAN khi chưa cấu hình mã PIN quản trị (BOOKSORT_ADMIN_PIN).")
-        if _is_port_open(host, port):
-            return url
+        with self._lock:
+            if _is_port_open(host, port):
+                return url
 
-        if in_process or os.environ.get("BOOKSORT_DASHBOARD_INPROCESS") == "1":
-            from booksort.web import server_app as dash
-            dash.ensure_dashboard_running(host=host, port=port, open_browser=False)
-            return url
+            if in_process or os.environ.get("BOOKSORT_DASHBOARD_INPROCESS") == "1":
+                from booksort.web import server_app as dash
+                dash.ensure_dashboard_running(host=host, port=port, open_browser=False)
+                return url
 
-        if self.is_running():
-            return url
+            if self.is_running():
+                return url
 
-        ctx = multiprocessing.get_context("spawn")
-        self._proc = ctx.Process(
-            target=self._worker_fn,
-            args=(host, int(port), data_dir, templates_dir),
-            daemon=True,
-            name="BookSortDashboard",
-        )
-        self._proc.start()
-        if not self._atexit_registered:
-            atexit.register(self.stop)
-            self._atexit_registered = True
-        return url
+            ctx = multiprocessing.get_context("spawn")
+            proc = ctx.Process(
+                target=self._worker_fn,
+                args=(host, int(port), data_dir, templates_dir),
+                daemon=True,
+                name="BookSortDashboard",
+            )
+            proc.start()
+            self._proc = proc
+            if not self._atexit_registered:
+                atexit.register(self.stop)
+                self._atexit_registered = True
+            return url
 
     def stop(self, timeout: float = 2.0):
-        proc = self._proc
-        self._proc = None
+        with self._lock:
+            proc = self._proc
+            self._proc = None
         if proc is None:
             return
         try:
@@ -103,5 +109,7 @@ class DashboardProcessManager:
                 if proc.is_alive() and hasattr(proc, "kill"):
                     proc.kill()
                     proc.join(timeout=1.0)
-        except Exception:
+            if not proc.is_alive() and hasattr(proc, "close"):
+                proc.close()
+        except (OSError, ValueError, RuntimeError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:97)", __name__, exc_info=True)

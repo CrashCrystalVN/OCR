@@ -76,7 +76,7 @@ def evaluate_rows(rows: list) -> dict:
             ms = int(float(_pick(r, "t_cmd_ms", "t_ocr_ms", "latency_ms", "Độ trễ (ms)", "Do tre (ms)") or 0))
             if ms > 0:
                 latencies.append(ms)
-        except Exception:
+        except (ValueError, TypeError, OverflowError):
             _LOG.debug("Bỏ qua lỗi đọc thời gian (%s:61)", __name__, exc_info=True)
 
     per_class = {}
@@ -143,7 +143,7 @@ def evaluate_realtime_constraint(
 ) -> dict:
     """Tính vận tốc băng tải thực đo từ các lần bấm giờ và kiểm tra điều kiện t_total < d / v."""
     valid = [float(t) for t in speed_trials_s if float(t) > 0]
-    if not valid:
+    if not valid or distance_cm <= 0:
         return {}
     t_mean = statistics.mean(valid)
     t_std = statistics.stdev(valid) if len(valid) >= 2 else 0.0

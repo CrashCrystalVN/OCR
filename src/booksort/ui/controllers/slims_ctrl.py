@@ -7,6 +7,7 @@ import logging
 import os
 import queue
 import re
+import sqlite3
 import threading
 import time
 import tkinter as tk
@@ -74,7 +75,7 @@ class SlimsControllerMixin:
         if multi and hasattr(self, "slims_batch_auto_switch"):
             try:
                 self.slims_batch_auto_switch.select()
-            except Exception:
+            except (tk.TclError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:2886)", __name__, exc_info=True)
         auto = multi or bool(self.slims_batch_auto_switch.get())
         for path in paths:
@@ -367,7 +368,7 @@ class SlimsControllerMixin:
                 "Nạp Chứng từ",
                 f"Đã nạp '{os.path.basename(p)}' ({len(items)} đầu sách, ĐKTQ: {st.get('so_so_dktq') or '-'}, Chứng từ: {hdr.get('invoice_no') or '-'}).",
             )
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, UnicodeError) as e:
             messagebox.showerror("Lỗi nạp chứng từ", str(e))
 
     def _render_slims_result(self, info: dict, source_label: str = ""):
@@ -542,7 +543,7 @@ class SlimsControllerMixin:
                 messagebox.showinfo("Đã cập nhật", f"Lượt quét này đã lưu trước đó — cập nhật '{info['title']}' (ID #{saved.get('id')}), không tạo bản mới.")
             else:
                 messagebox.showinfo("Đã lưu", f"Đã lưu '{info['title']}' (ĐKCB {alloc['dkcb_first']}, ID #{saved.get('id')}).")
-        except Exception as e:
+        except (tk.TclError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
             messagebox.showwarning("Đã lưu · lỗi hiển thị", str(e))
 
     def _slims_source(self):
@@ -615,7 +616,7 @@ class SlimsControllerMixin:
                             row_c, text=f"{r.get('titles_count', 0)} đầu · {r.get('copies_count', 0)} bản",
                             font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=C_INDIGO,
                         ).pack(side="right", padx=(0, 12), pady=8)
-        except Exception as exc:
+        except (tk.TclError, sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
             self.slims_year_lbl.configure(text=f"Lỗi tải thống kê: {exc}")
 
     def _write_slims_export_file(self, path: str, data: bytes, title: str, ok_msg: str, open_file: bool = False):
@@ -634,7 +635,7 @@ class SlimsControllerMixin:
         if open_file:
             try:
                 os.startfile(path)
-            except Exception:
+            except (OSError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi mở tệp (%s)", path, exc_info=True)
         messagebox.showinfo(title, ok_msg)
 

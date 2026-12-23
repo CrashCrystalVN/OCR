@@ -47,7 +47,7 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
         if raw_limit not in (None, ""):
             parsed_lim = sa._safe_int(raw_limit, 0)
             if parsed_lim > 0:
-                limit_val = parsed_lim
+                limit_val = min(parsed_lim, 5000)
         items = ctx.db.list_loans(
             status=db_status,
             q=request.args.get("q", ""),
@@ -62,7 +62,7 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
             l["compare_image_url"] = _scan_url(l.get("compare_image", ""))
             try:
                 l["damage_regions"] = json.loads(l.get("damage_regions_json") or "[]")
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 l["damage_regions"] = []
         return jsonify({"items": items})
 
@@ -104,6 +104,8 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
             decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
             if decoded is None or getattr(decoded, "size", 0) == 0:
                 return jsonify({"ok": False, "error": "Tệp tải lên không phải ảnh hợp lệ"}), 400
+            if (decoded.shape[0] * decoded.shape[1]) > 20_000_000:
+                return jsonify({"ok": False, "error": "Ảnh quá lớn (tối đa 20 MP)"}), 413
             ok_enc, jbuf = cv2.imencode(".jpg", decoded, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
             if not ok_enc:
                 return jsonify({"ok": False, "error": "Không mã hóa được ảnh tải lên"}), 500

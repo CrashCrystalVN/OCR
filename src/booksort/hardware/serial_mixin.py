@@ -115,16 +115,18 @@ class SerialHardwareMixin:
                         _LOG.debug("Bỏ qua lỗi (%s:63)", __name__, exc_info=True)
                     return
                 reader_done = threading.Event()
-                events_map = getattr(self, "_serial_reader_events", None)
-                if not isinstance(events_map, dict):
-                    events_map = {}
-                    self._serial_reader_events = events_map
-                events_map[id(ser)] = reader_done
                 with self.ser_lock:
                     if getattr(self, "_closing", False) or seq != getattr(self, "_serial_connect_seq", seq):
-                        events_map.pop(id(ser), None)
-                        ser.close()
+                        try:
+                            ser.close()
+                        except (OSError, ValueError, RuntimeError, AttributeError):
+                            _LOG.debug("Bỏ qua lỗi (%s:stale_close)", __name__, exc_info=True)
                         return
+                    events_map = getattr(self, "_serial_reader_events", None)
+                    if not isinstance(events_map, dict):
+                        events_map = {}
+                        self._serial_reader_events = events_map
+                    events_map[id(ser)] = reader_done
                     self.ser = ser
                 self._serial_connecting = False
                 self._serial_tx_fail_streak = 0
@@ -141,7 +143,7 @@ class SerialHardwareMixin:
                         still_same = (self.ser is ser)
                     if still_same:
                         self.send_cmd("STATUS")
-            except Exception as e:
+            except (serial.SerialException, OSError, ValueError, RuntimeError, TypeError, AttributeError) as e:
                 if seq == getattr(self, "_serial_connect_seq", seq):
                     self._serial_connecting = False
                     err_code = "ERR_HW_SERIAL_PERMISSION" if ("permission" in str(e).lower() or "access" in str(e).lower()) else "ERR_HW_SERIAL_NOT_CONNECTED"
@@ -157,6 +159,12 @@ class SerialHardwareMixin:
         with self.ser_lock:
             ser = self.ser
             self.ser = None
+            events_map = getattr(self, "_serial_reader_events", None)
+            reader_done = (
+                events_map.pop(id(ser), None)
+                if (ser is not None and isinstance(events_map, dict))
+                else None
+            )
         try:
             station_events.note_disconnect()
         except (AttributeError, RuntimeError, ValueError, TypeError):
@@ -166,19 +174,19 @@ class SerialHardwareMixin:
         self._reset_route_tracking("DISCONNECT_SERIAL")
         tx_q = getattr(self, "_serial_tx_q", None)
         if tx_q is not None:
-            drained_none = False
-            while not tx_q.empty():
-                try:
-                    item = tx_q.get_nowait()
-                    if item is None:
-                        drained_none = True
-                except queue.Empty:
-                    break
-            if drained_none:
-                tx_q.put(None)
+            tx_lock = self.__dict__.setdefault("_serial_tx_lock", threading.Lock())
+            with tx_lock:
+                drained_none = False
+                while not tx_q.empty():
+                    try:
+                        item = tx_q.get_nowait()
+                        if item is None:
+                            drained_none = True
+                    except queue.Empty:
+                        break
+                if drained_none:
+                    tx_q.put(None)
         if ser:
-            events_map = getattr(self, "_serial_reader_events", None)
-            reader_done = events_map.pop(id(ser), None) if isinstance(events_map, dict) else None
 
             def _close_bg(s, ev):
                 try:
@@ -217,11 +225,11 @@ class SerialHardwareMixin:
             try:
                 if not getattr(ser, "is_open", True):
                     break
-            except Exception:
+            except (serial.SerialException, OSError, AttributeError, RuntimeError, ValueError):
                 break
             try:
                 self._prune_expired_route_pending()
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, AttributeError, KeyError):
                 _LOG.debug("Lỗi dọn route pending hết hạn", exc_info=True)
             try:
                 tx = getattr(self, "_serial_tx_q", None)
@@ -233,7 +241,7 @@ class SerialHardwareMixin:
                 if idle and (getattr(self, "_active_page", "") == "monitor"
                              or uncertain):
                     self.send_cmd("STATUS")
-            except Exception:
+            except (serial.SerialException, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 _LOG.debug("Không gửi được heartbeat PING", exc_info=True)
                 break
             time.sleep(1.0)
@@ -266,15 +274,22 @@ class SerialHardwareMixin:
                         elif hasattr(self, "ser") and self.ser is not ser:
                             break
                         self._on_esp_line(line)
-                except Exception:
+                except (serial.SerialException, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     break
         finally:
             if reader_done is not None:
                 reader_done.set()
-        try:
-            station_events.note_disconnect()
-        except (AttributeError, RuntimeError, ValueError, TypeError):
-            _LOG.debug("Bỏ qua lỗi telemetry đóng cổng đọc", exc_info=True)
+        still_active = True
+        if hasattr(self, "ser_lock") and hasattr(self, "ser"):
+            with self.ser_lock:
+                still_active = (self.ser is ser)
+        elif hasattr(self, "ser"):
+            still_active = (self.ser is ser)
+        if still_active:
+            try:
+                station_events.note_disconnect()
+            except (AttributeError, RuntimeError, ValueError, TypeError):
+                _LOG.debug("Bỏ qua lỗi telemetry đóng cổng đọc", exc_info=True)
         self.ui_q.put(("serial_closed", ser))
 
     def _play_pc_alarm(self, kind: str = "siren") -> bool:
@@ -595,7 +610,7 @@ class SerialHardwareMixin:
                 self._play_pc_alarm("siren")
             try:
                 ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_SAFETY_STOP", msg, {"reason": reason})
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi ghi log safety stop (%s)", __name__, exc_info=True)
         elif clean.startswith("ERR:BAD_CHECKSUM"):
             self.log_esp("[CẢNH BÁO] Firmware từ chối lệnh Serial sai checksum (nhiễu đường truyền?)")
@@ -617,7 +632,7 @@ class SerialHardwareMixin:
                 self._play_pc_alarm("siren")
             try:
                 ldb.get_db().log_event("ERROR", "HARDWARE", "ERR_HW_ESTOP", "ESP32 kích hoạt dừng khẩn cấp ESTOP")
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:267)", __name__, exc_info=True)
         elif clean.startswith("SENSORS:"):
             hw_info = {}
@@ -675,7 +690,7 @@ class SerialHardwareMixin:
                                 "ready": rvals[0] == "1",
                                 "enabled": rvals[1] == "1",
                             }
-                    except Exception:
+                    except (ValueError, TypeError, IndexError):
                         _LOG.debug("Bỏ qua lỗi (%s:rfid)", __name__, exc_info=True)
                 elif part.startswith("DOOR:"):
                     try:
@@ -686,7 +701,7 @@ class SerialHardwareMixin:
                                 "close": int(dvals[1]),
                                 "open_angle": int(dvals[2]),
                             }
-                    except Exception:
+                    except (ValueError, TypeError, IndexError):
                         _LOG.debug("Bỏ qua lỗi (%s:door)", __name__, exc_info=True)
                 elif part.startswith("Q:"):
                     qv = part[2:].split(",")
@@ -715,7 +730,7 @@ class SerialHardwareMixin:
         while not getattr(self, "_closing", False):
             try:
                 cmd = tx_q.get()
-            except Exception:
+            except (queue.Empty, OSError, RuntimeError, ValueError, AttributeError):
                 break
             if cmd is None:
                 break
@@ -732,7 +747,7 @@ class SerialHardwareMixin:
         while not tx_q.empty():
             try:
                 nxt = tx_q.get_nowait()
-            except Exception:
+            except queue.Empty:
                 break
             if nxt is None or nxt != "STATUS":
                 kept.append(nxt)
@@ -819,7 +834,7 @@ class SerialHardwareMixin:
                 if base_cmd in ("1R", "2R", "PASS", "M1R", "M2R", "MPASS", "REJECT_REV") or cmd_s.startswith("REJECT_REV:"):
                     self.log_esp(f"-> Gửi lệnh {base_cmd}")
                 return True
-            except Exception as e:
+            except (serial.SerialException, OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
                 if isinstance(e, serial.SerialTimeoutException):
                     if attempt + 1 < max_attempts and not getattr(self, "_closing", False):
                         self.log_esp(f"[CẢNH BÁO] Timeout gửi {cmd_s} (lần {attempt + 1}/{max_attempts}) -> tự thử lại")
@@ -909,8 +924,8 @@ class SerialHardwareMixin:
                 return True
         sent = self._write_serial_cmd_sync(item)
         if not sent:
-            op = str(cmd).partition("@")[2]
-            if op:
+            base_cmd, op = split_routing_op_id(str(cmd))
+            if op and base_cmd not in ("M1R", "M2R", "MPASS"):
                 self._finish_route(op, False, reason="SEND_FAILED")
         return sent
 
@@ -968,7 +983,7 @@ class SerialHardwareMixin:
             session = getattr(self, "_serial_connect_seq", 0)
             try:
                 sent = self.send_cmd("CONV_ON" if starting else "CONV_OFF")
-            except Exception:
+            except (serial.SerialException, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 sent = False
             if sent is False:
                 self._operator_pending = None
@@ -1008,7 +1023,7 @@ class SerialHardwareMixin:
             if getattr(self, "_station_connected", False):
                 try:
                     self.send_cmd("STATUS")
-                except Exception:
+                except (serial.SerialException, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     _LOG.debug("Không gửi được STATUS khi kiểm tra băng tải", exc_info=True)
             self._refresh_operator_controls()
 
@@ -1027,7 +1042,7 @@ class SerialHardwareMixin:
             self._operator_check_after = time.monotonic()
             try:
                 self.send_cmd("RESET")
-            except Exception:
+            except (serial.SerialException, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 _LOG.debug("Không gửi được RESET", exc_info=True)
             self._refresh_operator_controls()
 

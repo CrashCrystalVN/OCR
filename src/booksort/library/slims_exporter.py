@@ -400,15 +400,17 @@ def parse_title_components(raw_title: str) -> dict:
     """Tách Nhan đề, Tập, Tên Tập, Mô tả bổ sung (Phụ đề), và Tùng Thư từ tên hàng hóa hóa đơn."""
     s = " ".join(str(raw_title or "").split()).strip()
     series = ""
-    # Tách phần trong ngoặc đơn cuối chuỗi (vd: Kết nối tri thức với cuộc sống)
-    m_par = re.search(r"\(([^)]+)\)\s*$", s)
-    if m_par:
-        inner = m_par.group(1).strip()
-        if "ket noi tri thuc" in _norm_text(inner):
-            series = "Kết nối tri thức với cuộc sống"
-        else:
-            series = inner
-        s = s[:m_par.start()].strip()
+    # Tách phần trong ngoặc đơn cuối chuỗi (vd: Kết nối tri thức với cuộc sống) - tuyến tính O(n)
+    if s.endswith(")"):
+        prev_close = s.rfind(")", 0, len(s) - 1)
+        open_idx = s.find("(", prev_close + 1)
+        if open_idx != -1 and open_idx + 1 < len(s) - 1:
+            inner = s[open_idx + 1 : -1].strip()
+            if "ket noi tri thuc" in _norm_text(inner):
+                series = "Kết nối tri thức với cuộc sống"
+            else:
+                series = inner
+            s = s[:open_idx].strip()
 
     if "global success" in _norm_text(s):
         series = series or "Global Success"
@@ -417,15 +419,17 @@ def parse_title_components(raw_title: str) -> dict:
     volume_name = ""
     subtitle = ""
 
-    # Tách "tập một / tập hai / tập 1 / tập 2"
-    m_vol = re.search(r",?\s*tập\s+(một|hai|1|2)\b", s, flags=re.I)
+    # Tách "tập một / tập hai / tập 1 / tập 2" (khoảng trắng đã chuẩn hóa đơn nên không lặp \s*)
+    m_vol = re.search(r"\btập (một|hai|1|2)\b", s, flags=re.I)
     if m_vol:
         v_tok = m_vol.group(1).lower()
         volume = "Tập 1" if v_tok in ("một", "1") else "Tập 2"
-        s = (s[:m_vol.start()] + s[m_vol.end():]).strip(" ,-")
+        left_part = s[:m_vol.start()].rstrip(" ,")
+        right_part = s[m_vol.end():]
+        s = " ".join((left_part + right_part).split()).strip(" ,-")
 
     # Tách phần sau dấu "-" hoặc "–" làm Tên Tập hoặc Phụ đề
-    parts = re.split(r"\s+[-–]\s+", s, maxsplit=1)
+    parts = re.split(r" [-–] ", s, maxsplit=1)
     main_title = parts[0].strip()
     if len(parts) > 1:
         rest = parts[1].strip()
@@ -436,7 +440,7 @@ def parse_title_components(raw_title: str) -> dict:
             volume_name = rest
         elif "global success" in rest_n:
             # Tiếng Anh 10 - Global Success - Sách học sinh
-            sub_parts = re.split(r"\s+[-–]\s+", rest, maxsplit=1)
+            sub_parts = re.split(r" [-–] ", rest, maxsplit=1)
             series = sub_parts[0].strip()
             if len(sub_parts) > 1:
                 subtitle = sub_parts[1].strip()
@@ -616,7 +620,7 @@ def build_slims_from_invoice(
             co_authors_str = kntt_ent.get("co", "")
             if chief_author:
                 author_cutter = _lstd.vn_cutter_code(chief_author, mode="author")
-        except Exception:
+        except (ImportError, AttributeError, ValueError, TypeError, KeyError):
             chief_author = ""
             co_authors_str = ""
             author_cutter = ""
@@ -723,7 +727,7 @@ def build_slims_from_db(
                     parsed_sj = json.loads(raw_sj)
                     if isinstance(parsed_sj, dict):
                         slims_saved = parsed_sj
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError, KeyError):
                 slims_saved = {}
             if inv_m:
                 saved_yr = str(r["publish_year"] or slims_saved.get("Năm XB") or "").strip()

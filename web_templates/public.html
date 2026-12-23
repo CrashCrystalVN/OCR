@@ -9,48 +9,49 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Merriweather:wght@700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
+{% include "_theme_tokens.css" %}
 :root, [data-theme="light"] {
-  --bg: #F8F7F3;
-  --surface: #EFECE4;
-  --card: #FFFFFF;
-  --ink: #151E29;
-  --ink-2: #3A4759;
-  --muted: #64748B;
-  --border: #E2DDD2;
-  --primary: #1B365D;
-  --primary-hover: #254A7C;
-  --primary-soft: #EAF1F9;
-  --accent: #B86223;
-  --accent-soft: #FDF1E7;
-  --success: #187553;
-  --success-soft: #E5F5EE;
-  --danger: #C53030;
-  --danger-soft: #FDECEC;
-  --shadow-sm: 0 1px 4px rgba(21, 30, 41, 0.05), 0 2px 10px rgba(21, 30, 41, 0.03);
-  --shadow-md: 0 10px 28px rgba(21, 30, 41, 0.09);
-  --shadow-lg: 0 22px 52px rgba(21, 30, 41, 0.18);
-  --radius: 14px;
+  --bg: var(--nm-bg);
+  --surface: var(--nm-surface-2);
+  --card: var(--nm-surface);
+  --ink: var(--nm-text);
+  --ink-2: var(--nm-text-2);
+  --muted: var(--nm-muted);
+  --border: var(--nm-border);
+  --primary: var(--nm-navy-800);
+  --primary-hover: var(--nm-navy-700);
+  --primary-soft: var(--nm-primary-soft);
+  --accent: var(--nm-amber);
+  --accent-soft: var(--nm-amber-soft);
+  --success: var(--nm-green);
+  --success-soft: var(--nm-green-soft);
+  --danger: var(--nm-red);
+  --danger-soft: var(--nm-red-soft);
+  --shadow-sm: var(--nm-shadow-sm);
+  --shadow-md: var(--nm-shadow-md);
+  --shadow-lg: var(--nm-shadow-lg);
+  --radius: var(--nm-radius);
 }
 [data-theme="dark"] {
-  --bg: #0B111C;
-  --surface: #141D2D;
-  --card: #192336;
-  --ink: #F4F7FB;
-  --ink-2: #CBD5E1;
-  --muted: #94A3B8;
-  --border: #27344A;
-  --primary: #60A5FA;
-  --primary-hover: #93C5FD;
-  --primary-soft: rgba(96, 165, 250, 0.15);
-  --accent: #F59E0B;
-  --accent-soft: rgba(245, 158, 11, 0.16);
-  --success: #34D399;
-  --success-soft: rgba(52, 211, 153, 0.16);
-  --danger: #F87171;
-  --danger-soft: rgba(248, 113, 113, 0.16);
-  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
-  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 24px 54px rgba(0, 0, 0, 0.65);
+  --bg: var(--nm-bg);
+  --surface: var(--nm-surface-2);
+  --card: var(--nm-surface);
+  --ink: var(--nm-text);
+  --ink-2: var(--nm-text-2);
+  --muted: var(--nm-muted);
+  --border: var(--nm-border);
+  --primary: var(--nm-primary);
+  --primary-hover: var(--nm-primary-hover);
+  --primary-soft: var(--nm-primary-soft);
+  --accent: var(--nm-amber);
+  --accent-soft: var(--nm-amber-soft);
+  --success: var(--nm-green);
+  --success-soft: var(--nm-green-soft);
+  --danger: var(--nm-red);
+  --danger-soft: var(--nm-red-soft);
+  --shadow-sm: var(--nm-shadow-sm);
+  --shadow-md: var(--nm-shadow-md);
+  --shadow-lg: var(--nm-shadow-lg);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body {
@@ -98,7 +99,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: linear-gradient(135deg, var(--primary), #2C5282);
+  background: linear-gradient(135deg, var(--nm-navy-800), var(--nm-primary));
   color: #fff;
   display: inline-flex;
   align-items: center;
@@ -131,9 +132,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 .btn:hover { background: var(--surface); }
 .btn-sm { min-height: 30px; padding: 4px 10px; font-size: 12px; border-radius: 8px; }
-.btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+.btn-primary { background: var(--primary); color: var(--nm-on-primary); border-color: var(--primary); }
 .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
-.btn-success { background: var(--success); color: #fff; border-color: var(--success); }
+.btn-success { background: var(--success); color: var(--nm-on-primary); border-color: var(--success); }
 .btn-success:hover { filter: brightness(1.08); }
 .count-badge {
   display: inline-flex;
@@ -264,8 +265,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   transition: all .14s;
 }
 .grade-pill:hover { border-color: var(--primary); color: var(--primary); }
-.grade-pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
-.grade-pill.avail-on { background: var(--success); border-color: var(--success); color: #fff; }
+.grade-pill.active { background: var(--primary); border-color: var(--primary); color: var(--nm-on-primary); }
+.grade-pill.avail-on { background: var(--success); border-color: var(--success); color: var(--nm-on-primary); }
 
 .sort-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .compact-select {
@@ -280,32 +281,31 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   font-weight: 600;
 }
 
-/* HORIZONTAL SUBJECT FILTER BAR */
+/* SUBJECT FILTER BAR (WRAPPING, ZERO CLIPPING) */
 .subject-bar {
   display: flex;
   align-items: center;
-  gap: 7px;
-  overflow-x: auto;
-  padding: 4px 2px 10px;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0 12px;
   margin-bottom: 10px;
-  scrollbar-width: thin;
 }
 .subj-btn {
   flex-shrink: 0;
-  padding: 7px 13px;
+  padding: 6px 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--card);
   color: var(--ink-2);
   font-family: inherit;
-  font-size: 12.8px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: all .14s;
   white-space: nowrap;
 }
 .subj-btn:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
-.subj-btn.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.subj-btn.active { background: var(--primary); border-color: var(--primary); color: var(--nm-on-primary); }
 
 /* INLINE SUGGESTIONS & DID YOU MEAN */
 .inline-suggest-bar {
@@ -365,7 +365,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   font-size: 12.5px;
   cursor: pointer;
 }
-.dym-chip:hover { background: var(--accent); color: #fff; }
+.dym-chip:hover { background: var(--accent); color: var(--nm-on-primary); }
 
 /* ACTIVE FILTER ROW */
 .catalog-hdr {
@@ -452,8 +452,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   font-size: 11px;
   font-weight: 700;
 }
-.avail-badge.ok { background: var(--success); color: #fff; }
-.avail-badge.out { background: var(--danger); color: #fff; }
+.avail-badge.ok { background: var(--success); color: var(--nm-on-primary); }
+.avail-badge.out { background: var(--danger); color: var(--nm-on-primary); }
 .price-badge {
   position: absolute;
   bottom: 9px;
@@ -639,22 +639,31 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
   right: 20px;
   bottom: 20px;
   z-index: 200;
-  background: #151E29;
-  color: #F8FAFC;
+  background: var(--nm-navy-900);
+  color: #EDF3FF;
   padding: 10px 15px;
   border-radius: 10px;
-  border-left: 4px solid #187553;
+  border-left: 4px solid var(--nm-mint-400);
   font-size: 13px;
   font-weight: 600;
   box-shadow: var(--shadow-md);
   display: none;
 }
 
+@media (max-width: 1024px) {
+  .topbar { padding: 10px 16px; }
+  .page-wrap { padding: 18px 16px 48px; }
+}
 @media (max-width: 720px) {
-  .page-wrap { padding: 14px 14px 48px; }
+  .page-wrap { padding: 14px 12px 48px; }
   .hero-search { padding: 16px; }
   .dossier-grid { grid-template-columns: 1fr; }
   .dossier-cover { height: 240px; }
+}
+@media (max-width: 480px) {
+  .topbar-inner { gap: 8px; }
+  .nav-right { width: 100%; justify-content: flex-start; }
+  .btn { min-height: 40px; padding: 6px 12px; }
 }
 </style>
 </head>
@@ -675,7 +684,7 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
         <span>Danh sách mượn</span>
         <span class="count-badge" id="rl-count">0</span>
       </button>
-      <button class="btn" type="button" onclick="toggleTheme()" title="Đổi giao diện Sáng / Tối">Sáng / Tối</button>
+      <button class="btn" type="button" onclick="toggleTheme()" aria-label="Đổi giao diện Sáng / Tối" title="Đổi giao diện Sáng / Tối">Sáng / Tối</button>
       <a class="btn btn-primary" href="/admin" title="Dành cho Thủ thư, Người kiểm duyệt & Developer">Cổng Quản Trị</a>
     </div>
   </div>
@@ -695,19 +704,20 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
 
     <div class="search-wrap">
       <input class="search-box" id="pub-q" autocomplete="off"
+             aria-label="Tìm kiếm sách theo tên, tác giả, nhà xuất bản hoặc chủ đề"
              placeholder="Nhập tên sách, tác giả, nhà xuất bản hoặc chủ đề (hỗ trợ gõ sai chính tả)..."
              oninput="onSearchInput()" />
-      <button class="search-clear" id="btn-clear-q" aria-label="Xóa từ khóa" onclick="clearSearch()">✕</button>
+      <button class="search-clear" id="btn-clear-q" type="button" aria-label="Xóa từ khóa" onclick="clearSearch()">✕</button>
     </div>
 
     <div class="quick-controls">
-      <div class="grade-pills" id="grade-pills" aria-label="Lọc nhanh theo khối lớp">
-        <button type="button" class="grade-pill active" data-grade="" onclick="selectGrade('')">Tất cả khối</button>
-        <button type="button" class="grade-pill" data-grade="10" onclick="selectGrade('10')">Lớp 10</button>
-        <button type="button" class="grade-pill" data-grade="11" onclick="selectGrade('11')">Lớp 11</button>
-        <button type="button" class="grade-pill" data-grade="12" onclick="selectGrade('12')">Lớp 12</button>
-        <button type="button" class="grade-pill" data-grade="Khác" onclick="selectGrade('Khác')">Tham khảo</button>
-        <button type="button" class="grade-pill" id="btn-avail-pill" onclick="toggleAvailOnly()">Chỉ sách còn sẵn</button>
+      <div class="grade-pills" id="grade-pills" role="group" aria-label="Lọc nhanh theo khối lớp">
+        <button type="button" class="grade-pill active" aria-pressed="true" data-grade="" onclick="selectGrade('')">Tất cả khối</button>
+        <button type="button" class="grade-pill" aria-pressed="false" data-grade="10" onclick="selectGrade('10')">Lớp 10</button>
+        <button type="button" class="grade-pill" aria-pressed="false" data-grade="11" onclick="selectGrade('11')">Lớp 11</button>
+        <button type="button" class="grade-pill" aria-pressed="false" data-grade="12" onclick="selectGrade('12')">Lớp 12</button>
+        <button type="button" class="grade-pill" aria-pressed="false" data-grade="Khác" onclick="selectGrade('Khác')">Tham khảo</button>
+        <button type="button" class="grade-pill" aria-pressed="false" id="btn-avail-pill" onclick="toggleAvailOnly()">Chỉ sách còn sẵn</button>
       </div>
 
       <div class="sort-wrap">
@@ -786,7 +796,7 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <button class="btn btn-primary" id="rm-save-btn" type="button" onclick="toggleCurrentModalSave()">+ Lưu vào danh sách mượn</button>
-        <button class="btn" type="button" onclick="closeReaderModal()">✕</button>
+        <button class="btn" type="button" aria-label="Đóng hộp thoại chi tiết sách" onclick="closeReaderModal()">✕</button>
       </div>
     </div>
 
@@ -830,7 +840,7 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
         <h2 class="serif" id="rl-heading" style="font-size:20px">Danh sách Sách Dự kiến Mượn</h2>
         <div id="rl-summary-text" style="font-size:12.5px;color:var(--muted);margin-top:3px">Lưu lại các cuốn sách bạn cần để mang tới quầy Thủ thư</div>
       </div>
-      <button class="btn" type="button" onclick="closeReadingListModal()">✕</button>
+      <button class="btn" type="button" aria-label="Đóng danh sách dự kiến mượn" onclick="closeReadingListModal()">✕</button>
     </div>
     <div class="rl-list" id="rl-items"></div>
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -844,7 +854,7 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
 </div>
 
 <!-- ZOOM IMAGE -->
-<div class="modal-backdrop" id="zoom-modal" onclick="this.classList.remove('open')">
+<div class="modal-backdrop" id="zoom-modal" role="dialog" aria-modal="true" aria-label="Ảnh bìa phóng to" onclick="this.classList.remove('open')">
   <img id="zoom-img" src="" alt="Ảnh bìa phóng to" style="max-width:92vw;max-height:88vh;border-radius:12px;border:2px solid #fff" />
 </div>
 
@@ -1013,15 +1023,21 @@ async function copyReadingList() {
 function renderSubjectList() {
   document.getElementById('subject-list').innerHTML = SUBJECTS.map(s => {
     const label = s || 'Tất cả môn học';
-    return `<button type="button" class="subj-btn ${s === activeSubject ? 'active' : ''}" data-subject="${esc(s)}">${esc(label)}</button>`;
+    const isAct = s === activeSubject;
+    return `<button type="button" class="subj-btn ${isAct ? 'active' : ''}" aria-pressed="${isAct ? 'true' : 'false'}" data-subject="${esc(s)}">${esc(label)}</button>`;
   }).join('');
 }
 function updateFilterUI() {
   document.querySelectorAll('#grade-pills .grade-pill[data-grade]').forEach(btn => {
-    btn.classList.toggle('active', (btn.dataset.grade || '') === activeGrade);
+    const act = (btn.dataset.grade || '') === activeGrade;
+    btn.classList.toggle('active', act);
+    btn.setAttribute('aria-pressed', act ? 'true' : 'false');
   });
   const avBtn = document.getElementById('btn-avail-pill');
-  if (avBtn) avBtn.classList.toggle('avail-on', availOnly);
+  if (avBtn) {
+    avBtn.classList.toggle('avail-on', availOnly);
+    avBtn.setAttribute('aria-pressed', availOnly ? 'true' : 'false');
+  }
   const q = document.getElementById('pub-q').value.trim();
   const hasFilter = Boolean(q || activeSubject || activeGrade || availOnly);
   const resetBtn = document.getElementById('btn-reset-filters');
@@ -1277,7 +1293,7 @@ function renderBookGrid() {
       : `<div class="cover-frame">${buildStyledFallback(b)}</div>`;
     const sumText = b.summary || `Đầu sách "${b.title}" (${b.publisher}). Bấm để xem tóm tắt nội dung và vị trí kệ.`;
     const saved = isBookSaved(b);
-    return `<article class="book-card" data-book-idx="${idx}">
+    return `<article class="book-card" data-book-idx="${idx}" tabindex="0" role="button" aria-label="Xem chi tiết sách ${esc(b.title)}">
       <div class="cover-stage">
         ${availHtml}
         ${coverHtml}
@@ -1444,6 +1460,18 @@ document.getElementById('book-grid').addEventListener('click', (e) => {
     const idx = Number(card.dataset.bookIdx);
     if (!isNaN(idx)) openReaderModal(idx);
   }
+});
+document.getElementById('book-grid').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const card = e.target.closest('[data-book-idx]');
+  if (!card || e.target.closest('button[data-save-idx]')) return;
+  e.preventDefault();
+  const idx = Number(card.dataset.bookIdx);
+  if (!isNaN(idx)) openReaderModal(idx);
+});
+['reader-modal', 'reading-list-modal'].forEach((mid) => {
+  const m = document.getElementById(mid);
+  if (m) m.addEventListener('click', (e) => { if (e.target === m) m.classList.remove('open'); });
 });
 document.getElementById('rl-items').addEventListener('click', (e) => {
   const rm = e.target.closest('button[data-rl-remove]');

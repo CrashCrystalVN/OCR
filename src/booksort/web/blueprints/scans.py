@@ -31,7 +31,7 @@ def create_scans_blueprint(ctx, sa) -> Blueprint:
         if "metadata" not in item:
             try:
                 item["metadata"] = json.loads(item.get("metadata_json") or "{}")
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 item["metadata"] = {}
         meta = item["metadata"] if isinstance(item["metadata"], dict) else {}
         img_name = os.path.basename(item.get("image_path") or "")
@@ -59,8 +59,8 @@ def create_scans_blueprint(ctx, sa) -> Blueprint:
             q=request.args.get("q", ""),
             bin_filter=request.args.get("bin", ""),
             mode_filter=request.args.get("mode", ""),
-            page=sa._safe_int(request.args.get("page"), 1),
-            per_page=sa._safe_int(request.args.get("per_page"), 30),
+            page=max(1, sa._safe_int(request.args.get("page"), 1)),
+            per_page=max(1, min(200, sa._safe_int(request.args.get("per_page"), 30))),
         )
         data["items"] = [_decorate_scan(it) for it in data["items"]]
         return jsonify(data)

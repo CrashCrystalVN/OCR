@@ -251,7 +251,7 @@ class LoansRfidRepoMixin:
             try:
                 due_d = datetime.date.fromisoformat(due_str)
                 days_left = (due_d - datetime.date.today()).days
-            except Exception:
+            except (ValueError, TypeError):
                 days_left = None
         is_overdue = bool(st == "OVERDUE" or (st != "RETURNED" and days_left is not None and days_left < 0))
         if is_overdue and st == "BORROWED":
@@ -498,7 +498,7 @@ class LoansRfidRepoMixin:
                 continue
             try:
                 m = json.loads(s.get("metadata_json") or "{}")
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 m = {}
             if m.get("is_book") is False:
                 continue

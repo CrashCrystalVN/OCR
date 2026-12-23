@@ -22,23 +22,23 @@ _SEARCH_URL_RE = re.compile(
 )
 _ISBN13_RE = re.compile(r"(?<!\d)(97[89](?:[-\s]?\d){10})(?!\d)")
 _PAGE_LABELED_RE = re.compile(
-    r"(?:số\s*trang|so\s*trang|pages?|tr\.?)\s*[:：]?\s*(\d{2,4})\b|\b(\d{2,4})\s*(?:trang|tr\.|pages?)\b",
+    r"(?:số\s*trang|so\s*trang|pages?|tr\.?)\s*(?:[:：]\s*)?(\d{2,4})\b|\b(\d{2,4})\s*(?:trang|tr\.|pages?)\b",
     re.IGNORECASE,
 )
 _SIZE_CM_RE = re.compile(
     r"\b(\d{1,2}(?:[.,]\d)?)\s*[x×X]\s*(\d{1,2}(?:[.,]\d)?)\s*(?:cm)?\b"
 )
 _YEAR_LABELED_RE = re.compile(
-    r"(?:năm\s*(?:xb|xuất\s*bản|phát\s*hành|in)|nam\s*(?:xb|xuat\s*ban|phat\s*hanh)|published|xuất\s*bản\s*năm|tái\s*bản\s*năm)\s*[:：]?\s*(19\d{2}|20\d{2})\b",
+    r"(?:năm\s*(?:xb|xuất\s*bản|phát\s*hành|in)|nam\s*(?:xb|xuat\s*ban|phat\s*hanh)|published|xuất\s*bản\s*năm|tái\s*bản\s*năm)\s*(?:[:：]\s*)?(19\d{2}|20\d{2})\b",
     re.IGNORECASE,
 )
 _YEAR_PLAIN_RE = re.compile(r"\b(19[5-9]\d|20[0-3]\d)\b")
 _PRICE_EXPLICIT_LABEL_RE = re.compile(
-    r"(?:giá\s*bìa|giá\s*niêm\s*yết|giá\s*gốc|giá\s*bán|price)\s*[:：]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,7})\s*(?:đ|vnđ|vnd|₫|d)?\b",
+    r"(?:giá\s*bìa|giá\s*niêm\s*yết|giá\s*gốc|giá\s*bán|price)\s*(?:[:：]\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{4,7})\s*(?:đ|vnđ|vnd|₫|d)?\b",
     re.IGNORECASE,
 )
 _PRICE_PREFIX_RE = re.compile(
-    r"(?:giá\s*bìa|giá\s*bán|giá\s*niêm\s*yết|giá\s*gốc|giá|price)\s*[:：]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,7})\s*(?:đ|vnđ|vnd|₫|d)?\b",
+    r"(?:giá\s*bìa|giá\s*bán|giá\s*niêm\s*yết|giá\s*gốc|giá|price)\s*(?:[:：]\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{4,7})\s*(?:đ|vnđ|vnd|₫|d)?\b",
     re.IGNORECASE,
 )
 _PRICE_SUFFIX_RE = re.compile(
@@ -52,11 +52,11 @@ _PRICE_GROUPED_D_RE = re.compile(
 _NON_BOOK_PRICE_CTX_RE = re.compile(
     r"(?:mien\s*phi\s*ship|free\s*ship|freeship|phi\s*ship|van\s*chuyen|giao\s*hang|"
     r"don\s*(?:hang\s*)?tu|giam\s*(?:ngay|them|toi\s*da|den)?|voucher|ma\s*giam|"
-    r"hoan\s*tien|tiet\s*kiem|khuyen\s*mai|uu\s*dai|chi\s*tu)\s*[:：]?\s*$",
+    r"hoan\s*tien|tiet\s*kiem|khuyen\s*mai|uu\s*dai|chi\s*tu)\s*(?:[:：]\s*)?$",
     re.IGNORECASE,
 )
 _EXPLICIT_PRICE_BEFORE_RE = re.compile(
-    r"(?:gia\s*bia|gia\s*niem\s*yet|gia\s*goc|gia\s*ban|price)\s*[:：]?\s*$",
+    r"(?:gia\s*bia|gia\s*niem\s*yet|gia\s*goc|gia\s*ban|price)\s*(?:[:：]\s*)?$",
     re.IGNORECASE,
 )
 _SERIES_ALIAS_MAP = (
@@ -67,7 +67,7 @@ _SERIES_ALIAS_MAP = (
     ("vi su binh dang", ("vi su binh dang",)),
     ("global success", ("global success",)),
 )
-_DDC_RE = re.compile(r"(?:DDC|mã\s*phân\s*loại)\s*[:：]?\s*(\d{3}(?:\.\d+)?)\b", re.IGNORECASE)
+_DDC_RE = re.compile(r"(?:DDC|mã\s*phân\s*loại)\s*(?:[:：]\s*)?(\d{3}(?:\.\d+)?)\b", re.IGNORECASE)
 _AUTHOR_LABEL_RE = re.compile(
     r"(?:tác\s*giả|tac\s*gia|chủ\s*biên|chu\s*bien|author)\s*[:：]\s*([^|\n;]+)",
     re.IGNORECASE,
@@ -120,7 +120,7 @@ def _isbn_ok_for_publisher(digs: str, publisher: str) -> bool:
     try:
         from booksort.vision.gemini_vision import _isbn_matches_publisher
         return _isbn_matches_publisher(digs, publisher)
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         return True
 
 
@@ -188,15 +188,36 @@ def _snippet_confirms_series_for_isbn(
     return False
 
 
+def _strip_parens_linear(text: str) -> str:
+    """Remove `(...)` segments in O(n) time without regex backtracking."""
+    if "(" not in text:
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        o = text.find("(", i)
+        if o == -1:
+            out.append(text[i:])
+            break
+        c = text.find(")", o + 1)
+        if c == -1:
+            out.append(text[i:])
+            break
+        out.append(text[i:o])
+        i = c + 1
+    return "".join(out)
+
+
 def _normalize_author(name: str, hint: str = "") -> str:
     s = " ".join(str(name or "").split()).strip()
-    s = re.sub(r"\([^)]*\)", "", s).strip(" ,;.-:")
+    s = _strip_parens_linear(s).strip(" ,;.-:")
     if not s:
         return ""
     try:
         from booksort.library import standards as lstd
         return lstd.normalize_vn_author_name(s, hint_author=hint)
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         return s
 
 

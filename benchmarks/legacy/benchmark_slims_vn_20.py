@@ -63,7 +63,7 @@ def _download_img(url: str, out_path: str) -> bool:
             return False
         cv2.imwrite(out_path, im)
         return True
-    except Exception:
+    except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
         return False
 
 
@@ -78,7 +78,7 @@ def _search_tiki(query: str, limit: int = 8) -> list[dict]:
         if r.status_code != 200:
             return []
         return r.json().get("data") or []
-    except Exception:
+    except (requests.RequestException, ValueError, TypeError, KeyError):
         return []
 
 
@@ -104,7 +104,7 @@ def _search_google_books_cover(query: str, gb_key: str = "") -> list[dict]:
                     "thumb": thumb,
                 })
         return out
-    except Exception:
+    except (requests.RequestException, ValueError, TypeError, KeyError):
         return []
 
 

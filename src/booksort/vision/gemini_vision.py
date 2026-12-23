@@ -1152,7 +1152,7 @@ def classify_image_with_gemini(
                 "debug_code": "ERR_GEMINI_NET", "status": 0,
                 "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
             }
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             err_line = dbglog.log_debug_error("ERR_GEMINI_UNKNOWN", "Lỗi ngoại lệ khi gọi Gemini API", model=cur_model, err=e)
             return {
                 "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
@@ -1398,7 +1398,8 @@ def extract_slims_metadata_with_openrouter(
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter Lỗi phản hồi", "error": ext_err}
         cleaned = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S).strip()
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
-        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3].rstrip()
         data = None
         try:
             data = json.loads(cleaned)
@@ -1409,7 +1410,7 @@ def extract_slims_metadata_with_openrouter(
         if not isinstance(data, dict):
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "OpenRouter JSON lỗi", "error": "JSON không phải dict"}
         return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"OpenRouter ({model})" + (" +Web" if grounded_web else ""), "error": "", "raw_response": raw_text, "grounded_web": bool(grounded_web)}
-    except Exception as e:
+    except (requests.RequestException, OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "OpenRouter Lỗi", "error": str(e)}
 
 
@@ -1481,7 +1482,8 @@ def extract_slims_metadata_with_gemini(
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini Lỗi phản hồi", "error": ext_err}
         cleaned = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S).strip()
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
-        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3].rstrip()
         data = None
         try:
             data = json.loads(cleaned)
@@ -1492,7 +1494,7 @@ def extract_slims_metadata_with_gemini(
         if not isinstance(data, dict):
             return {"ok": False, "fields": {}, "t_api_ms": ms, "via": "Gemini JSON lỗi", "error": "JSON không phải dict"}
         return {"ok": True, "fields": data, "t_api_ms": ms, "via": f"Gemini ({model})" + (" +Web" if grounded_web else ""), "error": "", "raw_response": raw_text, "grounded_web": bool(grounded_web)}
-    except Exception as e:
+    except (requests.RequestException, OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Lỗi", "error": str(e)}
 
 
@@ -1505,7 +1507,7 @@ def _decision_verify_for_slims(frame, api_key: str, configured_model: str, timeo
             )
             if isinstance(res, dict) and res.get("ok"):
                 return res
-        except Exception:
+        except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             _LOG.debug("Bỏ qua lỗi verify Decision model %s", dm, exc_info=True)
     return {}
 
@@ -1564,7 +1566,7 @@ def extract_slims_metadata(
     if frame is not None and attempts:
         try:
             pre_jpeg, _, _ = extract_and_encode_roi(frame, roi_mode="full", max_dim=768, min_dim=448, jpeg_quality=80, sharpen=True)
-        except Exception:
+        except (cv2.error, ValueError, TypeError, RuntimeError, AttributeError, OSError):
             pre_jpeg = None
     try:
         hedged_delay_s = float(conf.get("slims_hedged_delay_s", 2.2) or 0.0)
@@ -1631,7 +1633,7 @@ def extract_slims_metadata(
                                             flds["nhan_de"] = re.sub(r"\b(10|11|12)\b", d_gr, v_title, count=1)
                                         else:
                                             flds["nhan_de"] = f"{v_title} {d_gr}".strip()
-                except Exception:
+                except (TimeoutError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                     _LOG.debug("Bỏ qua lỗi (%s:2355)", __name__, exc_info=True)
             return res
 
@@ -1645,7 +1647,7 @@ def extract_slims_metadata(
                 if f0 in done:
                     try:
                         r0 = f0.result()
-                    except Exception as exc:
+                    except (TimeoutError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
                         r0 = {"ok": False, "fields": {}, "error": str(exc)}
                     if r0.get("ok") and isinstance(r0.get("fields"), dict):
                         return _post_verify(r0)
@@ -1655,7 +1657,7 @@ def extract_slims_metadata(
                         f1 = hp.submit(_invoke_attempt, attempts[1])
                         try:
                             r1 = f1.result(timeout=max(0.5, deadline - time.monotonic()))
-                        except Exception as exc:
+                        except (TimeoutError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
                             r1 = {"ok": False, "fields": {}, "error": str(exc)}
                         if r1.get("ok") and isinstance(r1.get("fields"), dict):
                             return _post_verify(r1)
@@ -1672,7 +1674,7 @@ def extract_slims_metadata(
                         for df in done_now:
                             try:
                                 rd = df.result()
-                            except Exception as exc:
+                            except (TimeoutError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
                                 rd = {"ok": False, "fields": {}, "error": str(exc)}
                             if rd.get("ok") and isinstance(rd.get("fields"), dict):
                                 return _post_verify(rd)

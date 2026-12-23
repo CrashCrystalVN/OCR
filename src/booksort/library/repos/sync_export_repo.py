@@ -118,7 +118,7 @@ class SyncExportRepoMixin:
             out = {r["subject"]: {"10": r["g10"], "11": r["g11"], "12": r["g12"], "Khác": r["other"]} for r in mat}
             from booksort.core.io_utils import atomic_write_json
             atomic_write_json(inv_path, out, indent=2)
-        except Exception:
+        except (OSError, sqlite3.Error, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi (%s:1659)", __name__, exc_info=True)
 
     def reset_inventory(self):
@@ -204,7 +204,7 @@ class SyncExportRepoMixin:
                 }
             from booksort.core.io_utils import atomic_write_json
             atomic_write_json(learn_path, {"known": known})
-        except Exception:
+        except (OSError, sqlite3.Error, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi (%s:1968)", __name__, exc_info=True)
 
     def _file_changed_since_sync(self, conn, file_key: str, path: str, force: bool = False) -> tuple:
@@ -374,7 +374,7 @@ class SyncExportRepoMixin:
                             added += cur.rowcount
                         self._mark_file_synced(conn, file_key, mtime, size, ts)
                     imported["scans"] += added
-            except Exception:
+            except (OSError, sqlite3.Error, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi (%s:2078)", __name__, exc_info=True)
 
         # 2. inventory.json -> inventory (chỉ cập nhật ô có giá trị > 0 khi DB đang 0)
@@ -409,7 +409,7 @@ class SyncExportRepoMixin:
                                         )
                                         imported["inventory"] += 1
                             self._mark_file_synced(conn, "inventory.json", mtime, size, ts)
-            except Exception:
+            except (OSError, sqlite3.Error, json.JSONDecodeError, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi (%s:2078)", __name__, exc_info=True)
 
         # 4. learned_books.json -> learned_patterns
@@ -445,7 +445,7 @@ class SyncExportRepoMixin:
                             )
                             imported["learned"] += cur.rowcount
                         self._mark_file_synced(conn, "learned_books.json", mtime, size, ts)
-            except Exception:
+            except (OSError, sqlite3.Error, json.JSONDecodeError, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi (%s:2111)", __name__, exc_info=True)
 
         # 5. debug_errors.log -> system_events (đồng bộ 60 dòng mới nhất chưa có)
@@ -475,13 +475,13 @@ class SyncExportRepoMixin:
                             )
                             imported["events"] += 1
                         self._mark_file_synced(conn, "debug_errors.log", mtime, size, ts)
-            except Exception:
+            except (OSError, sqlite3.Error, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi (%s:2141)", __name__, exc_info=True)
 
         if imported["events"] > 0:
             try:
                 self.prune_old_events(keep_last=1000)
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi (%s:2147)", __name__, exc_info=True)
 
         return imported

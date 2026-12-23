@@ -75,7 +75,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                     next_seq=st.get("next_dkcb_seq") if body.get("next_dkcb_seq") is not None else None,
                     prefix=st.get("dkcb_prefix") if body.get("dkcb_prefix") is not None else None,
                 )
-            except Exception as exc:
+            except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
                 _LOG.warning("Không thể đồng bộ cài đặt ĐKCB sang library.db: %s", exc, exc_info=True)
         if body.get("operation_mode") in ("conveyor", "desk_scan"):
             cfg_p = os.path.join(ctx.db.base_dir, "config.json")
@@ -84,7 +84,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                     from booksort.vision import gemini_vision as _gv_cfg
                     # save_app_config khóa liên tiến trình, ghi atomic và tách secret khỏi config.json
                     _gv_cfg.save_app_config(cfg_p, {"operation_mode": body["operation_mode"]})
-                except Exception:
+                except (ImportError, OSError, ValueError, TypeError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi lưu operation_mode (%s:1995)", __name__, exc_info=True)
         return jsonify({"ok": True, "settings": {
             "so_so_dktq": st["so_so_dktq"],
@@ -151,6 +151,8 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
             raw = request.files["file"].read()
             if raw:
                 img_bgr = _cv2.imdecode(_np.frombuffer(raw, dtype=_np.uint8), _cv2.IMREAD_COLOR)
+                if img_bgr is not None and (img_bgr.shape[0] * img_bgr.shape[1]) > 20_000_000:
+                    return jsonify({"ok": False, "error": "Ảnh quá lớn (tối đa 20 MP)"}), 413
         body = request.get_json(silent=True) or {}
         ocr_text = (request.form.get("ocr_text", "") if request.form else "") or str(body.get("ocr_text") or "")
         save_flag = (
@@ -164,12 +166,12 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
         try:
             from booksort.vision import gemini_vision as _gv_shared
             vcfg_shared = _gv_shared.load_app_config(cfg_path_shared)
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError):
             vcfg_shared = {}
         try:
             from booksort.data import book_lookup as _bl_shared
             _cache_shared = _bl_shared.BookMetadataCache(cache_path_shared)
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError):
             _cache_shared = None
 
         def _lookup_wrap(q_str: str, title: str = "", publisher: str = "", isbn: str = "", img_bgr=None, author: str = "", curriculum: str = ""):
@@ -384,7 +386,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                 )
                 c = b13.get("code", "N01")
                 counts[c] = counts.get(c, 0) + 1
-        except Exception:
+        except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:2279)", __name__, exc_info=True)
         bins_out = [{**b, "count": counts.get(b["code"], 0)} for b in _sx.STANDARD_13_BINS]
         return jsonify({"ok": True, "bins": bins_out, "counts": counts})
@@ -463,10 +465,12 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
     @bp.get("/api/export/spine_labels.pdf")
     def api_export_spine_labels_pdf():
         from booksort.library import slims_exporter as _sx
-        src = str(request.args.get("source") or "invoice").strip().lower()
+        raw_src = str(request.args.get("source") or "invoice").strip().lower()
+        src = "db" if raw_src == "db" else "invoice"
         limit = sa._safe_int(request.args.get("limit"), 80)
         if limit <= 0:
             limit = 1200
+        limit = min(limit, 5000)
         st = batch_mgr.get_state()
         if src == "db":
             _, dkcb_rows = _sx.build_slims_from_db(

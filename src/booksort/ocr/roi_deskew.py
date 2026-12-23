@@ -31,7 +31,7 @@ def enhance_for_ocr(crop_bgr):
         l_sharp = cv2.addWeighted(l_enhanced, 1.25, blur, -0.25, 0)
         enhanced_lab = cv2.merge((l_sharp, a, b))
         return cv2.cvtColor(enhanced_lab, cv2.COLOR_LAB2BGR)
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return crop_bgr
 
 
@@ -503,7 +503,7 @@ def find_book_roi_bg_sub(frame, bg_ref, scan_zone: str = "full", zone_frac: floa
             inv_s = 1.0 / scale
             return int(bx * inv_s) + zx, int(by * inv_s) + zy, int(bw * inv_s), int(bh * inv_s)
         return bx + zx, by + zy, bw, bh
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return None
 
 
@@ -618,7 +618,7 @@ def estimate_skew_angle(img_bgr) -> float:
             return 0.0
         avg_deg = sum(d * l for d, l in best_cluster) / max(1e-6, best_w)
         return round(float(avg_deg), 1)
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return 0.0
 
 
@@ -665,7 +665,7 @@ def estimate_text_orientation(img_bgr) -> str:
         if vert_proj > horiz_proj * 1.35:
             return "vertical"
         return "horizontal"
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return "horizontal"
 
 
@@ -751,6 +751,6 @@ def extract_non_green_book_crop(img_bgr, scan_zone="full", zone_frac=0.52):
         if (x1 - x0) < 80 or (y1 - y0) < 80:
             return None
         return img_bgr[y0:y1, x0:x1]
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return None
 

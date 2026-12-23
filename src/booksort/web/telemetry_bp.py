@@ -16,7 +16,7 @@ def create_telemetry_blueprint(target_db) -> Blueprint:
     @bp.get("/api/telemetry")
     def api_telemetry():
         try:
-            lim = int(request.args.get("limit", 500) or 500)
+            lim = max(1, min(5000, int(request.args.get("limit", 500) or 500)))
         except (ValueError, TypeError):
             lim = 500
         return jsonify(target_db.get_telemetry_summary(limit=lim))

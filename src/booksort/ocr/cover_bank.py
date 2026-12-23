@@ -53,8 +53,8 @@ class VisualCoverBank:
 
     def __init__(self, max_items: int = 320, max_per_title: int = 5):
         self.lock = threading.Lock()
-        self.max_items = int(max_items)
-        self.max_per_title = int(max_per_title)
+        self.max_items = max(1, int(max_items))
+        self.max_per_title = max(1, int(max_per_title))
         self._items = []
 
     def __len__(self) -> int:
@@ -87,7 +87,13 @@ class VisualCoverBank:
         if book_bgr is None or getattr(book_bgr, "size", 0) == 0:
             return None
         try:
-            std = cv2.resize(book_bgr, (200, 280), interpolation=cv2.INTER_AREA)
+            if book_bgr.ndim == 2:
+                bgr = cv2.cvtColor(book_bgr, cv2.COLOR_GRAY2BGR)
+            elif book_bgr.ndim == 3 and book_bgr.shape[2] == 4:
+                bgr = cv2.cvtColor(book_bgr, cv2.COLOR_BGRA2BGR)
+            else:
+                bgr = book_bgr
+            std = cv2.resize(bgr, (200, 280), interpolation=cv2.INTER_AREA)
             inner = std[20:260, 16:184]
             lab = cv2.cvtColor(inner, cv2.COLOR_BGR2LAB)
             grid_8x10 = cv2.resize(lab, (8, 10), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -111,7 +117,7 @@ class VisualCoverBank:
                 return None
             pts = np.float32([k.pt for k in kp])
             return grid, pts, des, art_grid
-        except Exception:
+        except (cv2.error, ValueError, TypeError, AttributeError):
             return None
 
     def add_cover(self, book_bgr, title: str, conf: float = 0.95, scan_path: str = "") -> bool:
@@ -177,7 +183,7 @@ class VisualCoverBank:
                         ))
             finally:
                 con.close()
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             return 0
 
         def _read_bgr(rel_path: str):
@@ -190,7 +196,7 @@ class VisualCoverBank:
             try:
                 data = np.fromfile(fp_abs, dtype=np.uint8)
                 return cv2.imdecode(data, cv2.IMREAD_COLOR)
-            except Exception:
+            except (OSError, cv2.error, ValueError, TypeError):
                 return None
 
         for title, cov_p in rows_b:
@@ -247,7 +253,7 @@ class VisualCoverBank:
             try:
                 data = np.fromfile(fp_abs, dtype=np.uint8)
                 im = cv2.imdecode(data, cv2.IMREAD_COLOR)
-            except Exception:
+            except (OSError, cv2.error, ValueError, TypeError):
                 im = None
             if im is None or getattr(im, "size", 0) == 0:
                 continue
@@ -389,7 +395,7 @@ class CoverCNNClassifier:
             with torch.inference_mode():
                 self._model(dummy)
             return True
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, AttributeError, OSError):
             return False
 
     def __init__(self, weights_path: str = None):
@@ -443,7 +449,7 @@ class CoverCNNClassifier:
                 self._model = net
                 self._has_subject_head = has_subj
                 return True
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
                 self._failed = True
                 return False
 
@@ -504,6 +510,6 @@ class CoverCNNClassifier:
                     return None
                 bin_c, gr_num, gr_lbl = self._GRADE_MAP[idx]
                 return {"bin": bin_c, "grade": gr_num, "label": gr_lbl, "conf": conf}
-        except Exception:
+        except (cv2.error, RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError):
             return None
 

@@ -226,7 +226,7 @@ def create_admin_blueprint(ctx, sa) -> Blueprint:
             from booksort.vision import gemini_vision as _gv_mode
             _gv_mode.save_app_config(cfg_path, raw_cfg)
             saved = True
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError):
             saved = sa._write_config_atomic_fallback(cfg_path, raw_cfg)
 
         if not saved:
@@ -239,7 +239,7 @@ def create_admin_blueprint(ctx, sa) -> Blueprint:
         )
         try:
             sa.fbsync.schedule_judge_live_push(ctx.db)
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:1350)", __name__, exc_info=True)
         return jsonify({"ok": True, "config": cfg_safe})
 

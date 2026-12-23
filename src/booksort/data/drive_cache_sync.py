@@ -15,6 +15,7 @@ Cơ chế tiết kiệm băng thông & an toàn dữ liệu:
 
 import base64
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -108,14 +109,14 @@ def _fallback_is_safe_external_url(url: str) -> bool:
                 return False
             has_ip = True
         return has_ip
-    except Exception:
+    except (ValueError, TypeError, OSError):
         return False
 
 
 def _is_safe_external_url(url: str) -> bool:
     try:
         from booksort.data.book_lookup import _is_safe_external_url as _bl_safe
-    except Exception:
+    except ImportError:
         return _fallback_is_safe_external_url(url)
     return bool(_bl_safe(url))
 
@@ -203,7 +204,7 @@ def test_drive_webhook(webhook_url: str, token: str = "", timeout: float = 12.0,
             timeout=max(3.0, float(timeout or 12.0)),
             post_fn=post_fn,
         )
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, RuntimeError) as e:
         return {"ok": False, "error": f"Lỗi kết nối Drive Webhook: {e}"}
     if post_err or resp is None:
         return {"ok": False, "error": post_err or "Không nhận được phản hồi từ Drive Webhook"}
@@ -213,7 +214,7 @@ def test_drive_webhook(webhook_url: str, token: str = "", timeout: float = 12.0,
         return {"ok": False, "error": f"HTTP {status} từ Drive Webhook"}
     try:
         data = resp.json()
-    except Exception:
+    except (ValueError, TypeError, AttributeError):
         txt = str(getattr(resp, "text", "") or "")[:120]
         return {"ok": False, "error": f"Phản hồi không phải JSON hợp lệ: {txt}"}
 
@@ -269,7 +270,7 @@ def upload_scan_to_drive(
             timeout=max(5.0, float(timeout or 25.0)),
             post_fn=post_fn,
         )
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, RuntimeError) as e:
         return {"ok": False, "error": f"Lỗi mạng khi tải lên Drive: {e}"}
     if post_err or resp is None:
         return {"ok": False, "error": post_err or "Không nhận được phản hồi khi tải lên Drive"}
@@ -280,7 +281,7 @@ def upload_scan_to_drive(
 
     try:
         data = resp.json()
-    except Exception:
+    except (ValueError, TypeError, AttributeError):
         return {"ok": False, "error": "Phản hồi Drive Webhook không phải JSON hợp lệ"}
 
     if not isinstance(data, dict) or not data.get("ok"):
@@ -552,11 +553,11 @@ class DriveCacheUploader:
                     if deleted:
                         try:
                             db.update_scan_metadata(row["id"], {"local_deleted": True}, merge=True, mark_reviewed=False)
-                        except Exception:
+                        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
                             deleted = False
                             try:
                                 db.update_scan_metadata(row["id"], {"local_deleted": False}, merge=True, mark_reviewed=False)
-                            except Exception:
+                            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
                                 _LOG.debug("Không cập nhật lại được cờ local_deleted", exc_info=True)
 
                 with self._lock:
@@ -625,7 +626,7 @@ class DriveCacheUploader:
         try:
             db = self._db_getter()
             pending_cnt = len(db.list_pending_drive_uploads(limit=200))
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, RuntimeError):
             pending_cnt = 0
         with self._lock:
             return {

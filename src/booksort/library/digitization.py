@@ -99,7 +99,7 @@ class InvoiceBatchManager:
                         "total_qty": sum(int(it.get("qty") or 0) for it in its_d),
                         "items": [dict(it) for it in its_d],
                     }
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:105)", __name__, exc_info=True)
         return default
 
@@ -107,7 +107,7 @@ class InvoiceBatchManager:
         try:
             os.makedirs(self.base_dir, exist_ok=True)
             return bool(atomic_write_json(self.state_path, self._state, indent=2, ensure_ascii=False))
-        except Exception:
+        except (OSError, ValueError, TypeError):
             _LOG.debug("Bỏ qua lỗi ghi trạng thái batch (%s:116)", __name__, exc_info=True)
             return False
 
@@ -156,7 +156,7 @@ class InvoiceBatchManager:
                 if os.path.isfile(self.state_path):
                     try:
                         self._state = self._load_state()
-                    except Exception:
+                    except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError):
                         _LOG.debug("Bỏ qua lỗi đọc lại trạng thái batch (%s:142)", __name__, exc_info=True)
                 if so_so_dktq is not None:
                     self._state["so_so_dktq"] = str(so_so_dktq).strip()[:40]
@@ -536,7 +536,7 @@ def _isbn_matches_publisher_safe(isbn_digits: str, publisher: str) -> bool:
     try:
         from booksort.vision.gemini_vision import _isbn_matches_publisher
         return _isbn_matches_publisher(isbn_digits, publisher)
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError):
         return True
 
 
@@ -560,24 +560,29 @@ def decode_isbn_barcode(img_bgr) -> dict | None:
 
     candidates = [img_bgr]
     try:
-        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
+        if img_bgr.ndim == 3 and img_bgr.shape[2] == 4:
+            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGRA2GRAY)
+        elif img_bgr.ndim == 3:
+            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = img_bgr
         clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(gray)
         candidates.append(gray)
         candidates.append(clahe)
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         _LOG.debug("Bỏ qua lỗi (%s:411)", __name__, exc_info=True)
 
     for im in candidates:
         if det is not None:
             try:
                 ok, decoded_info, decoded_type, _ = det.detectAndDecodeWithType(im)
-            except Exception:
+            except (cv2.error, AttributeError, TypeError, ValueError):
                 try:
                     res = det.detectAndDecode(im)
                     decoded_info = res[0] if isinstance(res, tuple) else res
                     decoded_type = []
                     ok = bool(decoded_info)
-                except Exception:
+                except (cv2.error, AttributeError, TypeError, ValueError):
                     ok, decoded_info, decoded_type = False, [], []
             if ok and decoded_info:
                 for idx, val in enumerate(decoded_info):
@@ -600,9 +605,22 @@ def decode_isbn_barcode(img_bgr) -> dict | None:
                     return {"raw": q_clean, "type": "isbn13", "isbn": digits, "dkcb": ""}
                 if re.fullmatch(r"[A-Za-z]{1,4}\d{4,7}", q_clean):
                     return {"raw": q_clean, "type": "dkcb", "isbn": "", "dkcb": q_clean.upper()}
-        except Exception:
+        except (cv2.error, AttributeError, TypeError, ValueError):
             _LOG.debug("Bỏ qua lỗi (%s:447)", __name__, exc_info=True)
     return None
+
+
+def _strip_trailing_cm(val: str) -> str:
+    """Strip a trailing 'cm' unit (case-insensitive) in O(1) without regex backtracking."""
+    s = str(val or "").strip()
+    if s.lower().endswith("cm"):
+        s = s[:-2].rstrip()
+    return s
+
+
+def _sanitize_log_value(val: object) -> str:
+    """Strip CR/LF characters before logging user- or OCR-derived strings."""
+    return str(val).replace("\r", " ").replace("\n", " ")
 
 
 def parse_cip_text(raw_text: str) -> dict:
@@ -615,8 +633,8 @@ def parse_cip_text(raw_text: str) -> dict:
         return {}
     out: dict[str, str] = {}
 
-    # ISBN (13 hoặc 10 số có gạch ngang, giữ ký tự 'X' và kiểm tra checksum)
-    m_isbn = re.search(r"ISBN\s*[:\-]?\s*([0-9][0-9\-\s]{8,17}[0-9Xx])", txt, flags=re.I)
+    # ISBN (13 hoặc 10 số có gạch ngang, giữ ký tự 'X' và kiểm tra checksum; không ăn sang dòng sau)
+    m_isbn = re.search(r"ISBN[ \t]*(?:[:\-][ \t]*)?([0-9][0-9\- ]{8,17}[0-9Xx])", txt, flags=re.I)
     if m_isbn:
         valid_i = _normalize_valid_isbn(m_isbn.group(1))
         if valid_i:
@@ -630,7 +648,8 @@ def parse_cip_text(raw_text: str) -> dict:
     # Khổ cỡ (vd: 24 cm, 17 x 24 cm, 16x24cm, 14,5 x 20,5 cm)
     m_sz = re.search(r"\b(\d{1,2}(?:[.,]\d)?(?:\s*[x×]\s*\d{1,2}(?:[.,]\d)?)?)\s*cm\b", txt, flags=re.I)
     if m_sz:
-        norm_sz = re.sub(r"\s*[x×]\s*", " x ", m_sz.group(1).replace(",", ".").strip())
+        sz_parts = [p.strip() for p in re.split(r"[x×]", m_sz.group(1).replace(",", "."), flags=re.I)]
+        norm_sz = " x ".join(sz_parts)
         out["size_cm"] = norm_sz
 
     # Nơi XB & Nhà XB & Năm XB (vd: H. : Giáo dục Việt Nam, 2024 hoặc NXB Giáo dục, 2025)
@@ -647,12 +666,12 @@ def parse_cip_text(raw_text: str) -> dict:
             out["publish_year"] = m_pub_line.group(3)
 
     if "publish_year" not in out:
-        m_yr = re.search(r"(?:Năm\s*(?:xuất bản|XB)|In\s*năm)\s*[:\-]?\s*(19\d{2}|20\d{2})", txt, flags=re.I)
+        m_yr = re.search(r"(?:Năm\s*(?:xuất bản|XB)|In\s*năm)\s*(?:[:\-]\s*)?(19\d{2}|20\d{2})", txt, flags=re.I)
         if m_yr:
             out["publish_year"] = m_yr.group(1)
 
     # Mã phân loại DDC (vd: DDC 510 hoặc 510.712 hoặc 512 -dc23)
-    m_ddc = re.search(r"(?:DDC|Mã\s*P\.?Loại|Phân loại)\s*[:\-]?\s*(\d{3}(?:\.\d{1,4})?)", txt, flags=re.I)
+    m_ddc = re.search(r"(?:DDC|Mã\s*P\.?Loại|Phân loại)\s*(?:[:\-]\s*)?(\d{3}(?:\.\d{1,4})?)", txt, flags=re.I)
     if not m_ddc:
         m_ddc = re.search(r"\b(\d{3}(?:\.\d{1,4})?)\s*[-–]\s*dc\d{2}\b", txt, flags=re.I)
     if m_ddc:
@@ -866,10 +885,10 @@ def _call_lookup_fn_flex(lookup_fn, query: str, title: str = "", publisher: str 
         if accepts_kw or "curriculum" in params:
             kw["curriculum"] = curriculum
         return lookup_fn(query, **kw) or {}
-    except Exception:
+    except (TypeError, ValueError, RuntimeError, OSError, KeyError, AttributeError):
         try:
             return lookup_fn(query) or {}
-        except Exception:
+        except (TypeError, ValueError, RuntimeError, OSError, KeyError, AttributeError):
             return {}
 
 
@@ -889,7 +908,7 @@ def _slims_cover_cache_file() -> str:
     try:
         from booksort.data import book_lookup as _bl
         return os.path.join(os.path.dirname(_bl.BOOK_CACHE_FILE), _SLIMS_COVER_CACHE_FILE_NAME)
-    except Exception:
+    except (ImportError, AttributeError, OSError, TypeError):
         return os.path.join(os.getcwd(), _SLIMS_COVER_CACHE_FILE_NAME)
 
 
@@ -923,7 +942,7 @@ def _load_slims_cover_cache_locked():
             _SLIMS_COVER_CACHE.append((h, ts, info))
         if len(_SLIMS_COVER_CACHE) > _SLIMS_COVER_CACHE_MAX:
             del _SLIMS_COVER_CACHE[:-_SLIMS_COVER_CACHE_MAX]
-    except Exception:
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
         _LOG.debug("Bỏ qua lỗi đọc cache ảnh bìa SLiMS", exc_info=True)
 
 
@@ -942,7 +961,7 @@ def _flush_slims_cover_cache():
             separators=(",", ":"),
             ensure_ascii=False,
         )
-    except Exception:
+    except (OSError, ValueError, TypeError):
         _LOG.debug("Bỏ qua lỗi ghi cache ảnh bìa SLiMS", exc_info=True)
 
 
@@ -985,7 +1004,12 @@ def _compute_cover_dhash(img_bgr) -> int | None:
     try:
         if getattr(img_bgr, "size", 0) == 0:
             return None
-        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
+        if img_bgr.ndim == 3 and img_bgr.shape[2] == 4:
+            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGRA2GRAY)
+        elif img_bgr.ndim == 3:
+            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = img_bgr
         if float(np.std(gray)) < 12.0:
             return None
         small = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
@@ -994,7 +1018,7 @@ def _compute_cover_dhash(img_bgr) -> int | None:
         for b in diff.flatten():
             bits = (bits << 1) | int(bool(b))
         return bits
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return None
 
 
@@ -1096,7 +1120,7 @@ def digitize_book_image(
             _lc = local_cover_matcher(img_bgr)
             if isinstance(_lc, dict) and str(_lc.get("title") or "").strip():
                 local_cover_hit = _lc
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, OSError, cv2.error, AttributeError, KeyError):
             local_cover_hit = None
 
     bc = decode_isbn_barcode(img_bgr) if img_bgr is not None else None
@@ -1119,7 +1143,7 @@ def digitize_book_image(
             ):
                 barcode_fast_path = True
                 barcode_ext_meta = b_meta
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
             barcode_fast_path = False
 
     local_fast_path = False
@@ -1161,22 +1185,22 @@ def digitize_book_image(
             _f_vis = _p12.submit(vision_fn, img_bgr)
             try:
                 _apply_local_ocr(_f_ocr.result())
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi local_ocr_fn", exc_info=True)
             try:
                 _apply_vision(_f_vis.result() or {})
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
                 vision_fields = {}
     else:
         if run_local:
             try:
                 _apply_local_ocr(local_ocr_fn(img_bgr))
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi local_ocr_fn", exc_info=True)
         if run_vision and not local_fast_path:
             try:
                 _apply_vision(vision_fn(img_bgr) or {})
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
                 vision_fields = {}
 
     v_isbn = _normalize_valid_isbn(vision_fields.get("isbn") or "")
@@ -1346,7 +1370,7 @@ def digitize_book_image(
             }
             _p_info["isbd_card"] = lstd.format_isbd_card(_p_info["slims_record"], isbn=isbn)
             on_partial(_p_info)
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:939)", __name__, exc_info=True)
 
     ext_meta: dict[str, Any] = dict(barcode_ext_meta) if barcode_fast_path else {}
@@ -1421,12 +1445,12 @@ def digitize_book_image(
                 _f_web = _p2.submit(web_enrich_fn, img_bgr, _pre_init)
                 try:
                     ext_meta = _f_lkp.result() or {}
-                except Exception:
+                except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
                     ext_meta = {}
                 try:
                     pre_wres = _f_web.result() or {}
                     pre_web_ran = True
-                except Exception:
+                except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
                     pre_wres = {}
                     pre_web_ran = True
         else:
@@ -1664,7 +1688,7 @@ def digitize_book_image(
                 if not eff_size_cm and wf.get("kho_co_cm"):
                     eff_size_cm = str(wf["kho_co_cm"]).strip()
                 if eff_size_cm:
-                    eff_size_cm = re.sub(r"\s*cm\s*$", "", eff_size_cm, flags=re.I).strip()
+                    eff_size_cm = _strip_trailing_cm(eff_size_cm)
                 if not isbn and wf.get("isbn"):
                     w_isbn = _normalize_valid_isbn(wf["isbn"])
                     if w_isbn and _isbn_matches_publisher_safe(w_isbn, publisher):
@@ -1681,10 +1705,10 @@ def digitize_book_image(
                     if w_pr > 0:
                         price = w_pr
                         price_source = "ai_web_search"
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:1190)", __name__, exc_info=True)
     if eff_size_cm:
-        eff_size_cm = re.sub(r"\s*cm\s*$", "", eff_size_cm, flags=re.I).strip()
+        eff_size_cm = _strip_trailing_cm(eff_size_cm)
     if sx._norm_text(raw_author) == "nhieu tac gia":
         raw_author = "Nhiều tác giả"
     if not ddc:
@@ -1715,7 +1739,7 @@ def digitize_book_image(
             bbk_code=row_19["bbk_code"],
             category=v_category,
         ).get("label", "")
-    except Exception:
+    except (ImportError, AttributeError, ValueError, TypeError, KeyError, RuntimeError):
         _shelf_detail = ""
 
     _PUBLISH_PLACE_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1821,8 +1845,13 @@ def digitize_book_image(
         _store_slims_cover_cache(cover_dhash, out_info)
     _LOG.info(
         "[SLiMS] title=%r curr=%s ct2006=%s inv=%s auth=%r price=%s via=%s",
-        out_info["title"], eff_curriculum, is_ct2006, out_info["matched_invoice"],
-        out_info["author"], out_info["price_vnd"], vision_via,
+        _sanitize_log_value(out_info["title"]),
+        _sanitize_log_value(eff_curriculum),
+        bool(is_ct2006),
+        bool(out_info["matched_invoice"]),
+        _sanitize_log_value(out_info["author"]),
+        _sanitize_log_value(out_info["price_vnd"]),
+        _sanitize_log_value(vision_via),
     )
     return out_info
 

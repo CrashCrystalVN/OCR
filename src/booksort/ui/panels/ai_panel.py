@@ -33,10 +33,11 @@ import copy
 from tkinter import ttk
 from booksort.ui.widgets import _TextboxEntryAdapter
 from booksort.ui.theme import (
-    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_CARD, C_EMERALD, C_EMERALD_H,
-    C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED,
-    C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK, C_SKY_DK_H, C_SKY_H,
-    C_SURFACE, C_TEXT, PREVIEW_DISP_H, PREVIEW_DISP_W, PREVIEW_H, PREVIEW_W,
+    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_BTN_SOFT, C_BTN_SOFT_H, C_CARD,
+    C_EMERALD, C_EMERALD_H, C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H,
+    C_INDIGO_H, C_INK, C_MUTED, C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK,
+    C_SKY_DK_H, C_SKY_H, C_SURFACE, C_TEXT, PREVIEW_DISP_H, PREVIEW_DISP_W,
+    PREVIEW_H, PREVIEW_W,
 )
 from booksort.vision import gemini_vision as gv
 
@@ -105,7 +106,7 @@ class AIPanelMixin:
         self.gemini_model_box = ctk.CTkComboBox(
             r_gmod, variable=self.gemini_model_var, values=g_models, width=110,
             height=30, corner_radius=9, fg_color=C_SURFACE, border_color=C_BORDER,
-            button_color="#1E3050", button_hover_color=C_HOVER,
+            button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             command=self._on_cloud_model_changed,
         )
         self.gemini_model_box.pack(side="left", fill="x", expand=True, padx=(0, 6))
@@ -143,7 +144,7 @@ class AIPanelMixin:
         self.or_model_box = ctk.CTkComboBox(
             r_ormod, variable=self.or_model_var, values=or_models, width=110,
             height=30, corner_radius=9, fg_color=C_SURFACE, border_color=C_BORDER,
-            button_color="#1E3050", button_hover_color=C_HOVER,
+            button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             command=self._on_cloud_model_changed,
         )
         self.or_model_box.pack(side="left", fill="x", expand=True, padx=(0, 6))
@@ -475,7 +476,7 @@ class AIPanelMixin:
         ctk.CTkLabel(r_m5, text="Môn Ngăn 1 (1R)", width=124, anchor="w", text_color=C_MUTED).pack(side="left")
         self.m5_ai_b1 = ctk.CTkOptionMenu(
             r_m5, values=subj_choices, width=150, height=32, corner_radius=9,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             command=lambda v: self._on_m5_subject_changed("bin1_subject", v),
         )
         self.m5_ai_b1.set(sr_now.get("bin1_subject", "Vật Lí"))
@@ -484,7 +485,7 @@ class AIPanelMixin:
         ctk.CTkLabel(r_m5, text="Môn Ngăn 2 (2R)", width=124, anchor="w", text_color=C_MUTED).pack(side="left")
         self.m5_ai_b2 = ctk.CTkOptionMenu(
             r_m5, values=subj_choices, width=150, height=32, corner_radius=9,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             command=lambda v: self._on_m5_subject_changed("bin2_subject", v),
         )
         self.m5_ai_b2.set(sr_now.get("bin2_subject", "Hóa Học"))
@@ -495,7 +496,7 @@ class AIPanelMixin:
         ctk.CTkLabel(r_m5_b3, text="Môn Ngăn 3 (PASS)", width=124, anchor="w", text_color=C_MUTED).pack(side="left")
         self.m5_ai_b3 = ctk.CTkOptionMenu(
             r_m5_b3, values=subj_choices_b3, width=165, height=32, corner_radius=9,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             command=lambda v: self._on_m5_subject_changed("bin3_subject", v),
         )
         self.m5_ai_b3.set(sr_now.get("bin3_subject", "Toán"))
@@ -542,7 +543,7 @@ class AIPanelMixin:
         ctk.CTkLabel(r_m6_top, text="Lớp đang chia", width=96, anchor="w", text_color=C_MUTED).pack(side="left")
         self.m6_ai_cls = ctk.CTkOptionMenu(
             r_m6_top, values=cls_names or ["10/1"], width=106, height=30, corner_radius=8,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
             command=self._on_m6_class_changed,
         )
@@ -594,7 +595,7 @@ class AIPanelMixin:
         ctk.CTkLabel(r_m6_bins, text="1R:", width=34, anchor="w", text_color=C_SKY, font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(side="left")
         self.m6_ai_b1 = ctk.CTkOptionMenu(
             r_m6_bins, values=subj_choices, width=116, height=30, corner_radius=8,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
         )
         self.m6_ai_b1.set(ac_cfg.get("bin1_subject", "Vật Lí"))
         self.m6_ai_b1.pack(side="left", padx=(0, 4))
@@ -605,7 +606,7 @@ class AIPanelMixin:
         ctk.CTkLabel(r_m6_bins, text="2R:", width=34, anchor="w", text_color=C_AMBER, font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(side="left")
         self.m6_ai_b2 = ctk.CTkOptionMenu(
             r_m6_bins, values=subj_choices, width=116, height=30, corner_radius=8,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
         )
         self.m6_ai_b2.set(ac_cfg.get("bin2_subject", "Hóa Học"))
         self.m6_ai_b2.pack(side="left", padx=(0, 4))
@@ -616,7 +617,7 @@ class AIPanelMixin:
         ctk.CTkLabel(r_m6_bins, text="PASS:", width=44, anchor="w", text_color=C_EMERALD, font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(side="left")
         self.m6_ai_b3 = ctk.CTkOptionMenu(
             r_m6_bins, values=subj_choices, width=116, height=30, corner_radius=8,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
         )
         self.m6_ai_b3.set(ac_cfg.get("bin3_subject", "Toán"))
         self.m6_ai_b3.pack(side="left", padx=(0, 4))

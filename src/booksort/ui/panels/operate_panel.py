@@ -33,10 +33,12 @@ import copy
 from tkinter import ttk
 from booksort.ui.widgets import _TextboxEntryAdapter
 from booksort.ui.theme import (
-    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_CARD, C_EMERALD, C_EMERALD_H,
-    C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED,
+    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_BTN_SOFT, C_BTN_SOFT_H, C_CARD,
+    C_DANGER_SOFT, C_EMERALD, C_EMERALD_H, C_EMERALD_SOFT, C_HOVER, C_INDIGO,
+    C_INDIGO_DK, C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED, C_PANEL_DEEP,
     C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK, C_SKY_DK_H, C_SKY_H,
-    C_SURFACE, C_TEXT, PREVIEW_DISP_H, PREVIEW_DISP_W, PREVIEW_H, PREVIEW_W,
+    C_SURFACE, C_TEAL_SOFT_H, C_TEAL_TEXT, C_TEXT, C_TEXT_2, C_VIEWPORT_BG,
+    FONT_FAMILY, PREVIEW_DISP_H, PREVIEW_DISP_W, PREVIEW_H, PREVIEW_W,
 )
 from booksort.vision import gemini_vision as gv
 
@@ -76,7 +78,7 @@ class OperatePanelMixin:
                                          font=ctk.CTkFont("Consolas", 11), text_color=C_MUTED)
         self.cam_meta_lbl.pack(side="right", padx=(8, 0))
 
-        self._blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), "#0A1120"),
+        self._blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), C_BG),
                                        size=(PREVIEW_DISP_W, PREVIEW_DISP_H))
         self.cam_label = ctk.CTkLabel(cam_card, text="", image=self._blank_img, corner_radius=12)
         self.cam_label.pack(fill="both", expand=True, padx=12, pady=(0, 12))
@@ -88,14 +90,14 @@ class OperatePanelMixin:
 
         self.mode_rule_bar = ctk.CTkFrame(action_card, fg_color=C_SURFACE, corner_radius=10)
         self.mode_rule_lbl = ctk.CTkLabel(
-            self.mode_rule_bar, text="", font=ctk.CTkFont("Segoe UI", 11),
-            text_color="#D3DEF0", anchor="w", justify="left",
+            self.mode_rule_bar, text="", font=ctk.CTkFont(FONT_FAMILY, 11),
+            text_color=C_TEXT_2, anchor="w", justify="left",
         )
         self.mode_rule_lbl.pack(side="left", fill="x", expand=True, padx=(10, 6), pady=6)
         self.btn_mode_rule_act = ctk.CTkButton(
-            self.mode_rule_bar, text="Sửa quy tắc", width=88, height=24, corner_radius=7,
-            fg_color="#1D3556", hover_color=C_INDIGO, text_color="#C7D2FE",
-            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            self.mode_rule_bar, text="Sửa quy tắc", width=92, height=26, corner_radius=7,
+            fg_color=C_BTN_SOFT, hover_color=C_BTN_SOFT_H, text_color=C_TEXT,
+            font=ctk.CTkFont(FONT_FAMILY, 11, "bold"),
             command=self._on_mode_rule_action,
         )
 
@@ -109,7 +111,7 @@ class OperatePanelMixin:
         ).pack(side="left", padx=(8, 3), pady=6)
         self.m5_op_b1 = ctk.CTkOptionMenu(
             self.m5_quick_bar, values=subj_choices, width=98, height=28, corner_radius=8,
-            fg_color=C_CARD, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_CARD, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             font=ctk.CTkFont("Segoe UI", 11),
             command=lambda v: self._on_m5_subject_changed("bin1_subject", v),
         )
@@ -121,7 +123,7 @@ class OperatePanelMixin:
         ).pack(side="left", padx=(0, 3), pady=6)
         self.m5_op_b2 = ctk.CTkOptionMenu(
             self.m5_quick_bar, values=subj_choices, width=98, height=28, corner_radius=8,
-            fg_color=C_CARD, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_CARD, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             font=ctk.CTkFont("Segoe UI", 11),
             command=lambda v: self._on_m5_subject_changed("bin2_subject", v),
         )
@@ -133,7 +135,7 @@ class OperatePanelMixin:
         ).pack(side="left", padx=(0, 3), pady=6)
         self.m5_op_b3 = ctk.CTkOptionMenu(
             self.m5_quick_bar, values=subj_choices_b3, width=104, height=28, corner_radius=8,
-            fg_color=C_CARD, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_CARD, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             font=ctk.CTkFont("Segoe UI", 11),
             command=lambda v: self._on_m5_subject_changed("bin3_subject", v),
         )
@@ -147,19 +149,19 @@ class OperatePanelMixin:
         # Thanh hiển thị tiến độ tự động chia 3 lớp / 3 ngăn Mode 6 ngay trên trang Vận hành
         self.m6_quick_bar = ctk.CTkFrame(action_card, fg_color=C_SURFACE, corner_radius=10)
         self.m6_op_summary_lbl = ctk.CTkLabel(
-            self.m6_quick_bar, text="", font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color="#D3DEF0", anchor="w",
+            self.m6_quick_bar, text="", font=ctk.CTkFont(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_2, anchor="w",
         )
         self.m6_op_summary_lbl.pack(side="left", fill="x", expand=True, padx=(10, 6), pady=6)
         ctk.CTkButton(
-            self.m6_quick_bar, text="Sửa định mức", width=86, height=24, corner_radius=7,
-            fg_color="#1D3556", hover_color=C_INDIGO, text_color="#C7D2FE",
-            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            self.m6_quick_bar, text="Sửa định mức", width=92, height=26, corner_radius=7,
+            fg_color=C_BTN_SOFT, hover_color=C_BTN_SOFT_H, text_color=C_TEXT,
+            font=ctk.CTkFont(FONT_FAMILY, 11, "bold"),
             command=lambda: self._switch_page("ai"),
         ).pack(side="right", padx=(2, 8), pady=5)
         ctk.CTkButton(
-            self.m6_quick_bar, text="Đặt lại 0", width=68, height=24, corner_radius=7,
-            fg_color="#1D3556", hover_color=C_ROSE_H, text_color="#FCA5A5",
-            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            self.m6_quick_bar, text="Đặt lại 0", width=72, height=26, corner_radius=7,
+            fg_color=C_DANGER_SOFT, hover_color=C_BTN_SOFT_H, text_color=C_ROSE,
+            font=ctk.CTkFont(FONT_FAMILY, 11, "bold"),
             command=self._reset_m6_active_done,
         ).pack(side="right", padx=(2, 4), pady=5)
 
@@ -304,7 +306,7 @@ class OperatePanelMixin:
                       font=ctk.CTkFont("Segoe UI", 10), command=self._copy_log).pack(side="right", padx=(0, 4))
         self.btn_log_detail = ctk.CTkButton(
             log_hdr_top, text="Dễ hiểu", width=74, height=24, corner_radius=7,
-            fg_color="#0D2E26", hover_color="#16413C", text_color="#6EE7B7",
+            fg_color=C_EMERALD_SOFT, hover_color=C_TEAL_SOFT_H, text_color=C_TEAL_TEXT,
             font=ctk.CTkFont("Segoe UI", 10, "bold"), command=self._toggle_log_detail,
         )
         self.btn_log_detail.pack(side="right", padx=(0, 4))
@@ -321,20 +323,20 @@ class OperatePanelMixin:
         self.log_seg.pack(fill="x", expand=True)
 
         self._log_card_fonts = {
-            "pill": ctk.CTkFont("Segoe UI", 10, "bold"),
-            "cnt": ctk.CTkFont("Segoe UI", 9, "bold"),
-            "ts": ctk.CTkFont("Segoe UI", 10),
-            "title": ctk.CTkFont("Segoe UI", 11, "bold"),
-            "detail": ctk.CTkFont("Segoe UI", 10),
+            "pill": ctk.CTkFont("Segoe UI", 11, "bold"),
+            "cnt": ctk.CTkFont("Segoe UI", 10, "bold"),
+            "ts": ctk.CTkFont("Segoe UI", 11),
+            "title": ctk.CTkFont("Segoe UI", 12, "bold"),
+            "detail": ctk.CTkFont("Segoe UI", 11),
         }
         self.log_cards_frame = ctk.CTkScrollableFrame(
-            log_card, corner_radius=12, fg_color="#0A1424", border_width=0,
-            scrollbar_button_color="#1E3050", scrollbar_button_hover_color="#2A4163",
+            log_card, corner_radius=12, fg_color=C_PANEL_DEEP, border_width=0,
+            scrollbar_button_color=C_BTN_SOFT, scrollbar_button_hover_color=C_BTN_SOFT_H,
         )
         self.log_cards_frame.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
 
-        self.log_box = ctk.CTkTextbox(log_card, corner_radius=12, fg_color="#0A1424",
-                                      text_color="#DCE6F5", font=ctk.CTkFont("Consolas", 10),
+        self.log_box = ctk.CTkTextbox(log_card, corner_radius=12, fg_color=C_PANEL_DEEP,
+                                      text_color=C_TEXT_2, font=ctk.CTkFont("Consolas", 11),
                                       border_width=0, wrap="word")
         self.log_box.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
         self._init_log_tags()
@@ -360,13 +362,13 @@ class OperatePanelMixin:
         stage_top.pack(fill="x", padx=20, pady=(16, 8))
         ctk.CTkLabel(
             stage_top, text="KHUNG HÌNH TRỰC TIẾP",
-            font=ctk.CTkFont("Segoe UI", 10, "bold"), text_color=C_INDIGO,
+            font=ctk.CTkFont("Segoe UI", 11, "bold"), text_color=C_INDIGO,
         ).pack(side="left")
 
         ref_mode_vals = list(self._mode_key_to_label.values()) if hasattr(self, "_mode_key_to_label") else [m["name"] for m in core.MODES.values()]
         self.ref_mode_menu = ctk.CTkOptionMenu(
             stage_top, values=ref_mode_vals, width=268, height=32, corner_radius=12,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             dropdown_fg_color=C_CARD, dropdown_hover_color=C_SURFACE,
             font=ctk.CTkFont("Segoe UI", 11, "bold"), command=self._on_mode_changed,
         )
@@ -374,7 +376,7 @@ class OperatePanelMixin:
         self.ref_mode_menu.pack(side="right")
 
         # Keep the manual controls visible even at the minimum window height.
-        viewport = ctk.CTkFrame(stage_card, fg_color="#070E1A", corner_radius=14, height=1, width=1)
+        viewport = ctk.CTkFrame(stage_card, fg_color=C_VIEWPORT_BG, corner_radius=14, height=1, width=1)
         self._ref_blank_img = ctk.CTkImage(
             Image.new("RGB", (680, 382), C_BG), size=(680, 382)
         )
@@ -382,7 +384,7 @@ class OperatePanelMixin:
             viewport, text="", image=self._ref_blank_img, corner_radius=0,
         )
         self.refined_cam_label.place(relx=.5, rely=.5, anchor="center")
-        self._camera_hint = ctk.CTkFrame(viewport, fg_color="#070E1A", corner_radius=0)
+        self._camera_hint = ctk.CTkFrame(viewport, fg_color=C_VIEWPORT_BG, corner_radius=0)
         self._camera_hint.place(relwidth=1, relheight=1)
         prompt = ctk.CTkFrame(self._camera_hint, fg_color="transparent")
         prompt.place(relx=.5, rely=.5, anchor="center")
@@ -392,7 +394,7 @@ class OperatePanelMixin:
         ctk.CTkLabel(prompt, text="Chọn nguồn hình và kiểm tra kết nối trong Thiết bị.",
                      font=ctk.CTkFont("Segoe UI", 13), text_color=C_MUTED).pack(pady=(2, 14))
         ctk.CTkButton(prompt, text="Mở thiết bị  →", command=lambda: self._switch_page("hardware"),
-                      fg_color=C_INDIGO, hover_color="#14B8A6", text_color="#06131E",
+                      fg_color=C_INDIGO, hover_color=C_INDIGO_H, text_color=C_INK,
                       height=36, corner_radius=9, font=ctk.CTkFont("Segoe UI", 13, "bold")).pack()
         viewport.bind("<Configure>", self._size_station_preview, add="+")
 
@@ -448,10 +450,10 @@ class OperatePanelMixin:
         self._cover_preview.pack(side="left", padx=(0, 10))
         self.ref_title_lbl = ctk.CTkLabel(
             cover_row, text="Chưa có kết quả",
-            font=ctk.CTkFont("Georgia", 20, "bold"), text_color=C_TEXT,
+            font=ctk.CTkFont(FONT_FAMILY, 20, "bold"), text_color=C_TEXT,
             anchor="w", justify="left", wraplength=340,
         )
-        self.ref_title_lbl.configure(wraplength=255, font=ctk.CTkFont("Georgia", 16, "bold"))
+        self.ref_title_lbl.configure(wraplength=255, font=ctk.CTkFont(FONT_FAMILY, 16, "bold"))
         self.ref_title_lbl.pack(fill="x", expand=True)
 
         self.ref_bin_banner = ctk.CTkLabel(
@@ -483,7 +485,7 @@ class OperatePanelMixin:
         ref_fb.grid_columnconfigure((0, 1, 2, 3, 4), weight=1, uniform="reffb")
         ctk.CTkButton(
             ref_fb, text="Đúng", height=32, width=0, corner_radius=10,
-            fg_color="#14261C", hover_color="#1E3B2B", text_color="#86EFAC",
+            fg_color=C_EMERALD_SOFT, hover_color=C_TEAL_SOFT_H, text_color=C_TEAL_TEXT,
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
             command=lambda: self.label_last(None),
         ).grid(row=0, column=0, sticky="ew", padx=(0, 3))

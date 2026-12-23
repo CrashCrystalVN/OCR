@@ -39,11 +39,12 @@ from booksort.ui.log_formatter import (
     format_friendly_log_entry,
 )
 from booksort.ui.theme import (
-    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_CARD, C_EMERALD, C_EMERALD_H,
-    C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED,
+    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_BTN_SOFT, C_BTN_SOFT_H, C_CARD,
+    C_EMERALD, C_EMERALD_H, C_EMERALD_SOFT, C_HOVER, C_INDIGO, C_INDIGO_DK,
+    C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED, C_PANEL_DEEP, C_PURPLE_TEXT,
     C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK, C_SKY_DK_H, C_SKY_H,
-    C_SURFACE, C_TEXT, MAX_HISTORY_ITEMS, PREVIEW_DISP_H, PREVIEW_DISP_W,
-    PREVIEW_H, PREVIEW_W,
+    C_SURFACE, C_TEAL_SOFT_H, C_TEAL_TEXT, C_TEXT, C_TEXT_2,
+    MAX_HISTORY_ITEMS, PREVIEW_DISP_H, PREVIEW_DISP_W, PREVIEW_H, PREVIEW_W,
 )
 from booksort.vision import gemini_vision as gv
 
@@ -62,40 +63,44 @@ class LogViewMixin:
             # Tk Text widget chỉ nhận spacing1/spacing3; lmargin1/lmargin2 là tùy chọn của tag_config
             tb.configure(spacing1=2, spacing3=4)
             for tag_n, kw in {
-                "ts": {"foreground": "#8AA0C0", "font": ("Consolas", 10), "lmargin1": 4, "lmargin2": 14},
-                "b_1r": {"foreground": "#38BDF8", "font": ("Segoe UI", 10, "bold")},
-                "b_2r": {"foreground": "#FBBF24", "font": ("Segoe UI", 10, "bold")},
-                "b_pass": {"foreground": "#34D399", "font": ("Segoe UI", 10, "bold")},
-                "b_rej": {"foreground": "#FB7185", "font": ("Segoe UI", 10, "bold")},
-                "b_err": {"foreground": "#F43F5E", "font": ("Segoe UI", 10, "bold")},
-                "b_warn": {"foreground": "#F59E0B", "font": ("Segoe UI", 10, "bold")},
-                "b_ok": {"foreground": "#10B981", "font": ("Segoe UI", 10, "bold")},
-                "b_hw": {"foreground": "#818CF8", "font": ("Segoe UI", 10, "bold")},
-                "b_sys": {"foreground": "#A9BBD6", "font": ("Segoe UI", 10, "bold")},
+                "ts": {"foreground": C_MUTED, "font": ("Consolas", 11), "lmargin1": 4, "lmargin2": 14},
+                "b_1r": {"foreground": C_SKY, "font": ("Segoe UI", 11, "bold")},
+                "b_2r": {"foreground": C_AMBER, "font": ("Segoe UI", 11, "bold")},
+                "b_pass": {"foreground": C_EMERALD, "font": ("Segoe UI", 11, "bold")},
+                "b_rej": {"foreground": C_ROSE, "font": ("Segoe UI", 11, "bold")},
+                "b_err": {"foreground": C_ROSE_H, "font": ("Segoe UI", 11, "bold")},
+                "b_warn": {"foreground": C_AMBER_H, "font": ("Segoe UI", 11, "bold")},
+                "b_ok": {"foreground": C_EMERALD_H, "font": ("Segoe UI", 11, "bold")},
+                "b_hw": {"foreground": C_PURPLE_TEXT, "font": ("Segoe UI", 11, "bold")},
+                "b_sys": {"foreground": C_TEXT_2, "font": ("Segoe UI", 11, "bold")},
                 "msg_bold": {"foreground": C_TEXT, "font": ("Segoe UI", 11, "bold"), "lmargin1": 4, "lmargin2": 14},
-                "msg_norm": {"foreground": "#DCE6F5", "font": ("Consolas", 10), "lmargin1": 4, "lmargin2": 14},
-                "msg_dim": {"foreground": "#A9BBD6", "font": ("Segoe UI", 10), "lmargin1": 4, "lmargin2": 14},
+                "msg_norm": {"foreground": C_TEXT_2, "font": ("Consolas", 11), "lmargin1": 4, "lmargin2": 14},
+                "msg_dim": {"foreground": C_MUTED, "font": ("Segoe UI", 11), "lmargin1": 4, "lmargin2": 14},
             }.items():
                 tb.tag_config(tag_n, **kw)
-        except Exception:
+        except (tk.TclError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:4656)", __name__, exc_info=True)
 
     def log_ai(self, msg):
-        self.ui_q.put(("log", ("ai", f"{time.strftime('%H:%M:%S')}  {msg}")))
+        ui_q = getattr(self, "ui_q", None)
+        if ui_q is not None:
+            ui_q.put(("log", ("ai", f"{time.strftime('%H:%M:%S')}  {msg}")))
 
     def log_esp(self, msg):
-        self.ui_q.put(("log", ("esp", f"{time.strftime('%H:%M:%S')}  {msg}")))
+        ui_q = getattr(self, "ui_q", None)
+        if ui_q is not None:
+            ui_q.put(("log", ("esp", f"{time.strftime('%H:%M:%S')}  {msg}")))
         try:
             log_path = os.path.join(core.BASE_DIR, "esp_serial.log")
             with _ESP_LOG_LOCK:
                 try:
                     if os.path.exists(log_path) and os.path.getsize(log_path) >= _ESP_LOG_MAX_BYTES:
                         os.replace(log_path, log_path + ".1")
-                except Exception:
+                except OSError:
                     _LOG.debug("Bỏ qua lỗi (%s:4670)", __name__, exc_info=True)
                 with open(log_path, "a", encoding="utf-8") as f:
                     f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}\n")
-        except Exception:
+        except OSError:
             _LOG.debug("Bỏ qua lỗi (%s:4674)", __name__, exc_info=True)
 
     def _on_log_tab_changed(self, val):
@@ -113,9 +118,9 @@ class LogViewMixin:
         btn = getattr(self, "btn_log_detail", None)
         if btn is not None:
             if self._log_detail_mode:
-                btn.configure(text="Kỹ thuật", fg_color="#1D3556", hover_color=C_INDIGO, text_color="#C7D2FE")
+                btn.configure(text="Kỹ thuật", fg_color=C_BTN_SOFT, hover_color=C_BTN_SOFT_H, text_color=C_TEXT)
             else:
-                btn.configure(text="Dễ hiểu", fg_color="#0D2E26", hover_color="#16413C", text_color="#6EE7B7")
+                btn.configure(text="Dễ hiểu", fg_color=C_EMERALD_SOFT, hover_color=C_TEAL_SOFT_H, text_color=C_TEAL_TEXT)
         self._render_log_box(force_scroll=True)
 
     def _filtered_log_events(self):
@@ -175,50 +180,50 @@ class LogViewMixin:
                 _LOG.debug("Bỏ qua lỗi (%s:4750)", __name__, exc_info=True)
         try:
             cards_frame._parent_canvas.yview_moveto(0.0)
-        except Exception:
+        except (tk.TclError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:4754)", __name__, exc_info=True)
 
         fonts = getattr(self, "_log_card_fonts", None)
         if not isinstance(fonts, dict):
             fonts = {
-                "pill": ctk.CTkFont("Segoe UI", 10, "bold"),
-                "cnt": ctk.CTkFont("Segoe UI", 9, "bold"),
-                "ts": ctk.CTkFont("Segoe UI", 10),
-                "title": ctk.CTkFont("Segoe UI", 11, "bold"),
-                "detail": ctk.CTkFont("Segoe UI", 10),
+                "pill": ctk.CTkFont("Segoe UI", 11, "bold"),
+                "cnt": ctk.CTkFont("Segoe UI", 10, "bold"),
+                "ts": ctk.CTkFont("Segoe UI", 11),
+                "title": ctk.CTkFont("Segoe UI", 12, "bold"),
+                "detail": ctk.CTkFont("Segoe UI", 11),
             }
             self._log_card_fonts = fonts
 
         try:
             cur_w = int(cards_frame.winfo_width() or 0)
-        except Exception:
+        except (tk.TclError, ValueError, TypeError):
             cur_w = 0
         wrap_w = max(240, min(330, cur_w - 64)) if cur_w > 180 else 260
 
         if not shown:
             empty_card = ctk.CTkFrame(
-                cards_frame, fg_color="#0E182A", border_width=1, border_color=C_BORDER, corner_radius=11,
+                cards_frame, fg_color=C_PANEL_DEEP, border_width=1, border_color=C_BORDER, corner_radius=11,
             )
             empty_card.pack(fill="x", padx=2, pady=4)
             ctk.CTkLabel(
-                empty_card, text="Sẵn sàng hoạt động", font=fonts["title"], text_color="#DCE6F5",
+                empty_card, text="Sẵn sàng hoạt động", font=fonts["title"], text_color=C_TEXT,
                 anchor="w", justify="left", wraplength=wrap_w,
             ).pack(fill="x", padx=12, pady=(10, 2))
             ctk.CTkLabel(
                 empty_card, text="Đặt sách lên băng tải hoặc nhấn Space để quét thử.",
-                font=fonts["detail"], text_color="#A9BBD6", anchor="w", justify="left", wraplength=wrap_w,
+                font=fonts["detail"], text_color=C_MUTED, anchor="w", justify="left", wraplength=wrap_w,
             ).pack(fill="x", padx=12, pady=(0, 10))
             return
 
         recent = list(reversed(shown[-25:]))
         for e in recent:
             card = ctk.CTkFrame(
-                cards_frame, fg_color="#101A2C", border_width=1, border_color=C_BORDER, corner_radius=11,
+                cards_frame, fg_color=C_CARD, border_width=1, border_color=C_BORDER, corner_radius=11,
             )
             card.pack(fill="x", padx=2, pady=(0, 6))
 
             ctk.CTkFrame(
-                card, width=3, corner_radius=2, fg_color=e.get("accent", "#8AA0C0"),
+                card, width=3, corner_radius=2, fg_color=e.get("accent", C_MUTED),
             ).pack(side="left", fill="y", padx=(6, 0), pady=7)
 
             body_fr = ctk.CTkFrame(card, fg_color="transparent")
@@ -230,19 +235,19 @@ class LogViewMixin:
                 meta_row,
                 text=e.get("pill_label") or e.get("badge", "").strip("[]") or "Hệ thống",
                 fg_color=e.get("pill_bg", C_BORDER),
-                text_color=e.get("pill_fg", "#D3DEF0"),
+                text_color=e.get("pill_fg", C_TEXT_2),
                 corner_radius=6, padx=7, pady=1, font=fonts["pill"],
             ).pack(side="left")
 
             cnt_v = int(e.get("count", 1) or 1)
             if cnt_v > 1:
                 ctk.CTkLabel(
-                    meta_row, text=f"x{cnt_v}", fg_color="#22375A", text_color="#D3DEF0",
+                    meta_row, text=f"x{cnt_v}", fg_color=C_HOVER, text_color=C_TEXT_2,
                     corner_radius=6, padx=6, pady=1, font=fonts["cnt"],
                 ).pack(side="left", padx=(6, 0))
 
             ctk.CTkLabel(
-                meta_row, text=e.get("ts", ""), text_color="#8AA0C0", font=fonts["ts"],
+                meta_row, text=e.get("ts", ""), text_color=C_MUTED, font=fonts["ts"],
             ).pack(side="right")
 
             ctk.CTkLabel(
@@ -252,7 +257,7 @@ class LogViewMixin:
 
             if e.get("detail"):
                 ctk.CTkLabel(
-                    body_fr, text=e["detail"], font=fonts["detail"], text_color="#A9BBD6",
+                    body_fr, text=e["detail"], font=fonts["detail"], text_color=C_TEXT_2,
                     anchor="w", justify="left", wraplength=wrap_w,
                 ).pack(fill="x", pady=(2, 0))
 
@@ -260,7 +265,7 @@ class LogViewMixin:
             ctk.CTkLabel(
                 cards_frame,
                 text=f"Hiển thị 25 hoạt động mới nhất (tổng {len(shown)}) — bật Kỹ thuật để xem toàn bộ",
-                font=fonts["detail"], text_color="#8AA0C0", anchor="center", wraplength=wrap_w,
+                font=fonts["detail"], text_color=C_MUTED, anchor="center", wraplength=wrap_w,
             ).pack(fill="x", padx=6, pady=(2, 6))
 
     def _render_log_box(self, force_scroll: bool = False):
@@ -292,7 +297,7 @@ class LogViewMixin:
             try:
                 _, y1 = tb.yview()
                 at_bottom = (y1 >= 0.96)
-            except Exception:
+            except (tk.TclError, ValueError, TypeError):
                 at_bottom = True
 
         lb.configure(state="normal")

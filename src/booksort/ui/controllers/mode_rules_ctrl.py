@@ -126,7 +126,7 @@ class ModeRulesMixin:
         if hasattr(self, "ref_rule_lbl"):
             try:
                 self.ref_rule_lbl.configure(text=txt.replace("Đang chạy:", "Quy tắc:"))
-            except Exception:
+            except (tk.TclError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:4185)", __name__, exc_info=True)
         if btn is not None:
             if act_txt:
@@ -290,7 +290,7 @@ class ModeRulesMixin:
             if tree.exists(ac):
                 try:
                     tree.selection_set(ac)
-                except Exception:
+                except tk.TclError:
                     _LOG.debug("Bỏ qua lỗi (%s:4348)", __name__, exc_info=True)
 
         qb6 = getattr(self, "m6_quick_bar", None)
@@ -340,7 +340,7 @@ class ModeRulesMixin:
         def _parse_qty(ent, fb):
             try:
                 return max(0, min(9999, int(float(ent.get().strip()))))
-            except Exception:
+            except (ValueError, TypeError, AttributeError, tk.TclError):
                 return fb
         with getattr(self, "_quota_lock", nullcontext()):
             cr = core.normalize_class_quota_rules(getattr(self, "class_rules", None))
@@ -453,6 +453,6 @@ class ModeRulesMixin:
             self._update_bin_button_labels()
             self._refresh_mode6_ui()
             self.log_ai(f"[Mode 6] Đã nhập CSV định mức ({len(imp['classes'])} lớp)")
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError) as e:
             messagebox.showerror("Lỗi nhập CSV", str(e))
 

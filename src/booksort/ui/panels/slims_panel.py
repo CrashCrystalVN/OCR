@@ -33,10 +33,11 @@ import copy
 from tkinter import ttk
 from booksort.ui.widgets import _TextboxEntryAdapter
 from booksort.ui.theme import (
-    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_CARD, C_EMERALD, C_EMERALD_H,
-    C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED,
-    C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK, C_SKY_DK_H, C_SKY_H,
-    C_SURFACE, C_TEXT, PREVIEW_DISP_H, PREVIEW_DISP_W, PREVIEW_H, PREVIEW_W,
+    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_BTN_SOFT, C_BTN_SOFT_H, C_CARD,
+    C_EMERALD, C_EMERALD_H, C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H,
+    C_INDIGO_H, C_INK, C_MUTED, C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK,
+    C_SKY_DK_H, C_SKY_H, C_SURFACE, C_TEXT, PREVIEW_DISP_H, PREVIEW_DISP_W,
+    PREVIEW_H, PREVIEW_W,
 )
 from booksort.vision import gemini_vision as gv
 
@@ -73,11 +74,11 @@ class SlimsPanelMixin:
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 12),
                       command=self._slims_scan_file).pack(side="left", padx=(0, 6))
         self._slims_add_btn = ctk.CTkButton(b_row, width=108, text="+ Bổ sung (Cam)", height=34, corner_radius=9,
-                      fg_color="#1E3A5F", hover_color="#254E7E", font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                      fg_color=C_BTN_SOFT, hover_color=C_BTN_SOFT_H, text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 11, "bold"),
                       command=self._slims_merge_camera)
         self._slims_add_btn.pack(side="left", padx=(0, 4))
         ctk.CTkButton(b_row, width=108, text="+ Bổ sung (Ảnh)", height=34, corner_radius=9,
-                      fg_color="#1E3A5F", hover_color="#254E7E", font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                      fg_color=C_BTN_SOFT, hover_color=C_BTN_SOFT_H, text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 11, "bold"),
                       command=self._slims_merge_file).pack(side="left", padx=(0, 6))
         self._slims_save_btn = ctk.CTkButton(b_row, width=108, text="Lưu vào Kho", height=34, corner_radius=9,
                       fg_color=C_EMERALD, hover_color=C_EMERALD_H, text_color=C_INK, font=ctk.CTkFont("Segoe UI", 12, "bold"),
@@ -96,7 +97,7 @@ class SlimsPanelMixin:
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11),
                       command=self._slims_export_marc21).pack(side="left", padx=(6, 0))
         ctk.CTkButton(exports, width=150, text="Xuất SLiMS + 19 dãy (.xlsx)", height=32, corner_radius=9,
-                      fg_color="#1E3A8A", hover_color="#2563EB", font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                      fg_color=C_SKY_DK, hover_color=C_SKY_DK_H, text_color=C_TEXT, font=ctk.CTkFont("Segoe UI", 11, "bold"),
                       command=self._slims_export_xlsx).pack(side="left")
         ctk.CTkButton(exports, width=150, text="Mẫu 31 cột (.xlsx)", height=32, corner_radius=9,
                       fg_color=C_SURFACE, hover_color=C_HOVER, font=ctk.CTkFont("Segoe UI", 11),
@@ -154,7 +155,7 @@ class SlimsPanelMixin:
                                                text_color=C_MUTED)
         self.slims_cam_meta_lbl.pack(side="right", padx=4)
         self._slims_preview_size = (200, 112)
-        self._slims_blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), "#0A1120"), size=self._slims_preview_size)
+        self._slims_blank_img = ctk.CTkImage(Image.new("RGB", (PREVIEW_W, PREVIEW_H), C_BG), size=self._slims_preview_size)
         self.slims_cam_label = ctk.CTkLabel(slims_cam_card, text="Chờ hình mới", image=self._slims_blank_img, compound="center", corner_radius=8)
         self.slims_cam_label.pack(padx=6, pady=(0, 6))
 

@@ -3,6 +3,7 @@
 
 import threading
 import time
+import tkinter as tk
 from tkinter import messagebox
 
 import cv2
@@ -59,7 +60,7 @@ class CameraPreviewMixin:
         def _worker():
             try:
                 cams = cam_utils.detect_available_cameras(active_idx=active_idx)
-            except Exception:
+            except (cv2.error, OSError, RuntimeError, ValueError, TypeError):
                 cams = []
             self.ui_q.put(("cameras_found", (cams, auto_open)))
 
@@ -69,7 +70,7 @@ class CameraPreviewMixin:
         """Khởi chạy Phone Cam Server nội bộ (0% GPU) và mở hộp thoại lấy link cho điện thoại."""
         try:
             info = phone_cam.ensure_phone_cam_running()
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, ImportError) as e:
             messagebox.showerror("Phone Cam", f"Không khởi chạy được máy chủ Phone Cam:\n{e}")
             return
 
@@ -219,7 +220,7 @@ class CameraPreviewMixin:
                 try:
                     if rel_t.is_alive():
                         rel_t.join(timeout=0.8)
-                except Exception:
+                except RuntimeError:
                     _LOG.debug("Bỏ qua lỗi (%s:217)", __name__, exc_info=True)
             cap = None
             try:
@@ -232,11 +233,15 @@ class CameraPreviewMixin:
                         if cap.isOpened():
                             try:
                                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                            except Exception:
+                            except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                                 _LOG.debug("Bỏ qua lỗi (%s:230)", __name__, exc_info=True)
                 else:
                     cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
                     if not cap.isOpened():
+                        try:
+                            cap.release()
+                        except (cv2.error, OSError, RuntimeError, AttributeError):
+                            _LOG.debug("Bỏ qua lỗi giải phóng cap DSHOW (%s)", __name__, exc_info=True)
                         cap = cv2.VideoCapture(src)
                     if cap.isOpened():
                         for prop, val in (
@@ -248,9 +253,14 @@ class CameraPreviewMixin:
                         ):
                             try:
                                 cap.set(prop, val)
-                            except Exception:
+                            except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                                 _LOG.debug("Bỏ qua lỗi (%s:246)", __name__, exc_info=True)
-            except Exception as e:
+            except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except (cv2.error, OSError, RuntimeError, AttributeError):
+                        _LOG.debug("Bỏ qua lỗi giải phóng cap khi lỗi mở (%s)", __name__, exc_info=True)
                 with self.cam_lock:
                     stale_err = seq != getattr(self, "_cam_open_seq", seq)
                     if not stale_err:
@@ -260,6 +270,7 @@ class CameraPreviewMixin:
                 return
 
             opened = cap is not None and cap.isOpened()
+            loop_done = threading.Event()
             with self.cam_lock:
                 stale = getattr(self, "_closing", False) or seq != self._cam_open_seq
                 if not stale:
@@ -270,15 +281,16 @@ class CameraPreviewMixin:
                         self._last_preview_fid = -1
                         self.latest_frame_ts = 0.0
                         self.cam_run = True
+                        self._cam_loop_done = loop_done
             if stale or not opened:
                 if cap is not None:
-                    cap.release()
+                    try:
+                        cap.release()
+                    except (cv2.error, OSError, RuntimeError, AttributeError):
+                        _LOG.debug("Bỏ qua lỗi giải phóng cap stale (%s)", __name__, exc_info=True)
                 if not stale:
                     self.log_ai(f"Không mở được Camera {src}")
                 return
-            loop_done = threading.Event()
-            with self.cam_lock:
-                self._cam_loop_done = loop_done
             threading.Thread(target=self._cam_loop, args=(cap, loop_done), daemon=True).start()
             cam_name = next((c["label"] for c in cams_snap if c["index"] == src), f"Camera {src}")
             self.log_ai(f"[Camera] Đã mở {cam_name}")
@@ -306,7 +318,7 @@ class CameraPreviewMixin:
                     ev.wait(timeout=1.5)
                 try:
                     c.release()
-                except Exception:
+                except (cv2.error, OSError, RuntimeError, ValueError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:294)", __name__, exc_info=True)
 
             t_rel = threading.Thread(target=_release_bg, args=(old_cap, loop_done), daemon=True)
@@ -319,7 +331,7 @@ class CameraPreviewMixin:
             while self.cam_run and self.cap is cap:
                 try:
                     ok, frame = cap.read()
-                except Exception as e:
+                except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                     dbglog.log_debug_error("ERR_HW_CAM_READ", "Lỗi đọc khung hình từ camera", err=e)
                     break
                 if ok and frame is not None:
@@ -346,7 +358,7 @@ class CameraPreviewMixin:
                                     if self.cap is cap and self.cam_run and not self._closing:
                                         self.open_camera()
                                 self.ui_q.put(("call", lambda: self.root.after(600, reopen)))
-                            except Exception:
+                            except (RuntimeError, AttributeError, ValueError, TypeError):
                                 _LOG.debug("Bỏ qua lỗi (%s:323)", __name__, exc_info=True)
                         break
                     time.sleep(0.03)
@@ -408,6 +420,12 @@ class CameraPreviewMixin:
                 cur_fid = int(getattr(self, "frame_id", 0))
                 has_frame = self.latest_frame is not None
                 last_ts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
+                is_live_snap = bool(
+                    getattr(self, "cam_run", False)
+                    and has_frame
+                    and last_ts > 0.0
+                    and 0.0 <= (now - last_ts) <= STALE_FRAME_SEC
+                )
 
             if now - self.fps_last_time >= 1.0:
                 last_fps_fid = int(getattr(self, "_last_fps_fid", 0))
@@ -434,7 +452,7 @@ class CameraPreviewMixin:
                     text=f"ROI: {roi_lbl}{z_part} • {self.capture_delay_ms}ms • {self.live_fps} FPS{stale_part}"
                 )
                 if hasattr(self, "slims_cam_meta_lbl"):
-                    self.slims_cam_meta_lbl.configure(text=f"{self.live_fps} FPS" if self._camera_is_live(now) else "Mất hình")
+                    self.slims_cam_meta_lbl.configure(text=f"{self.live_fps} FPS" if is_live_snap else "Mất hình")
 
             sz = getattr(self, "scan_zone", "full")
             zf = float(getattr(self, "scan_zone_frac", 0.52))
@@ -443,7 +461,7 @@ class CameraPreviewMixin:
                 has_frame
                 and self._active_page in ("operate", "slims")
                 and (self._active_page != "slims" or (getattr(self, "_slims_cam_visible", True)
-                     and self._camera_is_live(now)))
+                     and is_live_snap))
                 and (cur_fid != getattr(self, "_last_preview_fid", -1) or zone_sig != getattr(self, "_last_preview_zone_sig", None))
             )
             if need_draw:
@@ -538,7 +556,7 @@ class CameraPreviewMixin:
                         self._cur_cam_img = img
                 self._last_preview_fid = drawn_fid
                 self._last_preview_zone_sig = zone_sig
-        except Exception:
+        except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError, tk.TclError):
             _LOG.debug("Bỏ qua lỗi (%s:478)", __name__, exc_info=True)
         finally:
             if not getattr(self, "_closing", False) and getattr(self, "root", None) is not None:

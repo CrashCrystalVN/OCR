@@ -212,7 +212,7 @@ def _download_img(url: str, name: str):
         p = os.path.join(TMP_DIR, name)
         cv2.imwrite(p, img)
         return img
-    except Exception:
+    except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
         return None
 
 
@@ -248,7 +248,7 @@ def _fetch_tiki_detail(pid: int) -> tuple[str, list[str]]:
                     dist_str = val
         pubs = [p for p in (nxb_str, dist_str) if p]
         return author_str, pubs
-    except Exception:
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
         return "", []
 
 
@@ -293,7 +293,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                             "url": hi_thumb,
                             "fallback_url": thumb,
                         })
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:294)", __name__, exc_info=True)
 
     rng.shuffle(tiki_pool)
@@ -373,7 +373,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                                 "url": hi_thumb,
                                 "fallback_url": thumb.replace("http://", "https://"),
                             })
-            except Exception:
+            except (requests.RequestException, ValueError, TypeError, KeyError):
                 _LOG.debug("Bỏ qua lỗi (%s:374)", __name__, exc_info=True)
         rng.shuffle(gb_pool)
         pub_counts: dict[str, int] = {}
@@ -481,7 +481,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                             "expected_year": str(doc.get("first_publish_year") or "").strip(),
                             "url": f"https://covers.openlibrary.org/b/id/{cid}-L.jpg",
                         })
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:482)", __name__, exc_info=True)
 
     rng.shuffle(ol_pool)
@@ -502,7 +502,7 @@ def gather_20_random_books(gb_key: str = "") -> list[dict]:
                     if ed_pubs:
                         it["expected_publishers"] = ed_pubs + [p for p in it["expected_publishers"] if p not in ed_pubs]
                         it["expected_publisher"] = ed_pubs[0]
-            except Exception:
+            except (requests.RequestException, ValueError, TypeError, KeyError):
                 _LOG.debug("Bỏ qua lỗi (%s:503)", __name__, exc_info=True)
         it["img"] = img
         items.append(it)
@@ -602,7 +602,7 @@ def main():
         info: dict = {}
         try:
             info = run_full_slims_pipeline(b["img"], cfg, gb_key)
-        except Exception as exc:
+        except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, KeyError, cv2.error) as exc:
             err = str(exc)
         ms = int((time.perf_counter() - t0) * 1000)
         total_ms += ms

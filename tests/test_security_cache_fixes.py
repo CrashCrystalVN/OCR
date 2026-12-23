@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,6 +22,11 @@ if ROOT not in sys.path:
 from booksort.data import book_lookup as bl
 from booksort.data import drive_cache_sync as dsync
 from booksort.hardware import phone_cam_server as pcs
+
+
+def _url_parts(url: str) -> tuple[str, str]:
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    return (parsed.hostname or "").lower(), parsed.path or ""
 
 
 def _make_valid_jpeg(w: int = 64, h: int = 64) -> bytes:
@@ -108,7 +114,8 @@ class TestSSRFHardening(unittest.TestCase):
 
         def fake_get(url, params=None, headers=None, timeout=None, allow_redirects=True):
             seen_urls.append((url, allow_redirects))
-            if "tiki.vn/api/v2/products?" in url:
+            host, path = _url_parts(url)
+            if (host == "tiki.vn" or host.endswith(".tiki.vn")) and path == "/api/v2/products":
                 return SimpleNamespace(
                     status_code=200,
                     json=lambda: {
@@ -123,13 +130,13 @@ class TestSSRFHardening(unittest.TestCase):
                         ]
                     },
                 )
-            if "salt.tikicdn.com/cover.jpg" in url:
+            if host == "salt.tikicdn.com" and path == "/cover.jpg":
                 return SimpleNamespace(
                     status_code=302,
                     headers={"Location": "http://127.0.0.1:8080/admin"},
                     content=b"",
                 )
-            if "127.0.0.1" in url:
+            if host == "127.0.0.1":
                 raise AssertionError(f"Không bao giờ được theo redirect nội bộ: {url}")
             return SimpleNamespace(status_code=404, content=b"", json=lambda: {})
 
@@ -138,8 +145,8 @@ class TestSSRFHardening(unittest.TestCase):
         with patch("socket.getaddrinfo", return_value=fake_public):
             res = bl.lookup_slims_web_match("Toán 10", img_bgr=img, get_fn=fake_get)
         self.assertTrue(res.get("found"))
-        self.assertFalse(any("127.0.0.1" in u for u, _ in seen_urls))
-        thumb_calls = [ar for u, ar in seen_urls if "salt.tikicdn.com" in u]
+        self.assertFalse(any(_url_parts(u)[0] == "127.0.0.1" for u, _ in seen_urls))
+        thumb_calls = [ar for u, ar in seen_urls if _url_parts(u)[0] == "salt.tikicdn.com"]
         self.assertEqual(thumb_calls, [False])
 
     def test_safe_http_get_pins_resolved_ip_against_dns_rebinding(self):

@@ -200,7 +200,7 @@ class CloudSettingsMixin:
         def _worker():
             try:
                 res = gv.check_available_gemini_models(api_key, timeout=timeout)
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError) as e:
                 res = {"ok": False, "available": [], "results": [], "fastest": "", "error": str(e)}
             self.ui_q.put(("models_checked", res))
 
@@ -208,7 +208,7 @@ class CloudSettingsMixin:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
             if not get_slims_bg_pool().submit_callable(_worker):
                 threading.Thread(target=_worker, daemon=True).start()
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError):
             threading.Thread(target=_worker, daemon=True).start()
 
     def test_gemini_connection(self):
@@ -239,7 +239,7 @@ class CloudSettingsMixin:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
             if not get_slims_bg_pool().submit_callable(_worker):
                 threading.Thread(target=_worker, daemon=True).start()
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError):
             threading.Thread(target=_worker, daemon=True).start()
 
     def test_openrouter_connection(self):
@@ -271,7 +271,7 @@ class CloudSettingsMixin:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
             if not get_slims_bg_pool().submit_callable(_worker):
                 threading.Thread(target=_worker, daemon=True).start()
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError):
             threading.Thread(target=_worker, daemon=True).start()
 
     def test_book_lookup(self):
@@ -302,7 +302,7 @@ class CloudSettingsMixin:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
             if not get_slims_bg_pool().submit_callable(_worker):
                 threading.Thread(target=_worker, daemon=True).start()
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError):
             threading.Thread(target=_worker, daemon=True).start()
 
     def save_drive_settings(self):
@@ -344,7 +344,7 @@ class CloudSettingsMixin:
             from booksort.vision.slims_bg_worker import get_slims_bg_pool
             if not get_slims_bg_pool().submit_callable(_worker):
                 threading.Thread(target=_worker, daemon=True).start()
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError):
             threading.Thread(target=_worker, daemon=True).start()
 
     def _open_drive_script(self):
@@ -357,6 +357,6 @@ class CloudSettingsMixin:
                 os.startfile(p)
             else:
                 messagebox.showinfo("Drive Script", f"Mở file sau và dán lên script.google.com:\n{p}")
-        except Exception:
+        except (OSError, AttributeError):
             messagebox.showinfo("Drive Script", f"Mở file sau và dán lên script.google.com:\n{p}")
 

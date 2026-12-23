@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -399,7 +400,7 @@ def _mask_event_pii(ev: dict) -> dict:
         try:
             parsed_dj = json.loads(raw_dj)
             out["details_json"] = json.dumps(_mask_details_obj(parsed_dj, sensitive_vals), ensure_ascii=False)
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             out["details_json"] = "{}"
 
     if isinstance(out.get("details"), dict):
@@ -489,7 +490,7 @@ def _read_cached_cli_token() -> str:
             t = acc.get("tokens") or {}
             if t.get("access_token") and float(t.get("expires_at", 0)) > (time.time() * 1000 + 60000):
                 return str(t["access_token"])
-    except Exception:
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError):
         _LOG.debug("Bỏ qua lỗi (%s:349)", __name__, exc_info=True)
     return ""
 
@@ -529,7 +530,7 @@ def _get_firebase_cli_access_token(
                 timeout=25,
                 shell=False,
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             _LOG.debug("Bỏ qua lỗi (%s:389)", __name__, exc_info=True)
     return _read_cached_cli_token()
 
@@ -541,7 +542,9 @@ def _encode_jpeg_data_url(abs_path: str, max_dim: int = 360, quality: int = 66) 
     try:
         import cv2
         import numpy as np
-
+    except ImportError:
+        return ""
+    try:
         with open(abs_path, "rb") as f:
             raw = np.frombuffer(f.read(), dtype=np.uint8)
         img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
@@ -560,7 +563,7 @@ def _encode_jpeg_data_url(abs_path: str, max_dim: int = 360, quality: int = 66) 
         if not ok:
             return ""
         return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
-    except Exception:
+    except (cv2.error, OSError, ValueError, TypeError):
         return ""
 
 
@@ -658,7 +661,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
                 shutil.copy2(src_abs, dst_abs)
                 it["image_url"] = f"./scans/{urllib.parse.quote(img_name)}"
                 copied_images += 1
-            except Exception:
+            except (OSError, shutil.Error):
                 it["image_url"] = ""
         else:
             it["image_url"] = ""
@@ -707,7 +710,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
         for s in scans_all:
             try:
                 s["metadata"] = json.loads(s.get("metadata_json") or "{}")
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 s["metadata"] = {}
             c = float(s.get("ocr_conf") or 0.0)
             s["ocr_conf_pct"] = round(c * 100, 1) if c <= 1.0 else round(c, 1)
@@ -717,7 +720,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
                 try:
                     shutil.copy2(src_abs, os.path.join(scans_out, img_name))
                     s["image_url"] = f"/scans/{urllib.parse.quote(img_name)}"
-                except Exception:
+                except (OSError, shutil.Error):
                     s["image_url"] = ""
             else:
                 s["image_url"] = ""
@@ -730,7 +733,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
                 try:
                     shutil.copy2(src_abs, os.path.join(scans_out, img_name))
                     b["image_url"] = f"/scans/{urllib.parse.quote(img_name)}"
-                except Exception:
+                except (OSError, shutil.Error):
                     b["image_url"] = ""
             else:
                 b["image_url"] = ""
@@ -744,7 +747,7 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
                     try:
                         shutil.copy2(src_abs, os.path.join(scans_out, img_name))
                         l[url_k] = f"/scans/{urllib.parse.quote(img_name)}"
-                    except Exception:
+                    except (OSError, shutil.Error):
                         l[url_k] = ""
                 else:
                     l[url_k] = ""
@@ -772,6 +775,10 @@ def export_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = HOSTING_DIR, 
         else:
             admin_html = ADMIN_CLOUD_SHIM_SCRIPT + admin_html
         admin_html = _inline_template_includes(admin_html)
+        admin_html = admin_html.replace(
+            "{% if ui_mode is defined and ui_mode == 'classic' %}classic{% else %}refined{% endif %}",
+            "refined",
+        )
         with open(os.path.join(admin_dir, "index.html"), "w", encoding="utf-8") as f:
             f.write(admin_html)
 
@@ -793,6 +800,10 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
       - books/book_{id}, scans/scan_{id}, loans/loan_{id}
     """
     db = db or ldb.get_db()
+    pid = str(project_id or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{4,30}", pid):
+        return {"ok": False, "firestore_enabled": False, "error": "project_id Firebase không hợp lệ"}
+    project_id = pid
     token = _get_firebase_cli_access_token(project_id)
     if not token:
         return {
@@ -846,7 +857,7 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
             try:
                 data = resp.json() if hasattr(resp, "json") else {}
                 statuses = data.get("status") if isinstance(data, dict) else None
-            except Exception:
+            except (ValueError, TypeError, AttributeError):
                 statuses = None
             if isinstance(statuses, list) and len(statuses) == len(chunk):
                 for i, st in enumerate(statuses):
@@ -861,7 +872,7 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
             try:
                 r = _put_doc(col, doc_id, payload)
                 ok_one = getattr(r, "status_code", 0) < 400
-            except Exception:
+            except (requests.RequestException, OSError, ValueError, TypeError):
                 ok_one = False
             if ok_one:
                 synced_docs += 1
@@ -965,7 +976,7 @@ def export_judge_hosting_bundle(db: ldb.LibraryDB = None, out_dir: str = JUDGE_H
                 item["image_url"] = rel_u
                 copied_images += 1
                 return
-            except Exception:
+            except (OSError, shutil.Error):
                 _LOG.debug("Bỏ qua lỗi (%s:742)", __name__, exc_info=True)
         item["image_url"] = ""
 
@@ -1010,6 +1021,10 @@ def push_judge_live_to_firestore(
 ) -> dict:
     """Đẩy trạng thái trực tiếp của Màn hình Ban Giám Khảo lên Firestore document library_meta/judge_live."""
     db = db or ldb.get_db()
+    pid = str(project_id or "").strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{4,30}", pid):
+        return {"ok": False, "url": JUDGE_HOSTING_URL, "error": "project_id Firebase không hợp lệ"}
+    project_id = pid
     token = _get_firebase_cli_access_token(project_id, allow_cli_refresh=allow_cli_refresh)
     if not token:
         return {
@@ -1067,7 +1082,7 @@ def push_judge_live_to_firestore(
             "bytes": len(payload_json.encode("utf-8")),
             "updated_at": payload.get("updated_at", ""),
         }
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError) as e:
         return {"ok": False, "url": JUDGE_HOSTING_URL, "error": str(e)}
 
 
@@ -1091,11 +1106,13 @@ def schedule_judge_live_push(db: ldb.LibraryDB = None, min_interval_sec: float =
 
     def _worker():
         global _LIVE_PUSH_PENDING, _LIVE_PUSH_ACTIVE, _LIVE_PUSH_LAST_MONO
+        cleared_active = False
         try:
             while True:
                 with _LIVE_PUSH_LOCK:
                     if not _LIVE_PUSH_PENDING:
                         _LIVE_PUSH_ACTIVE = False
+                        cleared_active = True
                         return
                     _LIVE_PUSH_PENDING = False
                     t_args = _LIVE_PUSH_TARGET_ARGS
@@ -1113,19 +1130,20 @@ def schedule_judge_live_push(db: ldb.LibraryDB = None, min_interval_sec: float =
                     else:
                         local_db = default_db
                     push_judge_live_to_firestore(local_db, allow_cli_refresh=True)
-                except Exception:
+                except (sqlite3.Error, requests.RequestException, OSError, ValueError, TypeError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi (%s:889)", __name__, exc_info=True)
                 finally:
                     if opened_custom and local_db is not None:
                         try:
                             local_db.close()
-                        except (OSError, ValueError, RuntimeError, AttributeError):
+                        except (sqlite3.Error, OSError, ValueError, RuntimeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:895)", __name__, exc_info=True)
                     with _LIVE_PUSH_LOCK:
                         _LIVE_PUSH_LAST_MONO = time.monotonic()
-        except Exception:
-            with _LIVE_PUSH_LOCK:
-                _LIVE_PUSH_ACTIVE = False
+        finally:
+            if not cleared_active:
+                with _LIVE_PUSH_LOCK:
+                    _LIVE_PUSH_ACTIVE = False
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -1163,7 +1181,7 @@ def deploy_hosting(project_id: str = DEFAULT_PROJECT_ID, site_target: str = None
             "returncode": proc.returncode,
             "output": out[-1500:],
         }
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError) as e:
         return {"ok": False, "url": ret_url, "judge_url": JUDGE_HOSTING_URL, "error": str(e)}
 
 

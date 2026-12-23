@@ -6,6 +6,8 @@ import os
 import re
 import unicodedata
 
+from booksort.core.paths import project_root as _project_root
+
 _DEFAULT_SGK_SHELF = {
     "Toán": ("Khu A · SGK", "Kệ A1", "Ô 1"),
     "Vật Lí": ("Khu A · SGK", "Kệ A1", "Ô 2"),
@@ -31,7 +33,7 @@ _SUBJECT_PATTERNS = (
     ("Lịch Sử", ("lich su",)),
     ("Địa Lí", ("dia li", "dia ly")),
     ("GDKT & PL", ("gdkt", "kinh te phap luat", "giao duc kinh te", "gdcd")),
-    ("Tiếng Anh", ("tieng anh", "english", "global success", "friends global", "i-learn")),
+    ("Tiếng Anh", ("tieng anh", "english", "global success", "friends global", "i learn")),
     ("Tin Học", ("tin hoc",)),
     ("Công Nghệ", ("cong nghe",)),
     ("GDQP & AN", ("quoc phong", "gdqp")),
@@ -48,7 +50,7 @@ def _norm(text: str) -> str:
 
 
 def _load_custom_shelf_map() -> dict:
-    base_dir = os.environ.get("BOOKSORT_DATA_DIR") or __import__("booksort.core.paths", fromlist=["project_root"]).project_root()
+    base_dir = os.environ.get("BOOKSORT_DATA_DIR") or _project_root()
     path = os.path.join(base_dir, "shelf_map.json")
     if not os.path.isfile(path):
         return {}
@@ -56,7 +58,7 @@ def _load_custom_shelf_map() -> dict:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
         return {}
 
 
@@ -132,17 +134,26 @@ def resolve_shelf_location(
     combined_norm = _norm(f"{title} {category} {subject} {bbk_code}")
     bbk = str(bbk_code or "").strip()
 
-    if any(k in combined_norm for k in ("thieu nhi", "truyen tranh", "doraemon", "conan", "de men", "co tich")) or bbk.startswith("84"):
+    def _has_kw(keywords) -> bool:
+        for kw in keywords:
+            if " " in kw:
+                if kw in combined_norm:
+                    return True
+            elif re.search(rf"(?:^|\s){re.escape(kw)}(?:\s|$)", combined_norm):
+                return True
+        return False
+
+    if _has_kw(("thieu nhi", "truyen tranh", "doraemon", "conan", "de men", "co tich")) or bbk.startswith("84"):
         zone, shelf, floor, slot, grp = ("Khu B · Tham khảo", "Kệ B1", "Tầng 2", "Ô 1", "Thiếu nhi / Văn học")
-    elif any(k in combined_norm for k in ("van hoc", "tieu thuyet", "truyen", "tho", "ky", "novel", "fiction")) or bbk.startswith("8"):
-        zone, shelf, floor, slot, grp = ("Khu B · Tham khảo", "Kệ B1", "Tầng 1", "Ô 1", "Văn học")
-    elif any(k in combined_norm for k in ("ky nang", "tam ly", "kinh te", "tai chinh", "khoi nghiep", "self help", "business")) or bbk.startswith(("65", "88")):
+    elif _has_kw(("ky nang", "tam ly", "kinh te", "tai chinh", "khoi nghiep", "self help", "business")) or bbk.startswith(("65", "88")):
         zone, shelf, floor, slot, grp = ("Khu B · Tham khảo", "Kệ B2", "Tầng 1", "Ô 1", "Kỹ năng / Kinh tế")
-    elif any(k in combined_norm for k in ("khoa hoc", "tin hoc", "lap trinh", "cong nghe", "toan", "vat li", "hoa hoc", "sinh hoc", "science", "programming")) or bbk.startswith(("5", "6")):
+    elif _has_kw(("van hoc", "tieu thuyet", "truyen", "tho", "hoi ky", "but ky", "du ky", "nhat ky", "tap ky", "novel", "fiction")) or bbk.startswith("8"):
+        zone, shelf, floor, slot, grp = ("Khu B · Tham khảo", "Kệ B1", "Tầng 1", "Ô 1", "Văn học")
+    elif _has_kw(("khoa hoc", "tin hoc", "lap trinh", "cong nghe", "toan", "vat li", "hoa hoc", "sinh hoc", "science", "programming")) or bbk.startswith(("5", "6")):
         zone, shelf, floor, slot, grp = ("Khu B · Tham khảo", "Kệ B2", "Tầng 2", "Ô 1", "KHTN / Công nghệ")
-    elif any(k in combined_norm for k in ("ngoai ngu", "tu dien", "ielts", "toeic", "english", "dictionary", "cambridge", "oxford")) or bbk.startswith("81"):
+    elif _has_kw(("ngoai ngu", "tu dien", "ielts", "toeic", "english", "dictionary", "cambridge", "oxford")) or bbk.startswith("81"):
         zone, shelf, floor, slot, grp = ("Khu B · Tham khảo", "Kệ B3", "Tầng 1", "Ô 1", "Ngoại ngữ / Từ điển")
-    elif any(k in combined_norm for k in ("lich su", "dia ly", "triet hoc", "chinh tri", "phap luat", "history")) or bbk.startswith(("63", "66", "67")):
+    elif _has_kw(("lich su", "dia ly", "triet hoc", "chinh tri", "phap luat", "history")) or bbk.startswith(("63", "66", "67")):
         zone, shelf, floor, slot, grp = ("Khu B · Tham khảo", "Kệ B3", "Tầng 2", "Ô 1", "Lịch sử / Xã hội")
     elif subj_c in _DEFAULT_SGK_SHELF:
         zone, shelf, slot = _DEFAULT_SGK_SHELF[subj_c]

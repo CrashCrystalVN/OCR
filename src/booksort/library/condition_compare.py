@@ -27,12 +27,17 @@ def compute_cover_phash_from_array(img) -> str:
     if img is None or getattr(img, "size", 0) == 0:
         return ""
     try:
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        if img.ndim == 3 and img.shape[2] == 4:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
+        elif img.ndim == 3:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = img
         small = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
         diff = small[:, 1:] > small[:, :-1]
         bits = "".join("1" if b else "0" for b in diff.flatten())
         return f"{int(bits, 2):016x}"
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return ""
 
 
@@ -44,7 +49,7 @@ def compute_cover_phash(image_path: str) -> str:
         data = np.fromfile(image_path, dtype=np.uint8)
         img = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
         return compute_cover_phash_from_array(img)
-    except Exception:
+    except (OSError, cv2.error, ValueError, TypeError):
         return ""
 
 
@@ -55,7 +60,7 @@ def phash_distance(h1: str, h2: str) -> int:
     try:
         x = int(h1, 16) ^ int(h2, 16)
         return x.bit_count()
-    except Exception:
+    except (ValueError, TypeError):
         return 64
 
 
@@ -65,7 +70,7 @@ def _imread_unicode(path: str):
     try:
         data = np.fromfile(path, dtype=np.uint8)
         return cv2.imdecode(data, cv2.IMREAD_COLOR)
-    except Exception:
+    except (OSError, cv2.error, ValueError, TypeError):
         return None
 
 
@@ -78,7 +83,7 @@ def _imwrite_unicode(path: str, img_bgr) -> bool:
             buf.tofile(path)
             return True
         return False
-    except Exception:
+    except (OSError, cv2.error, ValueError, TypeError):
         return False
 
 
@@ -93,12 +98,19 @@ def detect_fog_or_blur(img_bgr) -> dict:
         return {"fog_warning": False, "blur_warning": False, "sharpness": 0.0, "contrast_rms": 0.0, "haze_index": 0.0, "message": ""}
 
     resized = cv2.resize(img_bgr, (480, 360), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    if resized.ndim == 2:
+        gray = resized
+        min_ch = resized
+    elif resized.ndim == 3 and resized.shape[2] == 4:
+        gray = cv2.cvtColor(resized, cv2.COLOR_BGRA2GRAY)
+        min_ch = np.min(resized[:, :, :3], axis=2)
+    else:
+        gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+        min_ch = np.min(resized, axis=2)
     sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     contrast_rms = float(gray.std())
 
     # Dark channel (kênh tối nhất ở mỗi pixel, lọc min 7x7): sương phủ làm nền tối bị nâng sáng lên cao
-    min_ch = np.min(resized, axis=2)
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
     dark_ch = cv2.erode(min_ch, kernel)
     haze_index = float(np.mean(dark_ch))
@@ -158,7 +170,7 @@ def _is_valid_homography(H, w: int, h: int) -> bool:
         warped_area = float(abs(cv2.contourArea(quad)))
         area_ratio = warped_area / orig_area
         return 0.55 <= area_ratio <= 1.60
-    except Exception:
+    except (cv2.error, np.linalg.LinAlgError, ValueError, TypeError):
         return False
 
 
@@ -189,7 +201,7 @@ def _align_images(before_bgr, after_bgr):
 
         aligned = cv2.warpPerspective(after_resized, H, (w, h), borderMode=cv2.BORDER_REPLICATE)
         return aligned, True, H
-    except Exception:
+    except (cv2.error, np.linalg.LinAlgError, ValueError, TypeError, IndexError):
         return after_resized, False, None
 
 

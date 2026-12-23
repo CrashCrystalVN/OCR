@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 from unittest.mock import patch
 
 import numpy as np
@@ -22,6 +23,17 @@ from booksort.vision import gemini_vision as gv
 from booksort.library import digitization as ld
 from booksort.library import standards as lstd
 from booksort.library import slims_exporter as sx
+
+
+def _url_parts(url: str) -> tuple[str, str]:
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    return (parsed.hostname or "").lower(), parsed.path or ""
+
+
+def _host_matches(url: str, domain: str) -> bool:
+    host, _ = _url_parts(url)
+    dom = domain.lower()
+    return host == dom or host.endswith("." + dom)
 
 
 class _FakeResp:
@@ -276,11 +288,12 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
             }
 
         def fast_vn_get(url, **kwargs):
-            if "tiki.vn/api/v2/products/" in url:
+            host, path = _url_parts(url)
+            if (host == "tiki.vn" or host.endswith(".tiki.vn")) and path.startswith("/api/v2/products/"):
                 return _FakeResp(200, {"authors": [{"name": "Vũ Văn Hùng"}], "specifications": []})
-            if "tiki.vn" in url:
+            if host == "tiki.vn" or host.endswith(".tiki.vn"):
                 return _FakeResp(200, {"data": [{"id": 101, "name": "Vật lí 10", "price": 17100, "url_path": "vat-li-10"}]})
-            if "googleapis.com" in url:
+            if host == "googleapis.com" or host.endswith(".googleapis.com"):
                 return _FakeResp(200, {"items": [{"volumeInfo": {"title": "Vật lí 10", "authors": ["Vũ Văn Hùng"]}}]})
             return _FakeResp(404, {})
 
@@ -424,7 +437,9 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
 
         # lookup_slims_web_match loại VietJack + loại Tiki NXB Dân Trí để fallback sang ứng viên kế tiếp (NXB GDVN)
         def fake_web_get(url, **kwargs):
-            if "tiki.vn/api/v2/products/111" in url:
+            host, path = _url_parts(url)
+            is_tiki = host == "tiki.vn" or host.endswith(".tiki.vn")
+            if is_tiki and path == "/api/v2/products/111":
                 return _FakeResp(
                     200,
                     {
@@ -433,7 +448,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
                         "specifications": [{"attributes": [{"code": "publisher_vn", "value": "Nhà Xuất Bản Dân Trí"}]}],
                     },
                 )
-            if "tiki.vn/api/v2/products/222" in url:
+            if is_tiki and path == "/api/v2/products/222":
                 return _FakeResp(
                     200,
                     {
@@ -442,7 +457,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
                         "specifications": [{"attributes": [{"code": "publisher_vn", "value": "NXB Giáo Dục Việt Nam"}]}],
                     },
                 )
-            if "tiki.vn/api/v2/products" in url:
+            if is_tiki and path.startswith("/api/v2/products"):
                 return _FakeResp(
                     200,
                     {
@@ -453,9 +468,9 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
                         ]
                     },
                 )
-            if "googleapis.com" in url:
+            if host == "googleapis.com" or host.endswith(".googleapis.com"):
                 return _FakeResp(200, {"items": [{"volumeInfo": {"title": vj_title}}]})
-            if "ppdvn.gov.vn" in url:
+            if host == "ppdvn.gov.vn" or host.endswith(".ppdvn.gov.vn"):
                 return _FakeResp(200, text=pp_html)
             return _FakeResp(404, {})
 
@@ -491,7 +506,9 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
 
         # Kiểm tra lookup_slims_web_match khôi phục tên tác giả bị đảo từ Tiki
         def fake_tiki_inverted(url, **kwargs):
-            if "tiki.vn/api/v2/products/501" in url:
+            host, path = _url_parts(url)
+            is_tiki = host == "tiki.vn" or host.endswith(".tiki.vn")
+            if is_tiki and path == "/api/v2/products/501":
                 return _FakeResp(
                     200,
                     {
@@ -499,7 +516,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
                         "specifications": [{"attributes": [{"code": "publisher_vn", "value": "NXB Giáo Dục Việt Nam"}]}],
                     },
                 )
-            if "tiki.vn/api/v2/products" in url:
+            if is_tiki and path.startswith("/api/v2/products"):
                 return _FakeResp(
                     200,
                     {"data": [{"id": 501, "name": "Tiếng Anh 10 Global Success", "price": 50000, "url_path": "tieng-anh-10"}]},
@@ -559,7 +576,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
 
         def fake_ext_ok(url, headers=None, json=None, timeout=None):
             ext_urls_ok.append((url, (json or {}).get("model", "")))
-            if "generativelanguage.googleapis.com" in url:
+            if _url_parts(url)[0] == "generativelanguage.googleapis.com":
                 return _FakeResp(200, {"candidates": [{"content": {"parts": [{"text": '{"nhan_de":"Toán 10"}'}]}}]})
             return _FakeResp(500, {})
 
@@ -575,7 +592,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
 
         def fake_ext_fb(url, headers=None, json=None, timeout=None):
             ext_urls_fb.append((url, (json or {}).get("model", "")))
-            if "generativelanguage.googleapis.com" in url:
+            if _url_parts(url)[0] == "generativelanguage.googleapis.com":
                 return _FakeResp(429, {})
             return _FakeResp(200, {"choices": [{"message": {"content": '{"nhan_de":"Toán 10"}'}}]})
 
@@ -584,7 +601,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
         self.assertTrue(r_fb.get("ok"))
         self.assertEqual(len(ext_urls_fb), 2)
         self.assertIn("gemini-flash-lite-latest", ext_urls_fb[0][0])
-        self.assertIn("openrouter.ai", ext_urls_fb[1][0])
+        self.assertTrue(_host_matches(ext_urls_fb[1][0], "openrouter.ai"))
         self.assertEqual(ext_urls_fb[1][1], "google/gemini-3.1-flash-lite")
 
         # 3) enrich_slims_with_web_search: Gemini trước, lỗi/429 -> fallback OpenRouter
@@ -614,7 +631,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
 
         def fake_enr_fb(url, headers=None, json=None, timeout=None):
             enr_calls_fb.append((url, (json or {}).get("model", "")))
-            if "generativelanguage.googleapis.com" in url:
+            if _url_parts(url)[0] == "generativelanguage.googleapis.com":
                 return _FakeResp(429, {})
             return _FakeResp(200, {"choices": [{"message": {"content": '{"tac_gia_chinh":"Hà Huy Khoái"}'}}]})
 
@@ -851,7 +868,7 @@ class TestSlimsSixBugsFixes(unittest.TestCase):
             get_fn=fake_get,
         )
         self.assertFalse(
-            any("nxbkimdong.com.vn" in u.lower() for u in requested_urls),
+            any(_host_matches(u, "nxbkimdong.com.vn") for u in requested_urls),
             f"Không được gọi nxbkimdong.com.vn khi NXB là Văn học: {requested_urls}",
         )
 

@@ -13,6 +13,7 @@ import math
 import time
 import wave
 import queue
+import sqlite3
 import struct
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -51,11 +52,12 @@ from booksort.hardware.esp32_protocol import (
 from booksort.vision import ClassificationPipelineMixin
 from booksort.ui.station_monitor import StationMonitor
 from booksort.ui.theme import (
-    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_CARD, C_EMERALD, C_EMERALD_H,
-    C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H, C_INDIGO_H, C_INK, C_MUTED,
-    C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK, C_SKY_DK_H, C_SKY_H,
-    C_SURFACE, C_TEXT, MAX_HISTORY_ITEMS, PREVIEW_DISP_H, PREVIEW_DISP_W,
-    PREVIEW_H, PREVIEW_W,
+    C_AMBER, C_AMBER_H, C_BG, C_BORDER, C_BTN_SOFT, C_BTN_SOFT_H, C_CARD,
+    C_EMERALD, C_EMERALD_H, C_HOVER, C_INDIGO, C_INDIGO_DK, C_INDIGO_DK_H,
+    C_INDIGO_H, C_INK, C_MUTED, C_ROSE, C_ROSE_H, C_SIDEBAR, C_SKY, C_SKY_DK,
+    C_SKY_DK_H, C_SKY_H, C_SURFACE, C_TEAL_BORDER, C_TEAL_SEL, C_TEAL_SOFT,
+    C_TEAL_SOFT_H, C_TEAL_TEXT, C_TEXT, FONT_FAMILY, MAX_HISTORY_ITEMS,
+    PREVIEW_DISP_H, PREVIEW_DISP_W, PREVIEW_H, PREVIEW_W,
 )
 
 _ALARM_WAV_CACHE = {}
@@ -149,10 +151,10 @@ def play_pc_alarm_sound(kind: str = "siren", blocking: bool = False) -> bool:
         try:
             wav_bytes = _build_alarm_wav_bytes(k)
             winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
-        except Exception:
+        except (RuntimeError, OSError, ValueError):
             try:
                 winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-            except Exception:
+            except (RuntimeError, OSError, ValueError):
                 _LOG.debug("Bỏ qua lỗi (%s:511)", __name__, exc_info=True)
 
     if blocking:
@@ -196,7 +198,7 @@ class ModernBookSortApp(
         try:
             sw = int(self.root.winfo_screenwidth() or 1280)
             sh = int(self.root.winfo_screenheight() or 800)
-        except Exception:
+        except (tk.TclError, ValueError, TypeError):
             sw, sh = 1280, 800
         # Tk reports physical pixels while CTk geometry takes logical pixels.
         scale = self.root._get_window_scaling()
@@ -275,7 +277,7 @@ class ModernBookSortApp(
         if os.path.isfile(self._bg_ref_path):
             try:
                 self._bg_ref_frame = cv2.imdecode(np.fromfile(self._bg_ref_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-            except Exception:
+            except (OSError, ValueError, cv2.error):
                 self._bg_ref_frame = None
         _sz = str(self.config.get("scan_zone", "bottom") or "bottom").strip().lower()
         self.scan_zone = _sz if _sz in ("bottom", "top", "left", "right", "full") else "bottom"
@@ -494,7 +496,7 @@ class ModernBookSortApp(
                 if _cfg_now.get("classification_sync_enabled", False):
                     from booksort.data import firebase_sync as _fbs
                     _fbs.schedule_judge_live_push()
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError):
                 _LOG.debug("Bỏ qua lỗi (%s:793)", __name__, exc_info=True)
             du = getattr(self, "drive_uploader", None)
             if du is not None:
@@ -505,10 +507,10 @@ class ModernBookSortApp(
                     idle_delay_sec=self.config["drive_idle_delay_sec"],
                     delete_local=self.config["drive_delete_local"],
                 )
-        except Exception as e:
+        except (OSError, ValueError, TypeError, RuntimeError) as e:
             try:
                 core.dbglog.log_debug_error("ERR_CFG_SAVE", "Lưu cấu hình thất bại", level="WARNING", err=e)
-            except Exception:
+            except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:807)", __name__, exc_info=True)
         finally:
             if ctx is not None:
@@ -612,7 +614,7 @@ class ModernBookSortApp(
                                     self.delay_lbl.configure(text=f"{nd} ms")
                                 if hasattr(self, "delay_slider"):
                                     self.delay_slider.set(nd)
-                        except Exception:
+                        except (tk.TclError, ValueError, TypeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:907)", __name__, exc_info=True)
 
                     if "stop_to_capture" in ext_cfg:
@@ -627,7 +629,7 @@ class ModernBookSortApp(
                                         sw.select()
                                     else:
                                         sw.deselect()
-                        except Exception:
+                        except (tk.TclError, ValueError, TypeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:922)", __name__, exc_info=True)
 
                     new_settle = ext_cfg.get("stop_settle_ms")
@@ -641,7 +643,7 @@ class ModernBookSortApp(
                                     self.settle_lbl.configure(text=f"{ns} ms")
                                 if hasattr(self, "settle_slider"):
                                     self.settle_slider.set(min(400, max(60, ns)))
-                        except Exception:
+                        except (tk.TclError, ValueError, TypeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:936)", __name__, exc_info=True)
 
                     new_prov = str(ext_cfg.get("cloud_provider") or "").strip().lower()
@@ -653,7 +655,7 @@ class ModernBookSortApp(
                                 self.provider_seg.set("OpenRouter" if new_prov == "openrouter" else "Google Gemini")
                             if hasattr(self, "_refresh_ai_pill"):
                                 self._refresh_ai_pill()
-                        except Exception:
+                        except (tk.TclError, ValueError, TypeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:948)", __name__, exc_info=True)
 
                     new_spd = ext_cfg.get("conveyor_speed")
@@ -667,7 +669,7 @@ class ModernBookSortApp(
                                     self.spd_lbl.configure(text=f"{nsp} ({int(nsp*100/255)}%)")
                                 if hasattr(self, "spd_slider"):
                                     self.spd_slider.set(nsp)
-                        except Exception:
+                        except (tk.TclError, ValueError, TypeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:958)", __name__, exc_info=True)
 
                     if cfg_changed:
@@ -688,7 +690,7 @@ class ModernBookSortApp(
                             self._refresh_mode_rule_bar()
                         if hasattr(self, "log_ai"):
                             self.log_ai(f"[Đồng bộ Web] Đã cập nhật cấu hình từ Web Dashboard: {self.active_mode.upper()} ({self.ai_engine})")
-            except Exception:
+            except (OSError, ValueError, TypeError, tk.TclError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:979)", __name__, exc_info=True)
 
         store = getattr(self, "store", None)
@@ -701,7 +703,7 @@ class ModernBookSortApp(
                     try:
                         cb.load_from_sqlite(os.path.join(core.BASE_DIR, "booksort_library.db"), base_dir=core.BASE_DIR)
                         cb.load_from_seed_manifest(os.path.join(core.BASE_DIR, "seed_covers", "manifest.json"), base_dir=core.BASE_DIR)
-                    except Exception:
+                    except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError):
                         _LOG.debug("Bỏ qua lỗi (%s:992)", __name__, exc_info=True)
                 threading.Thread(target=_reload_cb_web, daemon=True).start()
             if hasattr(self, "log_ai"):
@@ -777,7 +779,7 @@ class ModernBookSortApp(
         nav_wrap = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         nav_wrap.pack(fill="x", padx=12, pady=(2, 4))
         for group_idx, (group_label, group_items) in enumerate(nav_groups):
-            ctk.CTkLabel(nav_wrap, text=group_label, font=ctk.CTkFont("Segoe UI", 9, "bold"),
+            ctk.CTkLabel(nav_wrap, text=group_label, font=ctk.CTkFont(FONT_FAMILY, 10, "bold"),
                          text_color=C_MUTED).pack(anchor="w", padx=10, pady=(6 if group_idx else 0, 1))
             for key, label in group_items:
                 btn = ctk.CTkButton(
@@ -789,7 +791,7 @@ class ModernBookSortApp(
                 btn.pack(fill="x", pady=2)
                 self.nav_btns[key] = btn
 
-        ctk.CTkLabel(nav_wrap, text="MÀN HÌNH PHỤ", font=ctk.CTkFont("Segoe UI", 9, "bold"),
+        ctk.CTkLabel(nav_wrap, text="MÀN HÌNH PHỤ", font=ctk.CTkFont(FONT_FAMILY, 10, "bold"),
                      text_color=C_MUTED).pack(anchor="w", padx=10, pady=(8, 1))
         ctk.CTkButton(
             nav_wrap, text="Mở Dashboard", anchor="w", height=36, corner_radius=11,
@@ -802,8 +804,8 @@ class ModernBookSortApp(
         ctk.CTkButton(
             nav_wrap, text="Màn hình BGK", anchor="w", height=36, corner_radius=11,
             font=ctk.CTkFont("Segoe UI", 12, "bold"),
-            fg_color="#0F2A28", hover_color="#16413C", text_color="#7FF0D3",
-            border_width=1, border_color="#1E4A44",
+            fg_color=C_TEAL_SOFT, hover_color=C_TEAL_SOFT_H, text_color=C_TEAL_TEXT,
+            border_width=1, border_color=C_TEAL_BORDER,
             command=self._open_judge_view
         ).pack(fill="x", pady=(2, 3))
 
@@ -864,7 +866,7 @@ class ModernBookSortApp(
         mode_names = [self._mode_key_to_label[k] for k in _primary_mode_keys] or [m["name"] for m in core.MODES.values()]
         self.mode_menu = ctk.CTkOptionMenu(
             topbar, values=mode_names, width=290, height=34, corner_radius=10,
-            fg_color=C_SURFACE, button_color="#1E3050", button_hover_color=C_HOVER,
+            fg_color=C_SURFACE, button_color=C_BTN_SOFT, button_hover_color=C_BTN_SOFT_H,
             dropdown_fg_color=C_CARD, dropdown_hover_color=C_SURFACE,
             font=ctk.CTkFont("Segoe UI", 12), command=self._on_mode_changed
         )
@@ -904,7 +906,7 @@ class ModernBookSortApp(
         ref_brand.pack(side="left", padx=(16, 4), pady=10)
         ctk.CTkLabel(
             ref_brand, text="BookSort AI",
-            font=ctk.CTkFont("Georgia", 22, "bold"), text_color=C_TEXT,
+            font=ctk.CTkFont(FONT_FAMILY, 21, "bold"), text_color=C_TEXT,
         ).pack(side="left")
         # Pill Navigation giữa thanh tiêu đề
         ref_nav_bar = ctk.CTkFrame(
@@ -938,7 +940,7 @@ class ModernBookSortApp(
 
         self.ref_btn_conv = ctk.CTkButton(
             ref_right, text="Chạy băng tải", state="disabled", text_color_disabled=C_MUTED, height=36, width=112, corner_radius=10,
-            fg_color=C_SURFACE, hover_color=C_EMERALD_H, text_color="#06131E",
+            fg_color=C_SURFACE, hover_color=C_EMERALD_H, text_color=C_INK,
             font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self.toggle_conveyor,
         )
         self.ref_btn_conv.pack(side="right", padx=(8, 0))
@@ -958,7 +960,7 @@ class ModernBookSortApp(
         ctk.CTkButton(
             ref_right, text="Web", height=34, width=54, corner_radius=17,
             fg_color=C_SURFACE, hover_color=C_HOVER, text_color=C_INDIGO,
-            border_width=1, border_color="#1E3050",
+            border_width=1, border_color=C_BTN_SOFT,
             font=ctk.CTkFont("Segoe UI", 12, "bold"), command=self._open_dashboard,
         ).pack(side="right", padx=(8, 0))
         ctk.CTkLabel(ref_right, text="QUÉT · WEB", font=ctk.CTkFont("Segoe UI", 9, "bold"),
@@ -1006,7 +1008,7 @@ class ModernBookSortApp(
                 scans_dir=scans_dir,
                 on_close=lambda: setattr(self, "_stats_window", None),
             )
-        except Exception as exc:
+        except (ImportError, tk.TclError, OSError, ValueError, RuntimeError) as exc:
             _LOG.debug("Không mở được cửa sổ thống kê: %s", exc, exc_info=True)
 
     def _switch_page(self, key):
@@ -1017,7 +1019,7 @@ class ModernBookSortApp(
         self.page_title_lbl.configure(text=titles.get(key, "Vận hành"))
         for k, btn in self.nav_btns.items():
             if k == key:
-                btn.configure(fg_color="#12332F", text_color=C_INDIGO)
+                btn.configure(fg_color=C_TEAL_SEL, text_color=C_INDIGO)
             else:
                 btn.configure(fg_color="transparent", text_color=C_MUTED)
         if hasattr(self, "refined_nav_btns"):
@@ -1183,12 +1185,12 @@ class ModernBookSortApp(
         if hasattr(self, "mode_menu"):
             try:
                 self.mode_menu.set(lbl_sync)
-            except Exception:
+            except (tk.TclError, ValueError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:3478)", __name__, exc_info=True)
         if hasattr(self, "ref_mode_menu"):
             try:
                 self.ref_mode_menu.set(lbl_sync)
-            except Exception:
+            except (tk.TclError, ValueError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:3483)", __name__, exc_info=True)
         if hasattr(self, "_refresh_mode5_ui"):
             self._refresh_mode5_ui()
@@ -1245,7 +1247,7 @@ class ModernBookSortApp(
             self.tracking_active = False
             self._save_config()
             self.log_ai("[ROI] Đã lưu ảnh nền băng tải trống & bật chế độ Tách nền ΔLab.")
-        except Exception as exc:
+        except (OSError, ValueError, cv2.error, tk.TclError) as exc:
             messagebox.showerror("Chụp nền trống", str(exc))
 
     def _on_scan_zone_changed(self, val):
@@ -1334,7 +1336,7 @@ class ModernBookSortApp(
         if hasattr(self, "web_ui_mode_seg"):
             try:
                 self.web_ui_mode_seg.set("Đầy đủ (Số liệu)")
-            except Exception:
+            except (tk.TclError, ValueError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:3966)", __name__, exc_info=True)
         self._on_web_ui_mode_change("Đầy đủ (Số liệu)")
 
@@ -1395,7 +1397,7 @@ class ModernBookSortApp(
         label = "Đầy đủ (Số liệu)" if mode == "classic" else "Tinh gọn (Sang trọng)"
         try:
             self.log_ai(f"[Dashboard] Đã chuyển chế độ giao diện App & Web sang: {label}")
-        except Exception:
+        except (AttributeError, RuntimeError, ValueError):
             _LOG.debug("Bỏ qua lỗi (%s:4025)", __name__, exc_info=True)
 
     def _save_servo_limits(self):
@@ -1435,7 +1437,7 @@ class ModernBookSortApp(
         self.store.add(txt, code, src="user", mode_key=mk)
         try:
             ldb.get_db().upsert_learned(txt, code, source="user", mode_key=mk)
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi (%s:4515)", __name__, exc_info=True)
         self.manual_entry.delete(0, "end")
         self.log_ai(f"[Dạy mẫu] Đã dạy mẫu ({mk.upper()}): '{txt}' -> {code}")
@@ -1470,7 +1472,7 @@ class ModernBookSortApp(
         if hasattr(self, "_store_vision_cache") and tight is not None:
             try:
                 self._store_vision_cache(tight, code, clean_t, "Mẫu bìa đã nạp", 0.99, mode=mk)
-            except Exception:
+            except (ValueError, TypeError, cv2.error, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:4549)", __name__, exc_info=True)
         store = getattr(self, "store", None)
         if store is not None and hasattr(store, "add"):
@@ -1479,7 +1481,7 @@ class ModernBookSortApp(
         if target_db is None and os.environ.get("BOOKSORT_DISABLE_REAL_DB_LOG") != "1":
             try:
                 target_db = ldb.get_db()
-            except Exception:
+            except (sqlite3.Error, OSError, RuntimeError):
                 target_db = None
         if target_db is not None:
             try:
@@ -1495,7 +1497,7 @@ class ModernBookSortApp(
                     "total_copies": 1,
                     "available_copies": 1,
                 })
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:4574)", __name__, exc_info=True)
         if hasattr(self, "_retrain_ml") and getattr(self, "ml", None) is not None and getattr(self, "store", None) is not None:
             threading.Thread(target=self._retrain_ml, daemon=True).start()
@@ -1515,7 +1517,7 @@ class ModernBookSortApp(
         try:
             raw = np.fromfile(fp, dtype=np.uint8)
             im = cv2.imdecode(raw, cv2.IMREAD_COLOR)
-        except Exception:
+        except (OSError, ValueError, cv2.error):
             im = None
         if im is None or getattr(im, "size", 0) == 0:
             messagebox.showerror("Nạp mẫu bìa", "Không đọc được tệp ảnh đã chọn.")
@@ -1776,7 +1778,7 @@ class ModernBookSortApp(
                         tag = None
                         try:
                             tag = ldb.get_db().get_rfid_tag(uid)
-                        except Exception:
+                        except (sqlite3.Error, OSError, ValueError, RuntimeError):
                             tag = None
                         if isinstance(tag, dict) and tag.get("tag_type") == "borrower":
                             cnt = int(tag.get("active_loan_count") or 0)
@@ -1817,7 +1819,7 @@ class ModernBookSortApp(
                         except Exception:
                             _LOG.debug("Bỏ qua lỗi UI callback", exc_info=True)
                 elif kind == "badge":
-                    self.bin_badge.configure(text=payload[0], fg_color=payload[1], text_color="#FFFFFF")
+                    self.bin_badge.configure(text=payload[0], fg_color=payload[1], text_color=C_TEXT)
                 elif kind == "result":
                     if self._latest_result and payload["id"] <= self._latest_result["id"]:
                         continue  # Ignore a replay, including feedback already counted.
@@ -1938,7 +1940,7 @@ class ModernBookSortApp(
                 for tm in list(timers):
                     try:
                         tm.cancel()
-                    except Exception:
+                    except (RuntimeError, AttributeError):
                         _LOG.debug("Bỏ qua lỗi (%s:5151)", __name__, exc_info=True)
                 timers.clear()
         stats_win = getattr(self, "_stats_window", None)
@@ -1959,7 +1961,7 @@ class ModernBookSortApp(
         if cp is not None:
             try:
                 cp.shutdown(wait=False, cancel_futures=True)
-            except Exception:
+            except (RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:5165)", __name__, exc_info=True)
         du = getattr(self, "drive_uploader", None)
         if du is not None:
@@ -1969,18 +1971,18 @@ class ModernBookSortApp(
             if q is not None:
                 try:
                     q.put_nowait(None)
-                except Exception:
+                except (queue.Full, ValueError, RuntimeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:5180)", __name__, exc_info=True)
         self.close_camera()
         self.disconnect_serial()
         try:
             from booksort.web import server_app as dashboard_server
             dashboard_server.stop_dashboard_server()
-        except Exception:
+        except (ImportError, OSError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi (%s:5187)", __name__, exc_info=True)
         try:
             phone_cam.stop_phone_cam_servers()
-        except Exception:
+        except (OSError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi (%s:5191)", __name__, exc_info=True)
         # Tiếp tục xử lý sự kiện Tk trong lúc đợi lượt quét cuối ghi xong.
         def drain_workers():

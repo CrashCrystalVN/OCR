@@ -164,9 +164,12 @@ class LearnStore:
         for k, val in self.known.items():
             if not self._is_trusted_src(val):
                 continue
+            bcode = val.get("bin")
+            if not bcode:
+                continue
             rec_mode, ckey = self._split_storage_key(k, val)
             d = re.sub(r"\D", "", ckey)
-            by_d.setdefault(d, []).append((ckey, val["bin"], rec_mode))
+            by_d.setdefault(d, []).append((ckey, bcode, rec_mode))
         self._user_by_digits = by_d
 
     def _load(self):
@@ -179,7 +182,7 @@ class LearnStore:
             self._migrate_to_2servo()
         except FileNotFoundError:
             _LOG.debug("Bỏ qua lỗi (%s:1681)", __name__, exc_info=True)
-        except Exception as e:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError, KeyError) as e:
             try:
                 os.replace(self.path, self.path + ".bak")
             except OSError:
@@ -192,7 +195,7 @@ class LearnStore:
                     path=self.path,
                     err=e,
                 )
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:1696)", __name__, exc_info=True)
         self._last_mtime = self._read_mtime()
         self._rebuild_index()
@@ -230,10 +233,8 @@ class LearnStore:
 
     def _save(self):
         if len(self.known) > 200:
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"known": self.known}, f, ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp, self.path)
+            from booksort.core.io_utils import atomic_write_json
+            atomic_write_json(self.path, {"known": self.known}, separators=(",", ":"), ensure_ascii=False)
         else:
             atomic_save_json(self.path, {"known": self.known})
         self._last_mtime = self._read_mtime()
@@ -316,7 +317,9 @@ class LearnStore:
                     elif mk not in ("", "mode1", "mode4"):
                         continue
                 norm_src = "user" if rec_src in ("web", "web_verify") else rec_src
-                out.append((v["text"], v["bin"], norm_src))
+                if not v.get("bin"):
+                    continue
+                out.append((v.get("text", ""), v["bin"], norm_src))
             return out
 
     def lookup(self, text: str, mode_key: str = ""):
@@ -327,11 +330,11 @@ class LearnStore:
         with self.lock:
             if mk:
                 v_scoped = self.known.get(f"{mk}::{key}")
-                if self._is_trusted_src(v_scoped):
+                if self._is_trusted_src(v_scoped) and v_scoped.get("bin"):
                     return v_scoped["bin"], 1.0
             if mk in ("", "mode1", "mode4"):
                 v_legacy = self.known.get(key)
-                if self._is_trusted_src(v_legacy) and str(v_legacy.get("mode") or "") in ("", mk):
+                if self._is_trusted_src(v_legacy) and v_legacy.get("bin") and str(v_legacy.get("mode") or "") in ("", mk):
                     return v_legacy["bin"], 1.0
             digits = re.sub(r"\D", "", key)
             cands = self._user_by_digits.get(digits, ())
@@ -386,7 +389,7 @@ class MLClassifier:
             weights = [1.0 if src == "user" else AUTO_WEIGHT for _, _, src in samples]
             try:
                 model = self._pipeline().fit(texts, ys, clf__sample_weight=weights)
-            except Exception:
+            except (ValueError, TypeError, RuntimeError):
                 model = None
         with self.lock:
             self.model, self.n_user, self.n_auto = model, n_user, len(samples) - n_user
@@ -401,6 +404,6 @@ class MLClassifier:
             probs = model.predict_proba([normalize(text)])[0]
             i = int(probs.argmax())
             return str(model.classes_[i]), float(probs[i])
-        except Exception:
+        except (ValueError, TypeError, AttributeError, IndexError, RuntimeError):
             return None
 

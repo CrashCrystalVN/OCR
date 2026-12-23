@@ -38,7 +38,7 @@ def create_pages_blueprint(ctx, sa) -> Blueprint:
             cfg = sa._load_runtime_cfg(ctx.db.base_dir)
             raw_m = str(cfg.get("web_ui_mode") or "refined").strip().lower()
             mode = "classic" if raw_m == "classic" else "refined"
-        return render_template("index_classic.html" if mode == "classic" else "index.html")
+        return render_template("index.html", ui_mode=mode)
 
     @bp.route("/public")
     @bp.route("/user")

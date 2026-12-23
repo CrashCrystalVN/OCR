@@ -802,7 +802,13 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
             _LOG.debug("Bỏ qua lỗi (%s:ol_cover)", __name__, exc_info=True)
         return ""
 
-    has_vn_diacritics = bool(re.search(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", norm_t, flags=re.I))
+    has_vn_diacritics = bool(
+        re.search(
+            r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+            str(title or ""),
+            flags=re.I,
+        )
+    )
     if has_vn_diacritics:
         order = (_from_tiki, _from_google, _from_openlibrary)
     else:
@@ -962,7 +968,7 @@ def build_judge_live_payload(db: ldb.LibraryDB = None) -> dict:
     for s in scans:
         try:
             meta = json.loads(s.get("metadata_json") or "{}")
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             meta = {}
         if not isinstance(meta, dict):
             meta = {}
@@ -1092,7 +1098,7 @@ def build_dashboard_payload(db: ldb.LibraryDB = None) -> dict:
         has_local = bool(img_name and os.path.isfile(os.path.join(db.base_dir, "scans", img_name)))
         try:
             meta = json.loads(s.get("metadata_json") or "{}")
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             meta = {}
         if not isinstance(meta, dict):
             meta = {}
@@ -1377,7 +1383,7 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     def _release_request_db_connection(_exc):
         try:
             target_db.close_thread_connection()
-        except Exception as exc:  # noqa: BLE001
+        except (sqlite3.Error, OSError, AttributeError) as exc:
             _LOG.debug("Bỏ qua lỗi đóng kết nối DB thread (%s)", exc, exc_info=True)
 
     app.register_blueprint(create_telemetry_blueprint(target_db))

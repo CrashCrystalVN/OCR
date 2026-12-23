@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import re
+import sqlite3
 import threading
 import time
 from typing import Callable
@@ -37,7 +38,7 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
             from booksort.ocr import core as core
             if hasattr(core, "rapidocr_fallback_read"):
                 return core.rapidocr_fallback_read(im, mode_key="mode7")
-        except Exception:
+        except (ImportError, RuntimeError, ValueError, TypeError, OSError, AttributeError):
             _LOG.debug("Bỏ qua lỗi _local_ocr_cb", exc_info=True)
         return None
 
@@ -82,7 +83,7 @@ def _default_digitize(img_bgr, ocr_text: str = "") -> dict:
         _batch_dktq = str(_st.get("so_so_dktq") or "").strip()
         _batch_prefix = str(_st.get("dkcb_prefix") or "").strip()
         _batch_seq = max(1, int(_st.get("next_dkcb_seq") or 1))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, AttributeError, KeyError):
         _LOG.debug("Bỏ qua lỗi đọc InvoiceBatchManager", exc_info=True)
 
     return ld.digitize_book_image(
@@ -172,7 +173,7 @@ class BackgroundSlimsPool:
         try:
             self._pool.submit(_run)
             return True
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, OSError):
             with self._lock:
                 self._queued = max(0, self._queued - 1)
                 self._dropped += 1
@@ -189,13 +190,12 @@ class BackgroundSlimsPool:
         """Đẩy 1 lượt quét băng tải vào hàng đợi biên mục Full SLiMS chạy nền (non-blocking)."""
         if img_bgr is None or getattr(img_bgr, "size", 0) == 0:
             return False
+        img_copy = img_bgr.copy()
         with self._lock:
             if self._closed or (self._queued + self._in_flight) >= self.max_pending:
                 self._dropped += 1
                 return False
             self._queued += 1
-
-        img_copy = img_bgr.copy()
 
         def _worker():
             t0 = time.perf_counter()
@@ -243,7 +243,7 @@ class BackgroundSlimsPool:
                                     "UPDATE scans SET shelf_location = ? WHERE id = ?",
                                     (shelf_detail, int(db_scan_id)),
                                 )
-                        except Exception:
+                        except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                             _LOG.debug("Bỏ qua lỗi (%s:217)", __name__, exc_info=True)
 
                 with self._lock:
@@ -255,9 +255,9 @@ class BackgroundSlimsPool:
                 if on_done is not None:
                     try:
                         on_done(meta)
-                    except Exception:
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                         _LOG.debug("Bỏ qua lỗi (%s:230)", __name__, exc_info=True)
-            except Exception as exc:
+            except (sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
                 with self._lock:
                     self._failed += 1
                     self._last_error = str(exc)[:200]
@@ -268,7 +268,7 @@ class BackgroundSlimsPool:
         try:
             self._pool.submit(_worker)
             return True
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, OSError):
             with self._lock:
                 self._queued = max(0, self._queued - 1)
                 self._dropped += 1
@@ -279,7 +279,7 @@ class BackgroundSlimsPool:
             self._closed = True
         try:
             self._pool.shutdown(wait=wait, cancel_futures=not wait)
-        except Exception:
+        except (RuntimeError, OSError, TypeError):
             _LOG.debug("Bỏ qua lỗi (%s:252)", __name__, exc_info=True)
 
 

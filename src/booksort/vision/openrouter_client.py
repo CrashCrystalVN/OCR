@@ -679,7 +679,7 @@ def classify_image_with_openrouter_decision(
             "t_api_ms": ms,
             "raw_response": json.dumps(ans, ensure_ascii=False)[:400],
         }
-    except Exception as e:
+    except (requests.RequestException, OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         return {
             "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
             "confidence": 0.0, "via": "Decision Lỗi", "error": str(e),
@@ -871,7 +871,7 @@ def classify_image_with_openrouter(
                 "debug_code": "ERR_GEMINI_NET", "status": 0,
                 "crop": crop, "box": box, "t_api_ms": int((time.time() - t_call) * 1000), "raw_response": "",
             }
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             err_line = dbglog.log_debug_error("ERR_GEMINI_UNKNOWN", "Lỗi ngoại lệ khi gọi OpenRouter API", model=cur_model, err=e)
             return {
                 "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
@@ -889,7 +889,7 @@ def classify_image_with_openrouter(
         if status_code in (400, 404):
             try:
                 err_txt = str((resp.json() or {}).get("error", {}).get("message", "") or getattr(resp, "text", ""))
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
                 err_txt = str(getattr(resp, "text", "") or "")
             err_low = err_txt.lower()
             schema_unsupported = (
@@ -921,13 +921,13 @@ def classify_image_with_openrouter(
                         resp = sender(OPENROUTER_API_URL, headers=headers, json=fallback_payload, timeout=max(0.8, rem_t))
                         raw_status = getattr(resp, "status_code", 500)
                         status_code = int(raw_status) if raw_status is not None else 500
-                except Exception:
+                except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:1822)", __name__, exc_info=True)
 
         elapsed_ms = int((time.time() - t_call) * 1000)
         try:
             resp_json = resp.json()
-        except Exception:
+        except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
             resp_json = None
 
         if status_code >= 400:

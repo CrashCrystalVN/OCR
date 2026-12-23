@@ -46,7 +46,7 @@ class CloudVisionClient:
             else:
                 gv.prewarm_gemini_connection()
             return True
-        except Exception:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
             return False
 
     def classify(self, frame, **kwargs) -> dict:
@@ -99,7 +99,7 @@ class CloudVisionClient:
             out.setdefault("tier_hit", "T2_CLOUD")
             out["t2_ms"] = elapsed_ms
             return out
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             elapsed_ms = max(0, int(round((time.perf_counter() - t0) * 1000)))
             self.circuit_breaker.record_failure(str(e))
             return {

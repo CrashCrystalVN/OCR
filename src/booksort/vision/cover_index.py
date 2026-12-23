@@ -43,6 +43,8 @@ def _to_gray(img_bgr: np.ndarray) -> np.ndarray | None:
         return None
     if img_bgr.ndim == 2:
         return img_bgr
+    if img_bgr.ndim == 3 and img_bgr.shape[2] == 4:
+        return cv2.cvtColor(img_bgr, cv2.COLOR_BGRA2GRAY)
     return cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
 
 
@@ -63,6 +65,7 @@ class LocalCoverIndex:
         self._matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False) if hasattr(cv2, "BFMatcher") else None
         self._entries: list[dict[str, Any]] = []
         self._lock = threading.Lock()
+        self._orb_lock = threading.Lock()
 
     def __len__(self) -> int:
         with self._lock:
@@ -74,7 +77,8 @@ class LocalCoverIndex:
             return False
         g_small = _resize_max(gray)
         h_val = _dhash_64(g_small)
-        kp, des = self._orb.detectAndCompute(g_small, None)
+        with self._orb_lock:
+            kp, des = self._orb.detectAndCompute(g_small, None)
         if des is None or len(kp) < 8:
             return False
         entry = {
@@ -96,11 +100,15 @@ class LocalCoverIndex:
             return 0
         try:
             items = json.loads(mp.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             _LOG.debug("Không đọc được manifest cover_index", exc_info=True)
+            return 0
+        if not isinstance(items, list):
             return 0
         added = 0
         for it in items:
+            if not isinstance(it, dict):
+                continue
             rel_p = str(it.get("path") or "").strip()
             if not rel_p:
                 continue
@@ -110,7 +118,7 @@ class LocalCoverIndex:
             try:
                 raw = np.fromfile(str(p), dtype=np.uint8)
                 im = cv2.imdecode(raw, cv2.IMREAD_COLOR) if raw.size else None
-            except Exception:
+            except (OSError, cv2.error, ValueError, TypeError):
                 im = None
             if im is None:
                 continue
@@ -136,7 +144,8 @@ class LocalCoverIndex:
             return None
         g_small = _resize_max(gray)
         q_hash = _dhash_64(g_small)
-        q_kp, q_des = self._orb.detectAndCompute(g_small, None)
+        with self._orb_lock:
+            q_kp, q_des = self._orb.detectAndCompute(g_small, None)
         if q_des is None or len(q_kp) < 8:
             return None
         q_pts = np.float32([p.pt for p in q_kp])
@@ -160,7 +169,7 @@ class LocalCoverIndex:
         for e in cands:
             try:
                 matches = self._matcher.knnMatch(q_des, e["des"], k=2)
-            except Exception:
+            except (cv2.error, ValueError, TypeError):
                 continue
             good = []
             for pair in matches:

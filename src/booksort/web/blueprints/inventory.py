@@ -24,6 +24,13 @@ from flask import Blueprint, Response, jsonify, render_template, request, send_f
 _LOG = logging.getLogger(__name__)
 
 
+def _sanitize_log_text(val: object, limit: int = 160) -> str:
+    """Loại bỏ CR/LF và ký tự điều khiển trước khi ghi log để chống log injection."""
+    cleaned = str(val or "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", cleaned).strip()
+    return cleaned[:limit]
+
+
 def create_inventory_blueprint(ctx, sa) -> Blueprint:
     bp = Blueprint("booksort_inventory", __name__)
 
@@ -62,6 +69,8 @@ def create_inventory_blueprint(ctx, sa) -> Blueprint:
             decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
             if decoded is None or getattr(decoded, "size", 0) == 0:
                 return jsonify({"ok": False, "error": "Tệp ảnh bìa không hợp lệ"}), 400
+            if (decoded.shape[0] * decoded.shape[1]) > 20_000_000:
+                return jsonify({"ok": False, "error": "Ảnh bìa quá lớn (tối đa 20 MP)"}), 413
             ok_enc, jbuf = cv2.imencode(".jpg", decoded, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
             if not ok_enc:
                 return jsonify({"ok": False, "error": "Không mã hóa được ảnh bìa"}), 500
@@ -93,8 +102,10 @@ def create_inventory_blueprint(ctx, sa) -> Blueprint:
                 "total_copies": 1,
                 "available_copies": 1,
             })
-        except Exception as exc:
-            _LOG.warning("Không thể lưu bản ghi seed_cover cho '%s': %s", title, exc, exc_info=True)
+        except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
+            safe_title = _sanitize_log_text(title)
+            safe_err = _sanitize_log_text(exc)
+            _LOG.warning("Không thể lưu bản ghi seed_cover cho '%s': %s", safe_title, safe_err, exc_info=True)
             book_rec = None
         ctx.db.log_event(
             "INFO", "DB", "SEED_COVER_ADDED",

@@ -7,39 +7,62 @@
 <title>Thống kê Trạm Phân loại — BookSort AI</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b2545'/%3E%3Ctext x='16' y='23' font-size='19' font-weight='700' text-anchor='middle' fill='%232dd4bf'%3E%CE%A3%3C/text%3E%3C/svg%3E" />
 <style>
-  :root {
-    --navy-900: #08192e;
-    --navy-800: #0b2545;
-    --navy-700: #13315c;
-    --navy-600: #1d3f73;
-    --mint-500: #14b8a6;
-    --mint-400: #2dd4bf;
-    --mint-300: #5eead4;
-    --mint-soft: #e6fffb;
-    --bg: #f2f6fb;
-    --surface: #ffffff;
-    --surface-2: #f7fafc;
-    --line: #dbe4ef;
-    --text: #10233d;
-    --text-muted: #566b86;
-    --ok: #0f766e;
-    --warn: #b45309;
-    --danger: #b42318;
-    --info: #1d4ed8;
-    --radius: 14px;
-    --shadow: 0 1px 2px rgba(11, 37, 69, .06), 0 8px 24px rgba(11, 37, 69, .07);
-    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  {% include "_theme_tokens.css" %}
+  :root,
+  [data-theme="light"] {
+    --navy-900: var(--nm-navy-900);
+    --navy-800: var(--nm-navy-800);
+    --navy-700: var(--nm-navy-700);
+    --navy-600: var(--nm-navy-600);
+    --mint-500: var(--nm-mint-500);
+    --mint-400: var(--nm-mint-400);
+    --mint-300: var(--nm-mint-300);
+    --mint-soft: var(--nm-primary-soft);
+    --bg: var(--nm-bg);
+    --surface: var(--nm-surface);
+    --surface-2: var(--nm-surface-2);
+    --line: var(--nm-border);
+    --text: var(--nm-text);
+    --text-muted: var(--nm-muted);
+    --ok: var(--nm-green);
+    --warn: var(--nm-amber);
+    --danger: var(--nm-red);
+    --info: var(--nm-sky);
+    --bar-fill: var(--nm-navy-600);
+    --radius: var(--nm-radius);
+    --shadow: var(--nm-shadow-sm);
+    --font: var(--nm-font-sans);
+  }
+  [data-theme="dark"] {
+    --bg: var(--nm-bg);
+    --surface: var(--nm-surface);
+    --surface-2: var(--nm-surface-2);
+    --line: var(--nm-border);
+    --text: var(--nm-text);
+    --text-muted: var(--nm-muted);
+    --mint-soft: var(--nm-primary-soft);
+    --ok: var(--nm-green);
+    --warn: var(--nm-amber);
+    --danger: var(--nm-red);
+    --info: var(--nm-sky);
+    --bar-fill: var(--nm-primary);
+    --shadow: var(--nm-shadow-md);
   }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #06121f;
-      --surface: #0e2138;
-      --surface-2: #122a45;
-      --line: #21395a;
-      --text: #e8f1f8;
-      --text-muted: #9db2cc;
-      --mint-soft: #10322f;
-      --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 30px rgba(0, 0, 0, .45);
+    :root:not([data-theme="light"]) {
+      --bg: #081220;
+      --surface: #101e33;
+      --surface-2: #162640;
+      --line: #25395c;
+      --text: #edf3ff;
+      --text-muted: #93a7c7;
+      --mint-soft: rgba(45, 212, 191, 0.16);
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #fb7185;
+      --info: #38bdf8;
+      --bar-fill: #2dd4bf;
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
     }
   }
   * { box-sizing: border-box; }
@@ -52,7 +75,8 @@
     -webkit-font-smoothing: antialiased;
   }
   a { color: var(--navy-600); }
-  @media (prefers-color-scheme: dark) { a { color: var(--mint-300); } }
+  [data-theme="dark"] a { color: var(--mint-300); }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) a { color: var(--mint-300); } }
   .skip {
     position: absolute; left: -999px; top: 0; background: var(--navy-800); color: #fff;
     padding: 10px 16px; z-index: 50; border-radius: 0 0 10px 0;
@@ -64,7 +88,7 @@
     position: sticky; top: 0; z-index: 20;
     display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
     padding: 14px clamp(14px, 3vw, 28px);
-    background: linear-gradient(120deg, var(--navy-900), var(--navy-700) 55%, var(--mint-500));
+    background: linear-gradient(120deg, var(--navy-900), var(--navy-800) 60%, #115e59);
     color: #eaf6ff;
     box-shadow: var(--shadow);
   }
@@ -132,14 +156,12 @@
   .state { border-radius: var(--radius); padding: 10px 14px; font-size: 13.5px; margin-bottom: 16px; display: none; border: 1px solid; }
   .state.visible { display: block; }
   .state-loading { background: var(--surface-2); border-color: var(--line); color: var(--text-muted); }
-  .state-error { background: #fef3f2; border-color: #fecdca; color: var(--danger); }
+  .state-error { background: var(--nm-red-soft); border-color: var(--danger); color: var(--danger); }
   .state-empty { background: var(--surface-2); border-color: var(--line); color: var(--text-muted); }
-  @media (prefers-color-scheme: dark) {
-    .state-error { background: #2a1412; border-color: #5c2620; color: #ffb4ab; }
-  }
 
   /* KPI */
   .kpi-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); }
+  @media (min-width: 1024px) { .kpi-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
   .kpi {
     background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 14px 16px; box-shadow: var(--shadow);
@@ -157,16 +179,16 @@
   @media (min-width: 980px) { .charts-grid { grid-template-columns: 1.55fr 1fr; } }
   .chart-wrap { width: 100%; overflow-x: auto; }
   .timeline-svg { width: 100%; height: auto; min-width: 320px; display: block; }
-  .tl-bar { fill: var(--navy-600); }
-  .tl-bar:hover { fill: var(--mint-500); }
+  .tl-bar { fill: var(--bar-fill); }
+  .tl-bar:hover { fill: var(--mint-400); }
   .tl-axis { stroke: var(--line); stroke-width: 1; }
-  .tl-label { fill: var(--text-muted); font-size: 10px; }
-  .tl-value { fill: var(--text); font-size: 10px; font-weight: 700; }
+  .tl-label { fill: var(--text-muted); font-size: 11px; }
+  .tl-value { fill: var(--text); font-size: 11px; font-weight: 700; }
   .dist-list { display: flex; flex-direction: column; gap: 9px; }
   .dist-row { display: grid; grid-template-columns: minmax(0, 34%) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
   .dist-label { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .dist-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dist-code { display: block; font-size: 10.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dist-code { display: block; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dist-track { background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; height: 12px; overflow: hidden; }
   .dist-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--navy-600), var(--mint-500)); }
   .dist-count { font-size: 12.5px; font-weight: 800; color: var(--text); min-width: 40px; text-align: right; }
@@ -187,22 +209,21 @@
     width: 46px; height: 60px; border-radius: 8px; object-fit: cover; background: var(--surface-2);
     border: 1px solid var(--line); display: block;
   }
-  .thumb-empty { width: 46px; height: 60px; border-radius: 8px; border: 1px dashed var(--line); display: grid; place-items: center; color: var(--text-muted); font-size: 10px; text-align: center; }
+  .thumb-empty { width: 46px; height: 60px; border-radius: 8px; border: 1px dashed var(--line); display: grid; place-items: center; color: var(--text-muted); font-size: 11px; text-align: center; }
   .title-cell { max-width: 320px; }
   .title-main { font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .muted { color: var(--text-muted); }
   .mono { font-variant-numeric: tabular-nums; }
   .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; border: 1px solid transparent; white-space: nowrap; }
-  .badge-ok { background: #d1fae5; color: #065f46; }
-  .badge-pending { background: #fef3c7; color: #92400e; }
-  .badge-error { background: #fee4e2; color: #912018; }
-  .badge-unknown { background: #e5e7eb; color: #374151; }
+  .badge-ok { background: var(--nm-green-soft); color: var(--nm-green); }
+  .badge-pending { background: var(--nm-amber-soft); color: var(--nm-amber); }
+  .badge-error { background: var(--nm-red-soft); color: var(--nm-red); }
+  .badge-unknown { background: var(--surface-2); color: var(--text-muted); border-color: var(--line); }
   .badge-neutral { background: var(--surface-2); color: var(--text-muted); border-color: var(--line); }
   @media (prefers-color-scheme: dark) {
-    .badge-ok { background: #0f3d33; color: #6ee7d3; }
-    .badge-pending { background: #3d2f10; color: #fcd34d; }
-    .badge-error { background: #3d1714; color: #ffb4ab; }
-    .badge-unknown { background: #2a3442; color: #cbd5e1; }
+    :root:not([data-theme="light"]) .badge-ok { background: rgba(52, 211, 153, 0.16); color: #34d399; }
+    :root:not([data-theme="light"]) .badge-pending { background: rgba(251, 191, 36, 0.16); color: #fbbf24; }
+    :root:not([data-theme="light"]) .badge-error { background: rgba(251, 113, 133, 0.18); color: #fb7185; }
   }
 
   /* Pagination + downloads */
@@ -261,6 +282,7 @@
   </div>
   <div class="top-actions">
     <a class="btn btn-ghost" href="/admin" title="Quay lại Bảng điều khiển Quản trị">← Bảng điều khiển</a>
+    <button type="button" class="btn btn-ghost" id="btn-theme" aria-label="Đổi giao diện Sáng / Tối">Sáng / Tối</button>
     <button type="button" class="btn btn-ghost" id="btn-auto" aria-pressed="true">Tự động cập nhật: BẬT</button>
     <button type="button" class="btn btn-mint" id="btn-refresh">Làm mới</button>
   </div>
@@ -884,6 +906,27 @@
     this.textContent = "Tự động cập nhật: " + (autoRefresh ? "BẬT" : "TẮT");
     schedule();
   });
+
+  (function initTheme() {
+    try {
+      var saved = localStorage.getItem("booksort_theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+      }
+    } catch (_e) {}
+    var tb = el("btn-theme");
+    if (tb) {
+      tb.addEventListener("click", function () {
+        var cur = document.documentElement.getAttribute("data-theme");
+        if (!cur) {
+          cur = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+        }
+        var next = cur === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try { localStorage.setItem("booksort_theme", next); } catch (_e) {}
+      });
+    }
+  })();
 
   function userBusy() {
     var a = document.activeElement;

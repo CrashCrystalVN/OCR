@@ -6,10 +6,12 @@ Trả về đúng các camera đang hoạt động được (đọc được khu
 từ Windows DirectShow (qua pygrabber) để người dùng chọn trực tiếp mà không phải đoán chỉ số cam.
 """
 
+import http.client
 import json
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 
 import cv2
@@ -22,7 +24,7 @@ def _silence_opencv_logs():
     try:
         if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
             cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
-    except Exception:
+    except (AttributeError, RuntimeError, TypeError, ValueError, cv2.error):
         _LOG.debug("Bỏ qua lỗi (%s:23)", __name__, exc_info=True)
 
 
@@ -52,15 +54,17 @@ def probe_phone_cam_stream(health_url: str = "http://127.0.0.1:8444/health", tim
             stream_url = info.get("stream_url") or "http://127.0.0.1:8444/video"
             w = int(data.get("width") or 0)
             h = int(data.get("height") or 0)
-            state_txt = f"{w}x{h}" if (w and h and data.get("connected")) else "Chờ điện thoại"
+            connected = bool(data.get("connected"))
+            state_txt = f"{w}x{h}" if (w and h and connected) else "Chờ điện thoại"
             return {
                 "index": stream_url,
                 "name": f"Phone Cam ({state_txt})",
                 "label": f"Phone Cam: {stream_url}",
                 "width": w,
                 "height": h,
+                "connected": connected,
             }
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
         _LOG.debug("Bỏ qua lỗi (%s:61)", __name__, exc_info=True)
     try:
         req = urllib.request.Request(health_url, headers={"Accept": "application/json"})
@@ -73,15 +77,17 @@ def probe_phone_cam_stream(health_url: str = "http://127.0.0.1:8444/health", tim
             stream_url = health_url.rsplit("/", 1)[0] + "/video"
             w = int(data.get("width") or 0)
             h = int(data.get("height") or 0)
-            state_txt = f"{w}x{h}" if (w and h and data.get("connected")) else "Chờ điện thoại"
+            connected = bool(data.get("connected"))
+            state_txt = f"{w}x{h}" if (w and h and connected) else "Chờ điện thoại"
             return {
                 "index": stream_url,
                 "name": f"Phone Cam ({state_txt})",
                 "label": f"Phone Cam: {stream_url}",
                 "width": w,
                 "height": h,
+                "connected": connected,
             }
-    except Exception:
+    except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError, TypeError, KeyError, UnicodeDecodeError):
         return None
 
 
@@ -123,20 +129,20 @@ def list_directshow_devices() -> list:
         comtypes_mod = comtypes
         comtypes.CoInitialize()
         com_inited = True
-    except Exception:
+    except (ImportError, OSError, RuntimeError, AttributeError):
         _LOG.debug("Bỏ qua lỗi (%s:124)", __name__, exc_info=True)
 
     try:
         from pygrabber.dshow_graph import FilterGraph
         names = FilterGraph().get_input_devices() or []
         return [(i, str(n).strip()) for i, n in enumerate(names)]
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
         return []
     finally:
         if com_inited and comtypes_mod is not None:
             try:
                 comtypes_mod.CoUninitialize()
-            except Exception:
+            except (OSError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:137)", __name__, exc_info=True)
 
 
@@ -197,7 +203,7 @@ def detect_available_cameras(
                 try:
                     if cap is not None:
                         cap.release()
-                except Exception:
+                except (cv2.error, OSError, RuntimeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:198)", __name__, exc_info=True)
                 cap = cv2.VideoCapture(idx)
             if cap is not None and cap.isOpened():
@@ -216,13 +222,13 @@ def detect_available_cameras(
                         "width": int(w),
                         "height": int(h),
                     })
-        except Exception:
+        except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:217)", __name__, exc_info=True)
         finally:
             if cap is not None:
                 try:
                     cap.release()
-                except Exception:
+                except (cv2.error, OSError, RuntimeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:223)", __name__, exc_info=True)
 
     if list_devices_fn is None and video_capture_fn is None:

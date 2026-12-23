@@ -13,6 +13,8 @@ Mọi lỗi đều được chuẩn hóa theo mã `[ERR_HW_*]` hoặc `[ERR_AI_*
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
+import sqlite3
 import threading
 
 import cv2
@@ -161,7 +163,7 @@ def get_debug_logger(log_path: str = None) -> logging.Logger:
                 fmt = logging.Formatter("%(asctime)s | %(levelname)-7s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
                 handler.setFormatter(fmt)
                 logger.addHandler(handler)
-            except Exception:
+            except OSError:
                 _LOG.debug("Bỏ qua lỗi (%s:162)", __name__, exc_info=True)
         if log_path is None:
             _LOGGER = logger
@@ -191,22 +193,29 @@ def image_quality_metrics(bgr_img) -> dict:
             "brightness": round(brightness, 1),
             "hint": ", ".join(hints) if hints else "ổn định",
         }
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return {"w": 0, "h": 0, "blur_var": 0.0, "brightness": 0.0, "hint": "lỗi đo ảnh"}
+
+
+def _sanitize_log_fragment(val: object) -> str:
+    txt = str(val or "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", txt).strip()
 
 
 def format_debug_error(code: str, message: str, **context) -> str:
     """Tạo dòng báo lỗi chuẩn hóa: `[ERR_CODE] message | k1=v1, k2=v2`."""
+    safe_code = _sanitize_log_fragment(code)
+    safe_msg = _sanitize_log_fragment(message)
     ctx_parts = []
     for k, v in context.items():
         if v is None or v == "":
             continue
-        sval = str(v).replace("\n", " ").strip()
+        sval = _sanitize_log_fragment(v)
         if len(sval) > 120:
             sval = sval[:117] + "..."
-        ctx_parts.append(f"{k}={sval}")
+        ctx_parts.append(f"{_sanitize_log_fragment(k)}={sval}")
     ctx_str = (" | " + ", ".join(ctx_parts)) if ctx_parts else ""
-    return f"[{code}] {message}{ctx_str}"
+    return f"[{safe_code}] {safe_msg}{ctx_str}"
 
 
 def log_debug_error(code: str, message: str, level: str = "ERROR", **context) -> str:
@@ -230,7 +239,7 @@ def _persist_to_db_event(level: str, category: str, code: str, message: str, det
     try:
         from booksort.library import db as ldb
         ldb.get_db().log_event(level, category, code, message, details)
-    except Exception:
+    except (ImportError, OSError, sqlite3.Error, ValueError, TypeError, RuntimeError):
         _LOG.debug("Bỏ qua lỗi (%s:231)", __name__, exc_info=True)
 
 

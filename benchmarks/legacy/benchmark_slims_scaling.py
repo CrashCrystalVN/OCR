@@ -61,7 +61,7 @@ def get_openrouter_usage(or_key: str) -> tuple[float, float]:
         if r.status_code == 200:
             d = (r.json() or {}).get("data") or {}
             return float(d.get("total_usage") or 0.0), float(d.get("total_credits") or 0.0)
-    except Exception:
+    except (requests.RequestException, ValueError, TypeError, KeyError):
         _LOG.debug("Bỏ qua lỗi (%s:62)", __name__, exc_info=True)
     return 0.0, 0.0
 
@@ -82,7 +82,7 @@ def _dl_cached_img(url: str, fname: str):
             return None
         cv2.imwrite(p, im)
         return im
-    except Exception:
+    except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
         return None
 
 
@@ -202,7 +202,7 @@ def _fetch_openlibrary_pool(rng: random.Random, target_count: int = 35) -> list[
                             "url": f"https://covers.openlibrary.org/b/id/{cid}-L.jpg",
                             "cid": str(cid),
                         })
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:203)", __name__, exc_info=True)
     rng.shuffle(raw_cands)
     out: list[dict] = []
@@ -223,7 +223,7 @@ def _fetch_openlibrary_pool(rng: random.Random, target_count: int = 35) -> list[
                     if ed_pubs:
                         it["expected_publishers"] = ed_pubs + [p for p in it["expected_publishers"] if p not in ed_pubs]
                         it["expected_publisher"] = ed_pubs[0]
-            except Exception:
+            except (requests.RequestException, ValueError, TypeError, KeyError):
                 _LOG.debug("Bỏ qua lỗi (%s:224)", __name__, exc_info=True)
         it["img"] = im
         out.append(it)
@@ -281,7 +281,7 @@ def _fetch_google_books_vn_pool(rng: random.Random, gb_key: str, target_count: i
                             "fallback_url": thumb.replace("http://", "https://"),
                             "vid": vid,
                         })
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:282)", __name__, exc_info=True)
     rng.shuffle(raw_cands)
     out: list[dict] = []
@@ -407,7 +407,7 @@ def run_one_book(book: dict, cfg: dict, gb_key: str, cache_obj: blookup.BookMeta
             category=info.get("category") or "",
         )
         info["resolved_shelf"] = loc.get("label") or ""
-    except Exception as exc:
+    except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, KeyError, cv2.error) as exc:
         err = str(exc)
 
     ms = int((time.perf_counter() - t0) * 1000)
@@ -561,7 +561,7 @@ def evaluate_batch(
     try:
         import shutil
         shutil.rmtree(tmp_cache_dir, ignore_errors=True)
-    except Exception:
+    except OSError:
         _LOG.debug("Bỏ qua lỗi (%s:562)", __name__, exc_info=True)
     return summary
 

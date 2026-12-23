@@ -143,9 +143,6 @@ def _safe_float(val, default=0.0):
         return default
 
 
-_parse_dkcb_code = parse_dkcb_code
-
-
 def _expand_dkcb_range_str(first_code: str, range_str: str, max_items: int = 2000) -> list[str]:
     """Khôi phục các mã ĐKCB từ chuỗi Mã Đoạn cũ (vd '(00001-00003)' hoặc '(GK00001-GK00005)')."""
     return expand_dkcb_range(range_str, first_code=first_code, max_items=max_items)
@@ -158,6 +155,6 @@ def _extract_slims_dict(raw) -> dict:
         try:
             obj = json.loads(raw)
             return dict(obj) if isinstance(obj, dict) else {}
-        except Exception:
+        except (json.JSONDecodeError, ValueError, TypeError):
             return {}
     return {}

@@ -242,7 +242,15 @@ class LibraryDB(
             try:
                 conn.execute("SELECT 1")
                 return conn
-            except Exception:
+            except (sqlite3.Error, AttributeError):
+                old_conn = conn
+                self._local.conn = None
+                try:
+                    old_conn.close()
+                except (sqlite3.Error, OSError, AttributeError):
+                    pass
+                with self._lock:
+                    self._conns = [c for c in self._conns if c is not old_conn]
                 conn = None
         conn = self._new_connection()
         self._local.conn = conn
@@ -257,7 +265,7 @@ class LibraryDB(
         if conn is not None:
             try:
                 conn.close()
-            except (OSError, ValueError, RuntimeError, AttributeError):
+            except (sqlite3.Error, OSError, ValueError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi đóng kết nối thread", exc_info=True)
             with self._lock:
                 self._conns = [c for c in self._conns if c is not conn]
@@ -268,7 +276,7 @@ class LibraryDB(
             for c in self._conns:
                 try:
                     c.close()
-                except (OSError, ValueError, RuntimeError, AttributeError):
+                except (sqlite3.Error, OSError, ValueError, RuntimeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:311)", __name__, exc_info=True)
             self._conns.clear()
             self._local.conn = None
@@ -284,22 +292,23 @@ class LibraryDB(
                 stack = []
                 self._local.tx_stack = stack
             frame = {"pending_inventory_mirror": False, "pending_dkcb_sync": None}
+            sp_name = f"library_nested_{len(stack)}"
             if nested:
-                conn.execute("SAVEPOINT library_nested")
+                conn.execute(f"SAVEPOINT {sp_name}")
             elif immediate:
                 conn.execute("BEGIN IMMEDIATE")
             stack.append(frame)
             try:
                 yield conn
                 if nested:
-                    conn.execute("RELEASE library_nested")
+                    conn.execute(f"RELEASE {sp_name}")
                 else:
                     conn.commit()
             except BaseException:
                 stack.pop()
                 if nested and conn.in_transaction:
-                    conn.execute("ROLLBACK TO library_nested")
-                    conn.execute("RELEASE library_nested")
+                    conn.execute(f"ROLLBACK TO {sp_name}")
+                    conn.execute(f"RELEASE {sp_name}")
                 else:
                     conn.rollback()
                 raise
@@ -741,11 +750,13 @@ class LibraryDB(
         dest_path = os.path.join(target_dir, fname)
         with self._lock:
             src = self._new_connection()
-            dst = sqlite3.connect(dest_path)
+            dst = None
             try:
+                dst = sqlite3.connect(dest_path)
                 src.backup(dst)
             finally:
-                dst.close()
+                if dst is not None:
+                    dst.close()
                 src.close()
         size = os.path.getsize(dest_path)
         self.log_event("INFO", "DB", "DB_BACKUP_OK", f"Đã sao lưu nóng cơ sở dữ liệu: {fname}", {"size_bytes": size})
@@ -794,6 +805,6 @@ def close_shared_db():
         try:
             conn = db._connect()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-        except Exception:
+        except (sqlite3.Error, OSError):
             _LOG.debug("Bỏ qua lỗi (%s:2237)", __name__, exc_info=True)
         db.close()

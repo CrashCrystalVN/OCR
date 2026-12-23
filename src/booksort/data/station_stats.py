@@ -143,7 +143,12 @@ def _parse_bound(value, is_end):
         if is_end:
             return f"{y:04d}-{mo:02d}-{d:02d} 23:59:59"
         return f"{y:04d}-{mo:02d}-{d:02d} 00:00:00"
-    return f"{y:04d}-{mo:02d}-{d:02d} {int(hh):02d}:{int(mm):02d}:{int(ss or 0):02d}"
+    h_i, m_i, s_i = int(hh), int(mm), int(ss or 0)
+    try:
+        datetime.datetime(y, mo, d, h_i, m_i, s_i)
+    except ValueError as exc:
+        raise ValueError(f"Thời gian không hợp lệ: {value!r}") from exc
+    return f"{y:04d}-{mo:02d}-{d:02d} {h_i:02d}:{m_i:02d}:{s_i:02d}"
 
 
 def _parse_dt(value):
@@ -268,16 +273,25 @@ def _meta_bool(meta, key):
     return None
 
 
+_SUBJECT_CANON_PATTERNS = tuple(
+    (
+        canon,
+        _norm(canon),
+        tuple(re.compile(rf"(^|\s){re.escape(key)}(\s|$)") for key in keys),
+    )
+    for canon, keys in _SUBJECT_CANON
+)
+
+
 def _subject_from_value(value):
     n = _norm(value)
     if not n:
         return None
-    for canon, keys in _SUBJECT_CANON:
-        canon_norm = _norm(canon)
+    for canon, canon_norm, patterns in _SUBJECT_CANON_PATTERNS:
         if n == canon_norm:
             return canon
-        for key in keys:
-            if re.search(rf"(^|\s){re.escape(key)}(\s|$)", n):
+        for pat in patterns:
+            if pat.search(n):
                 return canon
     return None
 

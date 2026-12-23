@@ -94,8 +94,8 @@ def create_catalog_blueprint(ctx, sa) -> Blueprint:
                 grade=request.args.get("grade", ""),
                 default_bin=request.args.get("bin", ""),
                 ppdvn_only=request.args.get("ppdvn", "") in ("1", "true"),
-                page=sa._safe_int(request.args.get("page"), 1),
-                per_page=sa._safe_int(request.args.get("per_page"), 25),
+                page=max(1, sa._safe_int(request.args.get("page"), 1)),
+                per_page=max(1, min(200, sa._safe_int(request.args.get("per_page"), 25))),
             )
         )
 

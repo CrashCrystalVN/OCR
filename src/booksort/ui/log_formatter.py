@@ -51,10 +51,14 @@ def _friendly_bin_name(bin_code: str, bins_dict: dict = None) -> tuple[str, str,
     return "[TRỐNG]", "b_sys", "Bỏ qua"
 
 
+from booksort.ui.theme import (
+    C_AMBER, C_AMBER_H, C_AMBER_SOFT, C_EMERALD, C_EMERALD_SOFT, C_SKY, C_SKY_SOFT,
+)
+
 _LOG_PILL_STYLE = {
-    "b_1r": ("#0E2740", "#7DD3FC", "#38BDF8"),
-    "b_2r": ("#2A2211", "#FDE047", "#FBBF24"),
-    "b_pass": ("#0D2E26", "#6EE7B7", "#34D399"),
+    "b_1r": (C_SKY_SOFT, "#7DD3FC", C_SKY),
+    "b_2r": (C_AMBER_SOFT, "#FDE047", C_AMBER),
+    "b_pass": (C_EMERALD_SOFT, "#6EE7B7", C_EMERALD),
     "b_rej": ("#331722", "#FDA4AF", "#FB7185"),
     "b_err": ("#3A1220", "#FDA4AF", "#F43F5E"),
     "b_warn": ("#2A2211", "#FCD34D", "#F59E0B"),

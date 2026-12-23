@@ -825,7 +825,7 @@ class CatalogRepoMixin:
                         "2R": f"Kệ Ngăn 2 — Lớp {c2}",
                         "PASS": f"Kệ Ngăn 3 — Lớp {c3}",
                     }
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:1204)", __name__, exc_info=True)
         with self.transaction() as conn:
             book_rows = [dict(r) for r in conn.execute("SELECT * FROM books ORDER BY updated_at DESC, id DESC").fetchall()]
@@ -890,7 +890,7 @@ class CatalogRepoMixin:
                 continue
             try:
                 m = json.loads(s.get("metadata_json") or "{}")
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 m = {}
             if m.get("is_book") is False:
                 continue

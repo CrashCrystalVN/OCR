@@ -103,7 +103,7 @@ class ServoCalibratorApp:
             try:
                 with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                     cfg.update(json.load(f))
-            except Exception:
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi (%s:101)", __name__, exc_info=True)
         return cfg
 
@@ -120,7 +120,7 @@ class ServoCalibratorApp:
             from booksort.vision import gemini_vision as gv
             self.config = gv.save_app_config(CONFIG_FILE, updates)
             return True
-        except Exception as e:
+        except (OSError, ValueError, TypeError, RuntimeError, tk.TclError, ImportError) as e:
             self.log(f"Lỗi lưu config.json: {e}")
             return False
 
@@ -533,14 +533,20 @@ class ServoCalibratorApp:
         self.send_cmd(f"SERVO{servo_id}_SET:{ang}")
 
     def _test_sweep_cycle(self, servo_id, close_ang, open_ang, live_var):
+        def _run_on_ui(fn):
+            try:
+                self.root.after(0, fn)
+            except (RuntimeError, tk.TclError, AttributeError):
+                pass
+
         def _worker():
-            self.log(f"Bắt đầu test chu trình Servo {servo_id}: Mở {open_ang}° -> Giữ 1.2s -> Đóng {close_ang}°")
+            _run_on_ui(lambda: self.log(f"Bắt đầu test chu trình Servo {servo_id}: Mở {open_ang}° -> Giữ 1.2s -> Đóng {close_ang}°"))
             # 1. Mở ra góc gạt
-            self._apply_target_angle(servo_id, open_ang, live_var)
+            _run_on_ui(lambda: self._apply_target_angle(servo_id, open_ang, live_var))
             time.sleep(1.2)
             # 2. Đóng về góc nghỉ
-            self._apply_target_angle(servo_id, close_ang, live_var)
-            self.log(f"[OK] Đã hoàn thành test chu trình Servo {servo_id}")
+            _run_on_ui(lambda: self._apply_target_angle(servo_id, close_ang, live_var))
+            _run_on_ui(lambda: self.log(f"[OK] Đã hoàn thành test chu trình Servo {servo_id}"))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -614,6 +620,8 @@ class ServoCalibratorApp:
         if not port:
             self.log("Chưa chọn cổng COM!")
             return
+        if self.ser is not None:
+            self.disconnect_serial()
         try:
             ser = serial.Serial()
             ser.port = port
@@ -623,12 +631,13 @@ class ServoCalibratorApp:
             ser.dtr = False
             ser.rts = False
             ser.open()
-        except Exception as e:
+        except (serial.SerialException, OSError, ValueError, RuntimeError) as e:
             self.log(f"Không mở được {port}: {e}")
             return
 
         ser.reset_input_buffer()
-        self.ser = ser
+        with self.ser_lock:
+            self.ser = ser
         self.btn_connect.configure(text="Ngắt", style="Danger.TButton")
         self.lbl_hw_status.configure(text=f"Đã kết nối: {port}", fg="#34d399")
         self.log(f"Đã kết nối {port} @ {BAUD_RATE}")
@@ -662,7 +671,7 @@ class ServoCalibratorApp:
                 ser.flush()
                 self.log(f"-> Gửi: '{cmd}'")
                 return True
-            except Exception as e:
+            except (serial.SerialException, OSError, ValueError, RuntimeError) as e:
                 self.log(f"Lỗi gửi lệnh '{cmd}': {e}")
                 return False
 
@@ -676,7 +685,7 @@ class ServoCalibratorApp:
                 try:
                     ser.write((encode_serial_cmd("PING") + "\n").encode("utf-8"))
                     ser.flush()
-                except Exception:
+                except (serial.SerialException, OSError, ValueError, RuntimeError):
                     break
 
     def _serial_reader_thread(self, ser):
@@ -684,13 +693,16 @@ class ServoCalibratorApp:
         while self.ser is ser:
             try:
                 chunk = ser.read(ser.in_waiting or 1)
-            except Exception as e:
+            except (serial.SerialException, OSError, ValueError, RuntimeError, AttributeError) as e:
                 if self.ser is ser:
                     self.serial_q.put(("err", f"Mất kết nối: {e}"))
                 break
             if not chunk:
                 continue
             buf += chunk
+            if len(buf) > 8192:
+                buf = b""
+                continue
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 text = line.decode("utf-8", errors="ignore").strip()
@@ -748,7 +760,7 @@ class ServoCalibratorApp:
                             self.s1_open_angle.set(lims[1])
                             self.s2_close_angle.set(lims[2])
                             self.s2_open_angle.set(lims[3])
-            except Exception:
+            except (ValueError, TypeError, IndexError, tk.TclError):
                 _LOG.debug("Bỏ qua lỗi (%s:732)", __name__, exc_info=True)
 
     def log(self, msg: str):

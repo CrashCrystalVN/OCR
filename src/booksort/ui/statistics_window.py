@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover - môi trường không có Pillow
 
 from booksort.ui.theme import (
     C_AMBER, C_BG, C_BORDER, C_CARD, C_EMERALD, C_HOVER, C_INDIGO, C_INDIGO_H,
-    C_INK, C_MUTED, C_ROSE, C_SKY, C_SURFACE, C_TEXT,
+    C_INK, C_MUTED, C_ROSE, C_SKY, C_SURFACE, C_TEAL_SEL, C_TEXT,
 )
 
 __all__ = ["StatisticsWindow", "open_statistics_window"]
@@ -283,7 +283,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             screen_w, screen_h = 1280, 720
         try:
             scale = float(self._get_window_scaling())
-        except Exception:
+        except (tk.TclError, ValueError, TypeError, AttributeError):
             scale = 1.0
         if scale <= 0:
             scale = 1.0
@@ -580,7 +580,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             style.configure("Stats.Treeview.Heading", background=C_SURFACE, foreground=C_MUTED,
                             font=("Segoe UI", 10, "bold"), relief="flat")
             style.map("Stats.Treeview",
-                      background=[("selected", "#12332F")],
+                      background=[("selected", C_TEAL_SEL)],
                       foreground=[("selected", C_INDIGO)])
         except tk.TclError:
             pass
@@ -806,7 +806,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             )
             try:
                 self.tree.insert("", "end", iid=iid, values=values)
-            except Exception:
+            except tk.TclError:
                 self.tree.insert("", "end", values=values)
             self._rows_by_iid[iid] = row
 
@@ -859,7 +859,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         for x, y in points:
             polygon += [x, y]
         polygon += [points[-1][0], base]
-        canvas.create_polygon(polygon, fill="#12332F", outline="")
+        canvas.create_polygon(polygon, fill=C_TEAL_SEL, outline="")
         for index in range(len(points) - 1):
             canvas.create_line(points[index][0], points[index][1],
                                points[index + 1][0], points[index + 1][1],
@@ -869,11 +869,11 @@ class StatisticsWindow(ctk.CTkToplevel):
         for index in sorted({0, count // 2, count - 1}):
             x, _y = points[index]
             canvas.create_text(x, base + 10, text=str(items[index][0]), fill=C_MUTED,
-                               font=("Segoe UI", -10), anchor="n")
+                               font=("Segoe UI", -11), anchor="n")
         canvas.create_text(pad_l - 6, pad_t, text=str(vmax), fill=C_MUTED,
-                           font=("Segoe UI", -10), anchor="e")
+                           font=("Segoe UI", -11), anchor="e")
         canvas.create_text(pad_l - 6, base, text="0", fill=C_MUTED,
-                           font=("Segoe UI", -10), anchor="e")
+                           font=("Segoe UI", -11), anchor="e")
 
     def _draw_dist(self, key):
         canvas = self._dist_canvases.get(key)
@@ -909,14 +909,14 @@ class StatisticsWindow(ctk.CTkToplevel):
         for index, (label, value) in enumerate(items):
             y = index * row_h + row_h / 2
             canvas.create_text(4, y, text=label, fill=C_TEXT,
-                               font=("Segoe UI", -10), anchor="w")
+                               font=("Segoe UI", -11), anchor="w")
             canvas.create_rectangle(label_w, y - 5, label_w + bar_max, y + 5,
                                     fill=C_SURFACE, outline="")
             canvas.create_rectangle(label_w, y - 5,
                                     label_w + max(2, bar_max * value / vmax), y + 5,
                                     fill=C_INDIGO, outline="")
             canvas.create_text(width - 4, y, text=str(value), fill=C_MUTED,
-                               font=("Segoe UI", -10), anchor="e")
+                               font=("Segoe UI", -11), anchor="e")
 
     # --------------------------------------------------------------- Lịch sử/ảnh
     def _on_row_select(self, _event=None):
@@ -976,7 +976,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             cimage = ctk.CTkImage(light_image=image, dark_image=image, size=image.size)
             self._cover_image = cimage
             self.cover_lbl.configure(image=cimage, text="")
-        except Exception:
+        except (OSError, ValueError, TypeError, tk.TclError, RuntimeError):
             self._cover_image = None
             self.cover_lbl.configure(image=None, text="Không đọc được ảnh bìa",
                                      text_color=C_ROSE)

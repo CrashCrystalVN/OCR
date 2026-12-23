@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import json
+import sqlite3
 import tempfile
 import uuid
 import os
@@ -48,7 +49,7 @@ def _rotated_log_is_synced(path):
             abs(float(row["mtime"] or 0.0) - mtime) < 1e-6
             and int(row["size"] or 0) == size
         )
-    except Exception:
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError, KeyError, AttributeError):
         return False
 
 
@@ -162,7 +163,7 @@ def _archive_uids_recorded(uids):
                     ).fetchall()
                     for row in rows:
                         found.add(row[0])
-    except Exception:
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError, AttributeError):
         return False
     return all(uid in found for uid in unique)
 
@@ -416,7 +417,7 @@ class ScanLoggingMixin:
             from booksort.web import server_app as dashboard_server
             url = dashboard_server.ensure_dashboard_running(open_browser=True)
             self.log_ai(f"[Dashboard] Đã mở Live Dashboard tại {url}")
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as e:
             self.log_ai(f"[CẢNH BÁO] Không mở được Dashboard: {e}")
 
     def _open_judge_view(self):
@@ -427,25 +428,30 @@ class ScanLoggingMixin:
             try:
                 from booksort.data import firebase_sync as _fbs
                 _fbs.schedule_judge_live_push()
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:40)", __name__, exc_info=True)
             judge_url = f"{url}/judge"
             webbrowser.open(judge_url)
             self.log_ai(f"[Dashboard] Đã mở Màn hình Ban Giám Khảo (chỉ xem) tại {judge_url}")
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as e:
             self.log_ai(f"[CẢNH BÁO] Không mở được Màn hình BGK: {e}")
 
     def _io_worker(self):
         """Luồng ghi đĩa & SQLite nền giúp _ai_worker không bị nghẽn bởi JPEG/CSV/DB I/O."""
         while True:
             item = self._io_q.get()
-            if item is None:
-                break
-            scan, crop, cover_phash = item
             try:
+                if item is None:
+                    break
+                scan, crop, cover_phash = item
                 self._write_scan_log_sync(scan, crop, cover_phash)
-            except Exception:
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, csv.Error, cv2.error):
                 _LOG.exception("Không ghi được lượt quét vào nhật ký")
+            finally:
+                try:
+                    self._io_q.task_done()
+                except ValueError:
+                    pass
 
     def _append_scan_log(self, scan: dict, crop=None):
         _scan_identity(scan)
@@ -476,6 +482,11 @@ class ScanLoggingMixin:
         try:
             scan_id = _scan_identity(scan)
             img_rel = _save_scan_image(scan_id, crop)
+            raw_conf = scan.get("conf", 0.0)
+            raw_t_ocr = scan.get("t_ocr")
+            raw_t_cmd = scan.get("t_cmd")
+            t_ocr_val = raw_t_ocr if raw_t_ocr is not None else (raw_t_cmd if raw_t_cmd is not None else 0)
+            t_cmd_val = raw_t_cmd if raw_t_cmd is not None else (raw_t_ocr if raw_t_ocr is not None else 0)
             row = {
                 "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "event": "scan",
@@ -484,12 +495,12 @@ class ScanLoggingMixin:
                 "bin": scan.get("bin", ""),
                 "via": scan.get("via", ""),
                 "ai_note": scan.get("note", ""),
-                "ocr_conf": round(float(scan.get("conf", 0.0)), 3),
+                "ocr_conf": round(float(raw_conf or 0.0), 3),
                 "ocr_frames": 1,
                 "ocr_agree": 1.0,
-                "t_ocr_ms": int(scan.get("t_ocr", scan.get("t_cmd", 0))),
-                "t_cls_ms": int(scan.get("t_cmd_send_ms", 0)),
-                "t_cmd_ms": int(scan.get("t_cmd", scan.get("t_ocr", 0))),
+                "t_ocr_ms": int(t_ocr_val or 0),
+                "t_cls_ms": int(scan.get("t_cmd_send_ms") or 0),
+                "t_cmd_ms": int(t_cmd_val or 0),
                 "ocr_bad": 0,
                 "image": img_rel,
                 "mode_key": scan.get("mode_key") or getattr(self, "active_mode", "mode1"),
@@ -572,7 +583,7 @@ class ScanLoggingMixin:
                                 ocr_text=row["ocr_text"],
                                 on_done=_on_bg_done,
                             )
-                    except Exception:
+                    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
                         _LOG.debug("Bỏ qua lỗi (%s:161)", __name__, exc_info=True)
                 du = getattr(self, "drive_uploader", None)
                 if du is not None:
@@ -580,12 +591,12 @@ class ScanLoggingMixin:
                 try:
                     from booksort.data import firebase_sync as _fbs
                     _fbs.schedule_judge_live_push(ldb.get_db())
-                except Exception:
+                except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:169)", __name__, exc_info=True)
-            except Exception as e:
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 try:
                     core.dbglog.log_debug_error("ERR_SCAN_DB_WRITE", "Ghi lượt quét vào SQLite thất bại", level="WARNING", err=e)
-                except Exception:
+                except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:174)", __name__, exc_info=True)
             # Ghi CSV sau SQLite, độc lập để lỗi bên này không ảnh hưởng bên kia.
             try:
@@ -615,10 +626,10 @@ class ScanLoggingMixin:
                             del recent[next(iter(recent))]
             except (OSError, csv.Error, UnicodeError, ValueError):
                 _LOG.warning("Không ghi được CSV (SQLite đã được thử ghi trước đó)", exc_info=True)
-        except Exception as e:
+        except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, csv.Error, cv2.error) as e:
             try:
                 core.dbglog.log_debug_error("ERR_SCAN_LOG_WRITE", "Ghi nhật ký quét CSV/ảnh thất bại", level="WARNING", err=e)
-            except Exception:
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:179)", __name__, exc_info=True)
 
     def label_last(self, truth_code, scan=None):
@@ -645,7 +656,7 @@ class ScanLoggingMixin:
                 if sync_fb:
                     try:
                         ldb.get_db().upsert_learned(text, code, source="user", mode_key=mode)
-                    except Exception as exc:
+                    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                         self.log_ai(f"Không lưu được nhãn cho lượt {scan['id']}: {exc}")
                         return False
                 self.store.add(text, code, src="user", mode_key=mode)
@@ -653,7 +664,7 @@ class ScanLoggingMixin:
                 if sync_fb:
                     try:
                         ldb.get_db().retract_user_pattern(text, previous, mode)
-                    except Exception as exc:
+                    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                         self.log_ai(f"Không thể thu hồi nhãn của lượt {scan['id']}: {exc}")
                         return False
                 self.store.retract_user_pattern(text, previous, mode)
@@ -671,7 +682,7 @@ class ScanLoggingMixin:
                         tight = crop
                     if tight is not None:
                         cb.add_cover(tight, text, conf=0.98)
-                except Exception:
+                except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     _LOG.warning("Không lưu được bìa cho lượt %s", scan["id"], exc_info=True)
             threading.Thread(target=self._retrain_ml, daemon=True).start()
         with self.stats_lock:
@@ -752,7 +763,7 @@ class ScanLoggingMixin:
             self.inventory.reset()
             try:
                 ldb.get_db().reset_inventory()
-            except Exception:
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:273)", __name__, exc_info=True)
             self._refresh_inventory()
 

@@ -54,8 +54,8 @@ class InventoryManager:
                             for s in self.SUBJECTS:
                                 if isinstance(d.get(s), dict):
                                     for g in self.GRADES:
-                                        new_data[s][g] = int(d[s].get(g, 0) or 0)
-                except Exception:
+                                        new_data[s][g] = max(0, int(d[s].get(g, 0) or 0))
+                except (OSError, json.JSONDecodeError, ValueError, TypeError):
                     _LOG.debug("Bỏ qua lỗi (%s:689)", __name__, exc_info=True)
             self.data = new_data
             self._last_mtime = self._read_mtime()
@@ -133,6 +133,6 @@ class InventoryManager:
                         writer.writerow([s, c10, c11, c12, c_other, tot])
                     writer.writerow(["TỔNG CỘNG", "", "", "", "", grand_total])
             return True
-        except Exception:
+        except (OSError, csv.Error, ValueError, TypeError):
             return False
 

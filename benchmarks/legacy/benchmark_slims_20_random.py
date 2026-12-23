@@ -97,7 +97,7 @@ def gather_20_random_books(seed: int = 20261208) -> list[dict]:
                     if nm and thumb.startswith("http") and "cache" in thumb:
                         # lấy ảnh kích thước lớn hơn một chút nếu có thể
                         tiki_pool.append({"source": "Tiki", "expected_title": nm, "url": thumb})
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:98)", __name__, exc_info=True)
     rng.shuffle(tiki_pool)
     seen_titles = set()
@@ -117,7 +117,8 @@ def gather_20_random_books(seed: int = 20261208) -> list[dict]:
     manifest_p = os.path.join(BASE_DIR, "seed_covers", "manifest.json")
     hts_pool = []
     if os.path.isfile(manifest_p):
-        raw = json.load(open(manifest_p, "r", encoding="utf-8"))
+        with open(manifest_p, "r", encoding="utf-8") as mf:
+            raw = json.load(mf)
         for entry in (raw if isinstance(raw, list) else (raw.get("items") or [] if isinstance(raw, dict) else [])):
             if not isinstance(entry, dict):
                 continue
@@ -158,7 +159,7 @@ def gather_20_random_books(seed: int = 20261208) -> list[dict]:
                             "expected_title": tit,
                             "url": f"https://covers.openlibrary.org/b/id/{cid}-L.jpg",
                         })
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:159)", __name__, exc_info=True)
     rng.shuffle(ol_pool)
     ol_added = 0

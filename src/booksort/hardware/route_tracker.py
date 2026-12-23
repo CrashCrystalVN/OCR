@@ -2,6 +2,7 @@
 """Theo dõi trạng thái chờ xác nhận từ ESP32 cho Mode 4 (tồn kho) và Mode 6 (chỉ tiêu lớp)."""
 
 import logging
+import sqlite3
 import threading
 import time
 import uuid
@@ -9,6 +10,7 @@ import uuid
 from booksort.library import db as ldb
 
 _LOG = logging.getLogger(__name__)
+_TRACKER_INIT_LOCK = threading.Lock()
 
 DEFAULT_FIFO_TIMEOUT1_MS = 30000
 DEFAULT_FIFO_TIMEOUT2_MS = 35000
@@ -211,25 +213,29 @@ def get_route_tracker(app) -> RouteTracker:
     tracker = d.get("_route_tracker")
     if isinstance(tracker, RouteTracker):
         return tracker
-    tracker = RouteTracker(ttl_s=resolve_app_route_ttl_s(app))
-    old_lock = d.get("_quota_lock")
-    if isinstance(old_lock, type(threading.RLock())):
-        tracker.lock = old_lock
-    old_qp = d.get("_quota_pending")
-    if isinstance(old_qp, dict):
-        tracker.quota_pending = old_qp
-    old_ip = d.get("_inventory_pending")
-    if isinstance(old_ip, dict):
-        tracker.inventory_pending = old_ip
-    old_fail = d.get("_last_op_fail_at")
-    if isinstance(old_fail, dict):
-        tracker.last_op_fail_at = old_fail
-    d["_route_tracker"] = tracker
-    d["_quota_lock"] = tracker.lock
-    d["_quota_pending"] = tracker.quota_pending
-    d["_inventory_pending"] = tracker.inventory_pending
-    d["_last_op_fail_at"] = tracker.last_op_fail_at
-    return tracker
+    with _TRACKER_INIT_LOCK:
+        tracker = d.get("_route_tracker")
+        if isinstance(tracker, RouteTracker):
+            return tracker
+        tracker = RouteTracker(ttl_s=resolve_app_route_ttl_s(app))
+        old_lock = d.get("_quota_lock")
+        if isinstance(old_lock, type(threading.RLock())):
+            tracker.lock = old_lock
+        old_qp = d.get("_quota_pending")
+        if isinstance(old_qp, dict):
+            tracker.quota_pending = old_qp
+        old_ip = d.get("_inventory_pending")
+        if isinstance(old_ip, dict):
+            tracker.inventory_pending = old_ip
+        old_fail = d.get("_last_op_fail_at")
+        if isinstance(old_fail, dict):
+            tracker.last_op_fail_at = old_fail
+        d["_route_tracker"] = tracker
+        d["_quota_lock"] = tracker.lock
+        d["_quota_pending"] = tracker.quota_pending
+        d["_inventory_pending"] = tracker.inventory_pending
+        d["_last_op_fail_at"] = tracker.last_op_fail_at
+        return tracker
 
 
 def _emit_route_log(app, msg: str):
@@ -289,7 +295,7 @@ def commit_mode4_inventory(app, subj: str, gr: str):
     if sync_on:
         try:
             ldb.get_db().set_inventory(subj, gr, delta=1)
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:commit_mode4_inventory)", __name__, exc_info=True)
     ui_q = getattr(app, "ui_q", None)
     if ui_q is not None:

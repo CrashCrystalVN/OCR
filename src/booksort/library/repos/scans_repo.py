@@ -99,7 +99,7 @@ class ScansRepoMixin:
         if isinstance(raw_meta, str):
             try:
                 meta_obj = json.loads(raw_meta) if raw_meta.strip() else {}
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 meta_obj = {}
         elif isinstance(raw_meta, dict):
             meta_obj = dict(raw_meta)
@@ -261,7 +261,7 @@ class ScansRepoMixin:
             item = dict(row)
             try:
                 item["metadata"] = json.loads(item.get("metadata_json") or "{}")
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 item["metadata"] = {}
             linked_book = None
             if item.get("book_id"):
@@ -342,7 +342,7 @@ class ScansRepoMixin:
                     old_meta = json.loads(row["metadata_json"] or "{}")
                     if not isinstance(old_meta, dict):
                         old_meta = {}
-                except Exception:
+                except (json.JSONDecodeError, ValueError, TypeError):
                     old_meta = {}
                 final_meta = dict(metadata or {})
                 # Làm giàu hồ sơ không được xóa liên kết lưu trữ ảnh/cờ kiểm duyệt đã có
@@ -557,7 +557,7 @@ class ScansRepoMixin:
                 continue
             try:
                 m = json.loads(r.get("metadata_json") or "{}")
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 m = {}
             if m.get("is_book") is False:
                 skipped += 1
@@ -576,7 +576,7 @@ class ScansRepoMixin:
                     imported += 1
                 else:
                     merged += 1
-            except Exception as exc:
+            except (sqlite3.Error, ValueError, TypeError, OSError, RuntimeError) as exc:
                 _LOG.warning("Không thể nhập lượt quét #%s sang books: %s", r.get("id"), exc, exc_info=True)
                 skipped += 1
         return {"created_titles": imported, "merged_copies": merged, "skipped": skipped}

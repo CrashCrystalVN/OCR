@@ -51,10 +51,12 @@ the closest observable proxy.  They are documented so the consumer can reason
 about accuracy.
 """
 
+import collections
 import hashlib
 import logging
 import os
 import queue
+import sqlite3
 import threading
 import time
 
@@ -249,7 +251,8 @@ class EventBus:
         self._worker = None
         self._dropped = 0
         self._seen = {}
-        self._seen_order = []
+        self._seen_order = collections.deque()
+        self._closing = False
         self._connected = False
         self._motion_state = None
         self._motion_last_emit = None
@@ -354,12 +357,14 @@ class EventBus:
         self._seen[key] = True
         self._seen_order.append(key)
         if len(self._seen_order) > _SEEN_ROUTE_LIMIT:
-            old = self._seen_order.pop(0)
+            old = self._seen_order.popleft()
             self._seen.pop(old, None)
         return True
 
     def _ensure_worker(self):
         with self._lock:
+            if self._closing:
+                return
             if self._worker is not None and self._worker.is_alive():
                 return
             self._worker = threading.Thread(
@@ -374,7 +379,7 @@ class EventBus:
                 if event is None:
                     return
                 self._deliver(event)
-            except Exception:
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
                 _LOG.debug("station_events: lỗi gửi sự kiện", exc_info=True)
             finally:
                 self._queue.task_done()
@@ -385,12 +390,12 @@ class EventBus:
         if self._sink is not None:
             try:
                 self._sink(code, details)
-            except Exception:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
                 _LOG.debug("station_events: lỗi sink", exc_info=True)
         persist = self._persist or _persist_event
         try:
             persist(code, details)
-        except Exception:
+        except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             _LOG.debug("station_events: không ghi được sự kiện %s", code, exc_info=True)
 
     # -- lifecycle / introspection ---------------------------------------
@@ -411,15 +416,23 @@ class EventBus:
             return self._dropped
 
     def close(self, timeout=1.0):
-        worker = self._worker
+        with self._lock:
+            self._closing = True
+            worker = self._worker
+            self._worker = None
         if worker is None:
             return
-        try:
-            self._queue.put_nowait(None)
-        except queue.Full:
-            pass
+        for _ in range(4):
+            try:
+                self._queue.put_nowait(None)
+                break
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                    self._queue.task_done()
+                except queue.Empty:
+                    pass
         worker.join(timeout)
-        self._worker = None
 
 
 _default_bus = EventBus()

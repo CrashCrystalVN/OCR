@@ -82,7 +82,7 @@ def atomic_save_json(path: str, data: dict) -> bool:
     try:
         from booksort.core.io_utils import atomic_write_json
         return atomic_write_json(path, data, indent=2, ensure_ascii=False)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError):
         _LOG.warning("Không ghi được JSON: %s", path, exc_info=True)
         return False
 
@@ -1053,7 +1053,7 @@ def assess_non_book_offline(zone_bgr, roi_box=None) -> dict:
         if roi_box is None and fg_ratio < 0.04 and skin_ratio < 0.10:
             return {**base, "status": "EMPTY", "high_conf": True, "reason": "Băng tải trống (Offline CV)"}
         return {**base, "status": "BOOK_LIKE", "high_conf": False, "reason": ""}
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return empty_res
 
 
@@ -1075,7 +1075,7 @@ def _sort_ocr_reading_order(res_list, min_conf: float = OCR_MIN_WORD_CONF):
     for idx, entry in enumerate(res_list or []):
         try:
             box, txt, conf = entry
-        except Exception:
+        except (ValueError, TypeError, IndexError):
             continue
         c = float(conf)
         t = str(txt or "").strip()
@@ -1276,7 +1276,7 @@ def prewarm_local_llm(model: str = DEFAULT_LOCAL_LLM_MODEL, ollama_url: str = DE
             with _LOCAL_LLM_LOCK:
                 _LOCAL_LLM_COOLDOWN_UNTIL = 0.0
         return ok
-    except Exception:
+    except (requests.RequestException, OSError, ValueError, TypeError, RuntimeError, AttributeError):
         if post_fn is None:
             with _LOCAL_LLM_LOCK:
                 _LOCAL_LLM_COOLDOWN_UNTIL = time.monotonic() + 45.0
@@ -1435,7 +1435,7 @@ def classify_with_local_llm(
             return None
         reason = str(obj.get("reason") or "Phân loại ngữ nghĩa cục bộ").strip()[:80]
         return bcode, reason
-    except Exception:
+    except (requests.RequestException, OSError, ValueError, TypeError, RuntimeError, AttributeError, json.JSONDecodeError):
         if post_fn is None:
             with _LOCAL_LLM_LOCK:
                 _LOCAL_LLM_COOLDOWN_UNTIL = time.monotonic() + 45.0
@@ -1527,7 +1527,7 @@ def _probe_grade_badge(reader, img_bgr, res_list, deadline: float, fast_only: bo
                                     return m2.group(1)
                     if non_thpt:
                         break
-        except Exception:
+        except (cv2.error, ValueError, TypeError, RuntimeError, IndexError, AttributeError, OSError):
             _LOG.debug("Bỏ qua lỗi (%s:3481)", __name__, exc_info=True)
 
     if fast_only:
@@ -1547,7 +1547,7 @@ def _probe_grade_badge(reader, img_bgr, res_list, deadline: float, fast_only: bo
             if (x1 - x0) * (y1 - y0) < 400.0:
                 continue
             alpha_boxes.append((x0, y0, x1, y1, y1 - y0))
-        except Exception:
+        except (ValueError, TypeError, IndexError):
             continue
     if not alpha_boxes:
         return None
@@ -1580,7 +1580,7 @@ def _probe_grade_badge(reader, img_bgr, res_list, deadline: float, fast_only: bo
                         m = re.search(r"(?<!\d)(10|11|12)(?!\d)", t_dig)
                         if m and float(entry[2]) >= 0.30:
                             return m.group(1)
-            except Exception:
+            except (cv2.error, ValueError, TypeError, RuntimeError, IndexError, AttributeError, OSError):
                 _LOG.debug("Bỏ qua lỗi (%s:3534)", __name__, exc_info=True)
         for cand_im in (rg_norm, p_up, gray_enh):
             if time.perf_counter() >= deadline:
@@ -2125,7 +2125,7 @@ def rapidocr_fallback_read(
             try:
                 from rapidocr_onnxruntime import RapidOCR
                 _RAPID_OCR_ENGINE = RapidOCR(use_cls=False, intra_op_num_threads=2, inter_op_num_threads=1)
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 _RAPID_OCR_UNAVAILABLE = True
                 return None
         eng = _RAPID_OCR_ENGINE
@@ -2188,7 +2188,7 @@ def rapidocr_fallback_read(
             if alpha_w < 2 and float(hit.get("conf", 0.0)) < 0.70:
                 return None
         return hit
-    except Exception:
+    except (cv2.error, OSError, RuntimeError, ValueError, TypeError, AttributeError, IndexError):
         return None
 
 

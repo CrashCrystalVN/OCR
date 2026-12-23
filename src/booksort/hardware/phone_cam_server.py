@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -53,21 +54,20 @@ def get_lan_ips() -> list:
     """Liệt kê các địa chỉ IPv4 LAN khả dụng của máy PC để điện thoại kết nối qua Wi-Fi."""
     ips = []
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.2)
-        s.connect(("8.8.8.8", 80))
-        primary = s.getsockname()[0]
-        s.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.2)
+            s.connect(("8.8.8.8", 80))
+            primary = s.getsockname()[0]
         if primary and not primary.startswith("127."):
             ips.append(primary)
-    except Exception:
+    except OSError:
         _LOG.debug("Bỏ qua lỗi (%s:60)", __name__, exc_info=True)
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
             if ip and not ip.startswith("127.") and ip not in ips:
                 ips.append(ip)
-    except Exception:
+    except OSError:
         _LOG.debug("Bỏ qua lỗi (%s:67)", __name__, exc_info=True)
     return ips or ["127.0.0.1"]
 
@@ -89,7 +89,7 @@ def ensure_self_signed_cert(
             now_utc = datetime.datetime.now(datetime.timezone.utc)
             if cert_obj.not_valid_after_utc > now_utc + datetime.timedelta(days=7):
                 return cert_path, key_path
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:89)", __name__, exc_info=True)
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -106,7 +106,7 @@ def ensure_self_signed_cert(
     for raw_ip in (lan_ips if lan_ips is not None else get_lan_ips()):
         try:
             san_entries.append(x509.IPAddress(ipaddress.ip_address(str(raw_ip).strip())))
-        except Exception:
+        except ValueError:
             _LOG.debug("Bỏ qua lỗi (%s:106)", __name__, exc_info=True)
 
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -872,11 +872,11 @@ def stop_phone_cam_servers():
             if srv is not None:
                 try:
                     srv.shutdown()
-                except Exception:
+                except (OSError, RuntimeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:793)", __name__, exc_info=True)
                 try:
                     srv.server_close()
-                except Exception:
+                except (OSError, RuntimeError, AttributeError):
                     _LOG.debug("Bỏ qua lỗi (%s:797)", __name__, exc_info=True)
 
 
@@ -1012,7 +1012,7 @@ def setup_adb_usb_tunnel(
     if not adb_exe and auto_download:
         try:
             adb_exe = download_official_adb()
-        except Exception as e:
+        except (OSError, ValueError, zipfile.BadZipFile, urllib.error.URLError, RuntimeError) as e:
             return {
                 "ok": False,
                 "error": f"Không tìm thấy và không tải được ADB: {e}",
@@ -1040,7 +1040,7 @@ def setup_adb_usb_tunnel(
     runner = run_fn or _default_run
     try:
         r_dev = runner([adb_exe, "devices"])
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         return {"ok": False, "error": f"Lỗi chạy ADB: {e}", "adb_path": adb_exe}
 
     devices = parse_adb_devices(getattr(r_dev, "stdout", ""))

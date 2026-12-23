@@ -7,6 +7,7 @@ import logging
 import os
 import queue
 import re
+import sqlite3
 import threading
 import time
 import tkinter as tk
@@ -473,7 +474,7 @@ class HardwarePanelMixin:
             from booksort.web import server_app as dashboard_server
             url = dashboard_server.ensure_dashboard_running(open_browser=False)
             webbrowser.open(f"{url}/#loans")
-        except Exception:
+        except (ImportError, OSError, RuntimeError, ValueError):
             webbrowser.open("http://127.0.0.1:8080/#loans")
 
     def _open_rfid_manager_popup(self):
@@ -578,7 +579,7 @@ class HardwarePanelMixin:
                 )
                 status_lbl.configure(text=f"Đã lưu thẻ học sinh [{u}] — {bname}!", text_color=C_EMERALD)
                 _refresh_list()
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError) as exc:
                 status_lbl.configure(text=f"Lỗi lưu thẻ: {exc}", text_color=C_ROSE)
 
         def _delete_tag():

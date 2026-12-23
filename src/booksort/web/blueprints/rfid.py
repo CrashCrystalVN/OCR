@@ -45,7 +45,7 @@ def create_rfid_blueprint(ctx, sa) -> Blueprint:
                 uid = str(d.get("uid") or "").strip().upper()
                 tag = _enrich_rfid_tag(ctx.db.get_rfid_tag(uid)) if uid else None
                 return jsonify({"ok": True, "event_id": int(row["id"]), "uid": uid, "ts": row["created_at"], "tag": tag})
-        except Exception as exc:
+        except (sqlite3.Error, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError) as exc:
             _LOG.warning("Lỗi đọc sự kiện RFID mới nhất: %s", exc, exc_info=True)
         return jsonify({"ok": True, "event_id": 0, "uid": "", "ts": "", "tag": None})
 

@@ -196,7 +196,7 @@ def _capture_worker(app):
             if not cancel.wait(max(0.0, deadline - time.monotonic())):
                 try:
                     capture()
-                except Exception:
+                except (RuntimeError, OSError, ValueError, TypeError, cv2.error, AttributeError, KeyError):
                     _LOG.exception("Lỗi chụp ảnh")
                     if from_esp and not cancel.is_set():
                         app.send_cmd("CANCEL")
@@ -258,7 +258,7 @@ class ClassificationPipelineMixin:
                         n_seed = cb.load_from_seed_manifest(os.path.join(core.BASE_DIR, "seed_covers", "manifest.json"), base_dir=core.BASE_DIR)
                         if (n_cb + n_seed) > 0 and not getattr(self, "_closing", False):
                             self.log_ai(f"[Local AI] Đã nạp {n_cb} mẫu lịch sử + {n_seed} bìa SGK chuẩn vào Bộ nhớ Thị giác")
-                    except Exception:
+                    except (OSError, ValueError, TypeError, RuntimeError, AttributeError, KeyError):
                         _LOG.debug("Bỏ qua lỗi (%s:60)", __name__, exc_info=True)
                 threading.Thread(target=_load_cb_bg, daemon=True).start()
             if getattr(self, "enable_local_llm", False) and os.environ.get("BOOKSORT_DISABLE_LOCAL_LLM") != "1":
@@ -268,7 +268,7 @@ class ClassificationPipelineMixin:
                         if hasattr(core, "prewarm_local_llm") and core.prewarm_local_llm(model=m_name):
                             if not getattr(self, "_closing", False):
                                 self.log_ai(f"[Local AI] Đã kết nối mô hình ngữ nghĩa cục bộ {m_name}")
-                    except Exception:
+                    except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
                         _LOG.debug("Bỏ qua lỗi (%s:70)", __name__, exc_info=True)
                 threading.Thread(target=_prewarm_llm_bg, daemon=True).start()
         if self.gemini_api_key:
@@ -334,7 +334,7 @@ class ClassificationPipelineMixin:
                 self.gpu_active = torch.cuda.is_available()
                 if self.gpu_active:
                     torch.backends.cudnn.benchmark = True
-            except Exception:
+            except (ImportError, OSError, RuntimeError, AttributeError):
                 self.gpu_active = False
             self.log_ai(f"Đang nạp EasyOCR ({'GPU CUDA' if self.gpu_active else 'CPU'})...")
             self.ui_q.put(("ocr_device", ("EasyOCR · Đang nạp mô hình", C_AMBER)))
@@ -343,13 +343,13 @@ class ClassificationPipelineMixin:
             try:
                 _warm = np.zeros((128, 128, 3), dtype=np.uint8)
                 self.reader.readtext(_warm, detail=0, paragraph=False, canvas_size=448)
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, OSError, cv2.error, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:155)", __name__, exc_info=True)
             try:
                 _cnn = getattr(self, "cover_cnn", None)
                 if _cnn is not None and hasattr(_cnn, "warmup"):
                     _cnn.warmup()
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, OSError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:161)", __name__, exc_info=True)
             self.models_ready.set()
             eng = "GPU CUDA" if self.gpu_active else "CPU"
@@ -364,7 +364,7 @@ class ClassificationPipelineMixin:
                 self.ui_q.put(("ai_pill", (f"AI: Sẵn sàng ({eng})", C_EMERALD)))
             self.ui_q.put(("ocr_device", (f"EasyOCR · {eng} · Trọng số {weights}", C_EMERALD)))
             self.log_ai(f"[OK] EasyOCR sẵn sàng ({eng})")
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as e:
             self.ui_q.put(("ocr_device", ("EasyOCR · Nạp lỗi, xem nhật ký AI", C_AMBER)))
             self.log_ai(f"[CẢNH BÁO] Lỗi nạp EasyOCR: {e}")
         finally:
@@ -400,7 +400,7 @@ class ClassificationPipelineMixin:
                 roi = cv2.resize(roi, (320, max(16, int(round(h * sc)))), interpolation=cv2.INTER_AREA)
             gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY) if roi.ndim == 3 else roi
             return float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        except Exception:
+        except (cv2.error, ValueError, TypeError, AttributeError):
             return 0.0
 
     def _capture_sharpest_frame_with_ts(self, max_frames: int = 3, step_wait_s: float = 0.035):
@@ -495,7 +495,7 @@ class ClassificationPipelineMixin:
                         return None
                 finally:
                     _pop_job_ctx(_p_entry)
-            except Exception:
+            except (cv2.error, ValueError, TypeError, RuntimeError, AttributeError, KeyError):
                 _LOG.debug("Bỏ qua lỗi (%s:317)", __name__, exc_info=True)
         ref_ts = float(captured_at) if float(captured_at or 0.0) > 0.0 else time.monotonic()
         if getattr(self, "cam_run", False) and frame_ts > 0.0 and max(0.0, ref_ts - frame_ts) > STALE_FRAME_SEC:
@@ -585,7 +585,7 @@ class ClassificationPipelineMixin:
         try:
             fut = pool.submit(_call_cloud)
             return (fut, mode_k, rules_snap, t_sub, full_snap)
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, OSError):
             return None
 
     def _enqueue_trigger(self, t_trig: float = None, from_esp: bool = False):
@@ -673,7 +673,7 @@ class ClassificationPipelineMixin:
                         self.ui_q.put(("badge", ("Ảnh chụp không hợp lệ, kiểm tra camera", C_ROSE)))
                         return
                     resume = True
-                except Exception:
+                except (RuntimeError, OSError, ValueError, TypeError, cv2.error, AttributeError, KeyError):
                     _LOG.exception("Lỗi chụp ảnh")
                     if valid():
                         self._ui_conv_off()
@@ -686,7 +686,7 @@ class ClassificationPipelineMixin:
                             if resume and valid():
                                 try:
                                     resume_failed = self.send_cmd("CONV_ON") is False
-                                except Exception:
+                                except (RuntimeError, OSError, ValueError, TypeError, AttributeError):
                                     _LOG.exception("Lỗi gửi lệnh chạy lại")
                                     resume_failed = True
                     finally:
@@ -705,7 +705,7 @@ class ClassificationPipelineMixin:
                     else:
                         frame, fid = self._get_frame()
                         fts = float(getattr(self, "latest_frame_ts", 0.0) or 0.0)
-                except Exception:
+                except (RuntimeError, OSError, ValueError, TypeError, cv2.error, AttributeError, KeyError):
                     _LOG.exception("Lỗi chụp ảnh")
                     if from_esp and valid():
                         self._ui_conv_off()
@@ -819,7 +819,7 @@ class ClassificationPipelineMixin:
                         pre_captured_at=pre_captured_at,
                         trigger_ts=trigger_ts,
                     )
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError, TypeError, cv2.error, AttributeError, KeyError, LookupError) as e:
                 self.log_ai(f"Lỗi xử lý: {e}")
                 if not getattr(self, "_turn_cmd_sent", False):
                     self.send_cmd(self.default_bin)
@@ -886,7 +886,7 @@ class ClassificationPipelineMixin:
                 lap_var = float(cv2.Laplacian(gray_z, cv2.CV_64F).var())
                 if 0.5 < lap_var < 62.0:
                     return {"text": "", "conf": 0.0, "crop": zone_frame, "box": box, "debug_code": "SKIP_BLUR_HYBRID"}
-            except Exception:
+            except (cv2.error, ValueError, TypeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:604)", __name__, exc_info=True)
 
         use_sp = is_hybrid if fast_single_pass is None else bool(fast_single_pass)
@@ -939,7 +939,7 @@ class ClassificationPipelineMixin:
                             gv.save_app_config(core.CONFIG_FILE, {"preferred_ocr_angle": new_ang})
                             if hasattr(self, "_read_config_mtime"):
                                 self._config_mtime = self._read_config_mtime()
-                    except Exception as e:
+                    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
                         core.dbglog.log_debug_error("ERR_CFG_SAVE", "Lưu góc OCR ưa thích thất bại", level="WARNING", err=e)
         if ocr_res.get("used_full_fallback"):
             self.log_ai("[ROI Fallback] Vùng cắt ROI yếu/rỗng -> Đã tự động quét lại vùng Trạm 1")
@@ -1175,7 +1175,7 @@ class ClassificationPipelineMixin:
                         # Đưa mục vừa trúng lên cuối danh sách (LRU)
                         cache.append(cache.pop(idx))
                         return dict(entry), crop
-        except Exception:
+        except (cv2.error, ValueError, TypeError, AttributeError, KeyError):
             return None
         return None
 
@@ -1217,7 +1217,7 @@ class ClassificationPipelineMixin:
                 max_items = int(getattr(self, "_vision_cache_max", 128))
                 while len(cache) > max_items:
                     cache.pop(0)
-        except Exception:
+        except (cv2.error, ValueError, TypeError, AttributeError, KeyError):
             _LOG.debug("Bỏ qua lỗi (%s:925)", __name__, exc_info=True)
 
     def _mode3_extra_stop_intent(self, mode: str = None) -> tuple[bool, bool]:
@@ -1343,7 +1343,7 @@ class ClassificationPipelineMixin:
                 for tm in list(timers):
                     try:
                         tm.cancel()
-                    except Exception:
+                    except (AttributeError, RuntimeError):
                         _LOG.debug("Bỏ qua lỗi (%s:1036)", __name__, exc_info=True)
                     cleared_total += 1
                     if getattr(tm, "_from_esp", False):
@@ -1357,7 +1357,7 @@ class ClassificationPipelineMixin:
             while not tq.empty():
                 try:
                     item = tq.get_nowait()
-                except Exception:
+                except (queue.Empty, RuntimeError, AttributeError):
                     break
                 if item is None:
                     tq.put(None)
@@ -2001,7 +2001,7 @@ class ClassificationPipelineMixin:
                 store = getattr(self, "store", None)
                 if store is not None and hasattr(store, "add"):
                     store.add(text, route, src="auto", mode_key=mk_now)
-            except Exception:
+            except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:1593)", __name__, exc_info=True)
             try:
                 cb = getattr(self, "cover_bank", None)
@@ -2012,7 +2012,7 @@ class ClassificationPipelineMixin:
                         tight_c = src_vis
                     if tight_c is not None:
                         cb.add_cover(tight_c, text, conf=conf)
-            except Exception:
+            except (cv2.error, OSError, ValueError, TypeError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:1604)", __name__, exc_info=True)
         self._append_scan_log(scan, log_crop)
         _publish_scan(self, scan, log_crop)
@@ -2167,7 +2167,7 @@ class ClassificationPipelineMixin:
                     try:
                         _fut_to = min(float(getattr(self, "gemini_timeout", 10.0) or 10.0), 6.5) + 1.0
                         gres = cloud_bundle[0].result(timeout=_fut_to)
-                    except Exception as e:
+                    except (TimeoutError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                         gres = {"ok": False, "status": 0, "error": str(e), "via": "Cloud Error"}
                 elif isinstance(cloud_bundle, tuple) and cloud_bundle and hasattr(cloud_bundle[0], "cancel"):
                     cloud_bundle[0].cancel()
@@ -2302,7 +2302,7 @@ class ClassificationPipelineMixin:
                 crop_checked = True
                 try:
                     pre_ng_crop = core.extract_non_green_book_crop(frame, scan_zone=sz, zone_frac=zf)
-                except Exception:
+                except (cv2.error, ValueError, TypeError, RuntimeError, AttributeError):
                     _LOG.debug("Không tách được bìa trong vùng quét", exc_info=True)
             return pre_ng_crop
 
@@ -2338,7 +2338,7 @@ class ClassificationPipelineMixin:
                         if vt:
                             try:
                                 r_v, via_v, note_v = self._classify(vt)
-                            except Exception:
+                            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError):
                                 r_v, via_v, note_v = self.default_bin, "Mặc định", ""
                             if via_v not in ("Mặc định", "Không có chữ"):
                                 text = vt
@@ -2364,7 +2364,7 @@ class ClassificationPipelineMixin:
                             nb_chk = core.assess_non_book_offline(zf_p, roi_box=live_box)
                             if nb_chk.get("high_conf") and nb_chk.get("status") in ("REJECT", "EMPTY"):
                                 nb_ok = False
-                        except Exception:
+                        except (cv2.error, ValueError, TypeError, RuntimeError, AttributeError, KeyError):
                             _LOG.debug("Bỏ qua lỗi (%s:1880)", __name__, exc_info=True)
                     if nb_ok:
                         pre_cnn_tried = True
@@ -2644,7 +2644,7 @@ class ClassificationPipelineMixin:
                         route, via_ng, note = self._classify(text)
                         via = via_ng if via_ng not in ("Mặc định", "Không có chữ") else "EasyOCR (ROI)"
                         meaningful_txt = True
-                except Exception:
+                except (cv2.error, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                     _LOG.debug("Bỏ qua lỗi (%s:2115)", __name__, exc_info=True)
                 rem_badge = book_deadline - time.perf_counter()
                 if (via in ("Mặc định", "Không có chữ", "EasyOCR (ROI)")) and mk_now in ("mode1", "mode4", "mode6") and hasattr(core, "probe_badge_multirot") and rem_badge >= 0.04:

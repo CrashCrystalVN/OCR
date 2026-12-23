@@ -59,7 +59,7 @@ def list_gemini_models(api_key: str, timeout: float = 10.0, get_fn=None) -> dict
             status = int(getattr(resp, "status_code", 500) or 500)
             try:
                 data = resp.json()
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
                 data = {}
             if status >= 400:
                 msg = f"HTTP {status}"
@@ -85,7 +85,7 @@ def list_gemini_models(api_key: str, timeout: float = 10.0, get_fn=None) -> dict
                 break
     except requests.exceptions.Timeout:
         return {"ok": False, "models": [], "error": f"Hết thời gian tải danh sách model ({timeout:.1f}s)"}
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
         return {"ok": False, "models": [], "error": f"Lỗi tải danh sách model: {e}"}
 
     # Sắp xếp ưu tiên các model flash-lite / flash nhanh lên đầu
@@ -123,12 +123,12 @@ def _probe_single_model(api_key: str, model_id: str, timeout: float, post_fn) ->
             err_json = resp.json()
             if isinstance(err_json, dict) and isinstance(err_json.get("error"), dict):
                 err_msg = f"HTTP {status}: {err_json['error'].get('message', err_msg)}"
-        except Exception:
+        except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
             _LOG.debug("Bỏ qua lỗi (%s:1997)", __name__, exc_info=True)
         return {"model": model_id, "ok": False, "status": status, "latency_ms": elapsed_ms, "error": err_msg}
     except requests.exceptions.Timeout:
         return {"model": model_id, "ok": False, "status": 408, "latency_ms": int((time.time() - t0) * 1000), "error": "Timeout"}
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
         return {"model": model_id, "ok": False, "status": 0, "latency_ms": int((time.time() - t0) * 1000), "error": str(e)}
 
 

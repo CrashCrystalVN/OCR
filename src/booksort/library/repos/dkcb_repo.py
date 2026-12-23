@@ -87,7 +87,7 @@ class DkcbRepoMixin:
                             ext_sqlite_seq = max(0, int(r[0] or 0))
                 finally:
                     sc.close()
-            except Exception:
+            except (sqlite3.Error, OSError, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi đọc dkcb_sequence.sqlite", exc_info=True)
 
         json_seq = 0
@@ -102,7 +102,7 @@ class DkcbRepoMixin:
                     json_seq = max(0, int(raw.get("next_dkcb_seq") or 0))
                     json_prefix = str(raw.get("dkcb_prefix") or "").strip().upper()
                     json_rev = max(0, int(raw.get("dkcb_settings_rev") or 0))
-            except Exception:
+            except (OSError, json.JSONDecodeError, ValueError, TypeError):
                 _LOG.debug("Bỏ qua lỗi đọc slims_batch_state.json", exc_info=True)
 
         return {
@@ -209,7 +209,7 @@ class DkcbRepoMixin:
                 raise
             finally:
                 seq_conn.close()
-        except Exception:
+        except (sqlite3.Error, OSError):
             _LOG.debug("Bỏ qua lỗi đồng bộ best-effort dkcb_sequence.sqlite", exc_info=True)
 
         try:
@@ -222,7 +222,7 @@ class DkcbRepoMixin:
                             state_obj = json.load(f)
                         if not isinstance(state_obj, dict):
                             state_obj = {}
-                    except Exception:
+                    except (OSError, json.JSONDecodeError, ValueError, TypeError):
                         state_obj = {}
                     state_obj["next_dkcb_seq"] = next_seq
                     if prefix:
@@ -230,7 +230,7 @@ class DkcbRepoMixin:
                         if isinstance(state_obj.get("header"), dict):
                             state_obj["header"]["dkcb_prefix"] = prefix
                     atomic_write_json(state_path, state_obj, indent=2, ensure_ascii=False)
-        except Exception:
+        except (OSError, ValueError, TypeError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi đồng bộ best-effort slims_batch_state.json", exc_info=True)
 
     def set_dkcb_sequence(
@@ -458,7 +458,7 @@ class DkcbRepoMixin:
                     st_pref = str(st.get("dkcb_prefix") or "").strip().upper()
                     if st_pref:
                         eff_pref = st_pref
-                except Exception:
+                except (AttributeError, TypeError, ValueError, OSError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi đọc batch_mgr", exc_info=True)
             alloc = self._allocate_dkcb_in_conn(
                 conn,

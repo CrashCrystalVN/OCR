@@ -204,6 +204,45 @@ def _detect_series_key(norm_txt: str) -> str:
     return ""
 
 
+def _strip_parentheticals(text: str) -> str:
+    """Remove `(...)` segments in strict O(n) time without regex backtracking."""
+    s = str(text or "")
+    if "(" not in s:
+        return s
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        open_idx = s.find("(", i)
+        if open_idx == -1:
+            out.append(s[i:])
+            break
+        close_idx = s.find(")", open_idx + 1)
+        if close_idx == -1:
+            out.append(s[i:])
+            break
+        out.append(s[i:open_idx])
+        out.append(" ")
+        i = close_idx + 1
+    return "".join(out)
+
+
+def _compact_digit_separators(text: str) -> str:
+    """Remove `-` and whitespace runs strictly between digits in O(n) time."""
+    parts = re.split(r"([-\s]+)", text)
+    if len(parts) < 3:
+        return text
+    out = [parts[0]]
+    for idx in range(1, len(parts) - 1, 2):
+        sep = parts[idx]
+        nxt = parts[idx + 1]
+        prev = parts[idx - 1]
+        if not (prev and nxt and prev[-1].isdigit() and nxt[0].isdigit()):
+            out.append(sep)
+        out.append(nxt)
+    return "".join(out)
+
+
 def _filter_grounded_snippets(snippets_list: list[dict], init: dict, bl=None) -> list[dict]:
     if not snippets_list:
         return []
@@ -213,7 +252,7 @@ def _filter_grounded_snippets(snippets_list: list[dict], init: dict, bl=None) ->
     init_d = init if isinstance(init, dict) else {}
     init_title_raw = str(init_d.get("title") or "").strip()
     init_title_n = bl._norm(init_title_raw)
-    init_title_base_raw = re.sub(r"\([^)]*\)", " ", init_title_raw).strip()
+    init_title_base_raw = _strip_parentheticals(init_title_raw).strip()
     init_title_base_n = bl._norm(init_title_base_raw) or init_title_n
     init_toks = [t for t in init_title_base_n.split() if len(t) >= 2 or t.isdigit()]
     init_tok_set = set(init_toks)
@@ -233,7 +272,7 @@ def _filter_grounded_snippets(snippets_list: list[dict], init: dict, bl=None) ->
         cand_title = str(sn.get("title") or "").strip()
         cand_snip = str(sn.get("snippet") or "").strip()
         cand_title_n = bl._norm(cand_title)
-        cand_title_base_n = bl._norm(re.sub(r"\([^)]*\)", " ", cand_title)) or cand_title_n
+        cand_title_base_n = bl._norm(_strip_parentheticals(cand_title)) or cand_title_n
         comb_n = bl._norm(f"{cand_title} {cand_snip}")
         if not comb_n:
             continue
@@ -428,12 +467,10 @@ def _sanitize_web_enrich_fields(
         " ",
         _bl._norm(raw_corpus + " " + " ".join(extra_author_phrases)),
     ).strip()
-    digit_corpus = re.sub(r"(?<=\d)[-\s]+(?=\d)", "", f"{raw_corpus} {fallback_isbn}")
+    digit_corpus = _compact_digit_separators(f"{raw_corpus} {fallback_isbn}")
     isbn_digit_corpus = (
-        re.sub(
-            r"(?<=\d)[-\s]+(?=\d)",
-            "",
-            " | ".join(series_confirmed_isbn_parts + [str(init_d.get("isbn") or ""), fallback_isbn]),
+        _compact_digit_separators(
+            " | ".join(series_confirmed_isbn_parts + [str(init_d.get("isbn") or ""), fallback_isbn])
         )
         if q_series
         else digit_corpus
@@ -542,17 +579,18 @@ def _sanitize_web_enrich_fields(
 def _parse_json_dict_safe(raw_text: str) -> dict | None:
     cleaned = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S).strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    if cleaned.endswith("```"):
+        cleaned = cleaned[:-3].rstrip()
     try:
         data = json.loads(cleaned)
         return data if isinstance(data, dict) else None
-    except Exception:
+    except (json.JSONDecodeError, ValueError, TypeError):
         m_j = re.search(r"\{.*\}", cleaned, flags=re.S)
         if m_j:
             try:
                 data = json.loads(m_j.group(0))
                 return data if isinstance(data, dict) else None
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 return None
     return None
 
@@ -600,7 +638,7 @@ def enrich_slims_with_web_search(
             cached_w = cache_obj.get(cache_key)
             if isinstance(cached_w, dict) and cached_w.get("ok") and isinstance(cached_w.get("fields"), dict):
                 return dict(cached_w, via=f"{cached_w.get('via', 'Web')} (Cache)")
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError):
             cache_obj = None
     hints = []
     for k, lbl in (("title", "Nhan đề"), ("author", "Tác giả"), ("chuong_trinh", "Chương trình"), ("bo_sach", "Bộ sách"), ("publisher", "NXB"), ("isbn", "ISBN"), ("publish_year", "Năm XB")):
@@ -680,18 +718,18 @@ def enrich_slims_with_web_search(
                                 _fs = _pw.submit(_bl.search_web_snippets_serper, isbn_q, serper_key, 4, 2.2)
                                 try:
                                     snippets_list = _fv.result() or []
-                                except Exception:
+                                except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
                                     snippets_list = []
                                 if _fp is not None:
                                     try:
                                         pp_res = _fp.result() or {}
-                                    except Exception:
+                                    except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
                                         pp_res = {}
                                 else:
                                     pp_res = {}
                                 try:
                                     s_isbn = _fs.result() or []
-                                except Exception:
+                                except (requests.RequestException, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
                                     s_isbn = []
                             if isinstance(pp_res, dict) and pp_res.get("found"):
                                 pp_sn = {
@@ -751,7 +789,7 @@ def enrich_slims_with_web_search(
                 if fallback_isbn:
                     break
             snippet_txt = _bl.format_web_snippets_for_prompt(snippets_list, max_chars=2200) if snippets_list else ""
-        except Exception:
+        except (ImportError, requests.RequestException, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
             snippets_list = []
             snippet_txt = ""
     else:
@@ -794,7 +832,7 @@ def enrich_slims_with_web_search(
                 if not bypass_cache and not has_explicit_snippets and cache_obj is not None and cache_key:
                     cache_obj.put(cache_key, det_out, ttl=30.0 * 86400.0)
                 return det_out
-        except Exception:
+        except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
             det_fields = {}
 
     if snippet_txt:
@@ -878,7 +916,7 @@ def enrich_slims_with_web_search(
                 "used_or_plugin": bool(use_plugin),
                 "_used_live_search": bool(use_plugin),
             }
-        except Exception as e:
+        except (requests.RequestException, OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
             return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "OpenRouter Web lỗi", "error": str(e)}
 
     def _call_gemini_grounding(use_search_tool: bool = True) -> dict:
@@ -930,7 +968,7 @@ def enrich_slims_with_web_search(
                 "used_or_plugin": False,
                 "_used_live_search": bool(use_search_tool),
             }
-        except Exception as e:
+        except (requests.RequestException, OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
             return {"ok": False, "fields": {}, "t_api_ms": int((time.time() - t0) * 1000), "via": "Gemini Web lỗi", "error": str(e)}
 
     def _finalize_and_cache(out_res: dict) -> dict:

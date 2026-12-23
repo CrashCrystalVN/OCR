@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import io
+import math
 import os
 
 __all__ = ["render", "FORMATS"]
@@ -28,7 +29,7 @@ FORMATS = ("csv", "xlsx", "pdf")
 # ---------------------------------------------------------------------------
 try:  # pragma: no cover - phụ thuộc vị trí gói
     from booksort.ui.theme import C_INDIGO, C_INDIGO_DK, C_INK
-except Exception:  # pragma: no cover
+except (ImportError, AttributeError):  # pragma: no cover
     C_INDIGO = "#2DD4BF"
     C_INDIGO_DK = "#0F766E"
     C_INK = "#06131E"
@@ -209,8 +210,7 @@ def _is_number(text):
     if text is None:
         return False
     try:
-        float(str(text))
-        return True
+        return math.isfinite(float(str(text)))
     except (TypeError, ValueError):
         return False
 
@@ -242,6 +242,8 @@ def _num(value, decimals=0):
         number = float(value)
     except (TypeError, ValueError):
         return _strip_control(value)
+    if not math.isfinite(number):
+        return _EMPTY
     text = f"{number:,.{decimals}f}"
     text = text.replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
     return text

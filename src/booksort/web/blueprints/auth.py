@@ -81,7 +81,7 @@ def create_auth_blueprint(ctx, sa) -> Blueprint:
         try:
             from booksort.vision import gemini_vision as gv
             gv.save_app_config(cfg_path, raw_cfg)
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError, RuntimeError):
             if not sa._write_config_atomic_fallback(cfg_path, raw_cfg):
                 return jsonify({"ok": False, "error": "Không lưu được config.json"}), 500
         return jsonify({"ok": True, "mode": mode})

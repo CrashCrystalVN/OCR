@@ -6,12 +6,13 @@ import os
 import threading
 import time
 import logging
+import weakref
 from contextlib import contextmanager
 
 _LOG = logging.getLogger(__name__)
 
 _THREAD_LOCKS_GUARD = threading.Lock()
-_THREAD_LOCKS = {}
+_THREAD_LOCKS = weakref.WeakValueDictionary()
 _LOCAL = threading.local()
 
 
@@ -145,6 +146,6 @@ def atomic_write_json(
                         os.remove(tmp_path)
                     except OSError:
                         pass
-    except Exception:
+    except (OSError, TypeError, ValueError, TimeoutError):
         _LOG.debug("Không ghi được JSON nguyên tử: %s", abs_path, exc_info=True)
         return False

@@ -250,7 +250,7 @@ class BookMetadataCache:
                 ensure_ascii=False,
                 create_parent=allow_create,
             ))
-        except Exception as e:
+        except (OSError, ValueError, TypeError) as e:
             err = e
             ok = False
 
@@ -842,7 +842,7 @@ def _lookup_openlibrary_simple(query: str, timeout: float = 2.0) -> dict:
             "language": str(((best.get("language") or []) or [""])[0]).strip(),
             "score": round(best_sc, 3),
         }
-    except Exception:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError):
         _provider_circuit_note("openlibrary", False, 0)
         return {"found": False}
 
@@ -1338,7 +1338,7 @@ def _validate_url_base(url: str) -> tuple[bool, str, int, str | None]:
             norm_ip = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped else ip
             return True, host, eff_port, str(norm_ip)
         return True, host, eff_port, None
-    except Exception:
+    except (ValueError, TypeError, OSError):
         return False, "", 0, None
 
 
@@ -1529,7 +1529,7 @@ def _tiki_api_search_raw(
                     _tiki_circuit_note(True)
             elif use_breaker:
                 _tiki_circuit_note(False, status)
-        except Exception:
+        except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi Tiki search (%s:search_raw)", __name__, exc_info=True)
             if use_breaker:
                 _tiki_circuit_note(False, 0)
@@ -1631,7 +1631,7 @@ def lookup_official_vn_price(
                     "url": full_url,
                     "author": "",
                 })
-        except Exception:
+        except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi (%s:1116)", __name__, exc_info=True)
         return cands
 
@@ -1712,6 +1712,9 @@ def compute_cover_similarity(img_bgr, thumb_bytes: bytes) -> float:
     try:
         import cv2
         import numpy as np
+    except ImportError:
+        return 0.0
+    try:
         arr = np.frombuffer(thumb_bytes, dtype=np.uint8)
         thumb = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if thumb is None or getattr(thumb, "size", 0) == 0 or getattr(img_bgr, "size", 0) == 0:
@@ -1742,7 +1745,7 @@ def compute_cover_similarity(img_bgr, thumb_bytes: bytes) -> float:
         struct_sim = max(0.0, min(1.0, (ncc + 1.0) / 2.0))
 
         return round(0.65 * hist_sim + 0.35 * struct_sim, 4)
-    except Exception:
+    except (cv2.error, ValueError, TypeError, AttributeError):
         return 0.0
 
 
@@ -1884,7 +1887,7 @@ def _fetch_tiki_product_detail_uncached(
             "isbn": isbn,
             "price_vnd": price_v,
         }
-    except Exception:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         if get_fn is None:
             _tiki_circuit_note(False, 0)
         return {}
@@ -2036,7 +2039,7 @@ def lookup_slims_web_match(
                     "thumbnail_url": img_u,
                     "url": f"https://{domain}{rel_url}" if rel_url.startswith("/") else rel_url,
                 })
-        except Exception:
+        except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi (%s:1422)", __name__, exc_info=True)
         if cache is not None and get_fn is None:
             try:
@@ -2077,7 +2080,7 @@ def lookup_slims_web_match(
                     "page_count": str(int(pg)) if pg else "",
                     "isbn": isbn13 or isbn10,
                 }
-        except Exception:
+        except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             _LOG.debug("Bỏ qua lỗi (%s:1458)", __name__, exc_info=True)
         return {}
 
@@ -2123,7 +2126,7 @@ def lookup_slims_web_match(
                             meta_res["published_date"] = ""
                         elif (not q_curr) and _yi < 2006 and ("giao duc" in pub_norm or "giao duc" in _norm(str(meta_res.get("publisher") or ""))):
                             meta_res["published_date"] = ""
-        except Exception:
+        except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError, OSError):
             meta_res = {}
         try:
             ol_res = (f_ol.result() or {}) if f_ol is not None else {}
@@ -2142,7 +2145,7 @@ def lookup_slims_web_match(
                         content = getattr(r, "content", b"") or b""
                         # Giới hạn kích thước thumbnail tránh tốn RAM/DoS từ URL lạ
                         return u, content[:2_500_000]
-                except Exception:
+                except (requests.RequestException, OSError, ValueError, TypeError, AttributeError, RuntimeError):
                     _LOG.debug("Bỏ qua lỗi (%s:1506)", __name__, exc_info=True)
                 return u, b""
 
@@ -2376,7 +2379,7 @@ def enrich_book_dossier(
             else:
                 dossier["price_vnd"] = int(round(raw_p))
             dossier["price_source"] = "google_books"
-        except Exception as e:
+        except (ValueError, TypeError) as e:
             dbglog.log_debug_error("ERR_BOOK_PRICE_PARSE", "Không phân tích được giá bìa từ Google Books", level="WARNING", err=e)
     if dossier["price_vnd"] is None and q:
         extracted_p = extract_price_vnd(q)
@@ -2567,7 +2570,7 @@ def enrich_book_dossier(
                         if pv >= 1000:
                             dossier["price_vnd"] = pv
                             dossier["price_source"] = str(ai.get("price_source") or "catalog_ref")
-                    except Exception:
+                    except (ValueError, TypeError):
                         _LOG.debug("Bỏ qua lỗi (%s:1874)", __name__, exc_info=True)
                 if ai.get("subject"):
                     dossier["subject"] = str(ai["subject"]).strip()
@@ -2588,7 +2591,7 @@ def enrich_book_dossier(
                 dossier["is_book"] = bool(ai.get("is_book", True))
                 if used_src and used_src not in dossier["sources"]:
                     dossier["sources"].append(used_src)
-        except Exception as e:
+        except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
             dbglog.log_debug_error("ERR_BOOK_ENRICH_GEMINI", "Không làm giàu được hồ sơ sách bằng Cloud AI", level="WARNING", err=e)
 
     return dossier
@@ -2703,7 +2706,7 @@ def evaluate_mode3_with_metadata(ocr_text: str, metadata: dict, custom_rules: di
             cur = str(metadata.get("currency") or "").upper()
             _fx = {"USD": 25500, "EUR": 27500, "GBP": 32000}
             price_vnd = int(raw_p * _fx[cur]) if cur in _fx else int(raw_p)
-        except Exception:
+        except (ValueError, TypeError):
             price_vnd = None
 
     if price_vnd is not None:
@@ -2844,7 +2847,7 @@ def search_web_snippets_serper(
                     "link": str(it.get("link") or "").strip(),
                 })
         return out
-    except Exception:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError):
         return []
 
 
@@ -2945,7 +2948,7 @@ def vietnam_book_search(
             cached = cache_obj.get(cache_key)
             if isinstance(cached, list):
                 return cached
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             cache_obj = None
 
     budget = max(0.75, float(timeout or 1.25))

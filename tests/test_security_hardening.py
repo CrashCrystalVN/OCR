@@ -232,7 +232,7 @@ class TestDashboardSecurity(unittest.TestCase):
 
     def test_web_templates_escape_dynamic_html_and_offline_chart(self):
         web_root = os.path.join(ROOT, "web_templates")
-        for name in ("index.html", "index_classic.html"):
+        for name in ("index.html",):
             with open(os.path.join(web_root, name), "r", encoding="utf-8") as fh:
                 html = fh.read()
             self.assertIn("esc(s.image_url)", html, name)
@@ -483,7 +483,7 @@ class TestFirmwareAndProtocolSafety(unittest.TestCase):
     def test_shared_csrf_include_used_by_templates(self):
         inc = os.path.join(ROOT, "web_templates", "_csrf_fetch.html")
         self.assertTrue(os.path.isfile(inc))
-        for name in ("index.html", "index_classic.html", "judge.html", "public.html"):
+        for name in ("index.html", "judge.html", "public.html"):
             with open(os.path.join(ROOT, "web_templates", name), "r", encoding="utf-8") as fh:
                 txt = fh.read()
             self.assertIn('{% include "_csrf_fetch.html" %}', txt, name)

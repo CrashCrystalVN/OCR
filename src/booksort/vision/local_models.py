@@ -320,7 +320,7 @@ def run_check(report_path, sample_path=None):
 
         report["ok"] = True
 
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
 
         report["error"] = traceback.format_exc()
 

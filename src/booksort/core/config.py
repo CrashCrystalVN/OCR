@@ -4,6 +4,7 @@
 import copy
 from dataclasses import dataclass, field
 import logging
+import math
 
 _LOG = logging.getLogger(__name__)
 
@@ -51,7 +52,8 @@ def _safe_int(val, default: int) -> int:
 
 def _safe_float(val, default: float) -> float:
     try:
-        return float(val)
+        res = float(val)
+        return res if math.isfinite(res) else default
     except (ValueError, TypeError):
         return default
 
