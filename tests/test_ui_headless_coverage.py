@@ -1180,5 +1180,263 @@ class TestControllersRound3Headless(unittest.TestCase):
                     mock_mb.showerror.assert_called_once()
 
 
+class TestSlimsCtrlAndDesktopAppRound4(unittest.TestCase):
+    def test_slims_ctrl_save_refresh_and_exports(self):
+        from contextlib import nullcontext
+        fake_ctk = _make_fake_ctk()
+        app = _make_headless_app()
+        app.log_ai = Mock()
+        app._slims_batch_lock = threading.Lock()
+        app._slims_write_lock = threading.Lock()
+        app._slims_inflight = 0
+        app._slims_batch_saved = 0
+        app._slims_errors = 0
+        app._slims_version = 1
+        app._slims_busy = False
+        app.slims_badge_lbl = _FakeWidget()
+        app.slims_queue_lbl = _FakeWidget()
+        app._slims_save_status = _FakeWidget()
+        app._slims_save_btn = _FakeWidget()
+        app.slims_detail_box = _FakeWidget()
+        app.slims_year_lbl = _FakeWidget()
+        app.slims_19_box = _FakeWidget()
+        app.slims_19_cards = _FakeWidget()
+        app.slims_src_seg = _FakeWidget(value="Hóa đơn")
+        app.slims_edit_vars = {"title": _FakeWidget()}
+        app.slims_edit_vars["title"].insert(0, "Toán 12")
+        app._last_slims_info = {"title": "Toán 12", "save_uid": "u1"}
+
+        fake_db = Mock()
+        fake_db.transaction = lambda immediate=True: nullcontext()
+        fake_db.get_book_by_save_op.return_value = None
+        app.lib_db = fake_db
+
+        fake_bm = Mock()
+        fake_bm.allocate_dkcb_range.return_value = {"dkcb_first": "SH-0001"}
+        fake_bm.get_state.return_value = {"items": [], "header": {}, "so_so_dktq": "01/NH26-27", "next_dkcb_seq": 1}
+
+        with patch.object(slims_ctrl, "ctk", fake_ctk), \
+                patch("booksort.library.digitization.InvoiceBatchManager", return_value=fake_bm), \
+                patch("booksort.library.digitization.save_slims_book_to_db", return_value={"id": 42}), \
+                patch("booksort.library.digitization.generate_spine_labels_pdf", return_value=b"%PDF-1.4"), \
+                patch.object(slims_ctrl.sx, "build_slims_from_invoice", return_value=([{"title": "Toán 12"}], [{"dkcb": "SH-0001"}])), \
+                patch.object(slims_ctrl.sx, "export_slims_xlsx_bytes", return_value=b"XLSX"), \
+                patch.object(slims_ctrl.sx, "export_maubmmoi_xlsx_bytes", return_value=b"MAU"), \
+                patch.object(slims_ctrl.lstd, "export_marc21_bytes", return_value=b"MRK"), \
+                patch.object(slims_ctrl.lstd, "build_yearly_19_row_report", return_value={
+                    "by_year": [{"import_year": 2026, "school_year": "2026-2027", "titles_count": 1, "copies_count": 1, "total_amount_vnd": 24000}],
+                    "by_19_rows": [{"row_id": "01", "bbk_code": "22.1", "name": "Toán học", "titles_count": 1, "copies_count": 1}],
+                    "totals": {"titles_count": 1, "copies_count": 1},
+                }), \
+                patch.object(slims_ctrl, "messagebox") as mock_mb:
+            # _save_slims_info_to_db (new + existing)
+            saved = app._save_slims_info_to_db({"title": "Toán 12"})
+            self.assertEqual(saved["id"], 42)
+            fake_db.get_book_by_save_op.return_value = {"id": 42}
+            app._slims_save_last()
+            mock_mb.showinfo.assert_called()
+
+            # _refresh_slims_19_rows
+            app._refresh_slims_19_rows()
+            self.assertIn("Toán học", app.slims_19_box._buf)
+
+            # _write_slims_export_file PermissionError + OSError + exports
+            with tempfile.TemporaryDirectory() as td:
+                out_p = os.path.join(td, "out.xlsx")
+                with patch("builtins.open", side_effect=PermissionError("locked")):
+                    app._write_slims_export_file(out_p, b"x", "T", "OK")
+                with patch("builtins.open", side_effect=OSError("disk")):
+                    app._write_slims_export_file(out_p, b"x", "T", "OK")
+                with patch.object(slims_ctrl.filedialog, "asksaveasfilename", return_value=out_p):
+                    app._slims_export_xlsx()
+                    app._slims_export_maubmmoi_xlsx()
+                    app._slims_export_marc21()
+                    with patch.object(slims_ctrl.os, "startfile", create=True, side_effect=OSError("no app")):
+                        app._slims_export_labels_pdf()
+                self.assertTrue(os.path.isfile(out_p))
+
+            # _slims_merge_camera / _slims_scan_camera / _slims_scan_file / _slims_merge_file
+            app._fresh_slims_frame = lambda: (None, "no frame")
+            app._slims_scan_camera()
+            app._slims_merge_camera()
+            with patch.object(slims_ctrl.filedialog, "askopenfilenames", return_value=()), \
+                    patch.object(slims_ctrl.filedialog, "askopenfilename", return_value=""):
+                app._slims_scan_file()
+                app._slims_merge_file()
+
+    def test_slims_ctrl_async_worker_inline(self):
+        import numpy as np
+        app = _make_headless_app()
+        app.log_ai = Mock()
+        app._slims_batch_lock = threading.Lock()
+        app._slims_write_lock = threading.Lock()
+        app._slims_inflight = 0
+        app._slims_batch_saved = 0
+        app._slims_errors = 0
+        app._slims_version = 0
+        app._slims_busy = False
+        app.slims_badge_lbl = _FakeWidget()
+        app.slims_queue_lbl = _FakeWidget()
+        app._slims_save_status = _FakeWidget()
+        app._slims_save_btn = _FakeWidget()
+        app.slims_detail_box = _FakeWidget()
+        app.slims_batch_auto_switch = _FakeWidget()
+        app.slims_batch_auto_switch.select()
+        app.slims_edit_vars = {}
+        app._slims_jobs = types.SimpleNamespace(submit=lambda fn: fn())
+
+        fake_bm = Mock()
+        fake_bm.get_state.return_value = {"items": [], "header": {}, "so_so_dktq": "", "next_dkcb_seq": 1}
+        fake_img = np.zeros((32, 32, 3), dtype=np.uint8)
+
+        with patch("booksort.library.digitization.InvoiceBatchManager", return_value=fake_bm), \
+                patch("booksort.library.digitization.digitize_book_image", return_value={"title": "Vật Lí 10", "save_uid": "s1"}), \
+                patch.object(slims_ctrl.gv, "load_app_config", return_value={}), \
+                patch.object(app, "_save_slims_info_to_db", return_value={"id": 7}):
+            app._run_slims_scan_async(fake_img, source_label="cam", auto_save=True)
+            self.assertEqual(app._slims_inflight, 0)
+            self.assertEqual(app._slims_batch_saved, 1)
+            # Drain queued UI callbacks
+            while not app.ui_q.empty():
+                kind, payload = app.ui_q.get_nowait()
+                if kind == "call":
+                    payload()
+
+            # Non-existent path triggers ValueError handled cleanly inside _worker
+            app._run_slims_scan_async("C:/nonexistent_booksort_img.jpg", source_label="missing", auto_save=False)
+            self.assertEqual(app._slims_inflight, 0)
+
+    def test_desktop_app_poll_events_and_seed_cover_round4(self):
+        import numpy as np
+        app = _make_headless_app()
+        app.log_ai = Mock()
+        app._operator_lock = threading.Lock
+        app._display_result = Mock()
+        app._render_log_box = Mock()
+        app._update_station_conveyor = Mock()
+        app.pill_esp = _FakeWidget()
+        app.pill_fifo = _FakeWidget()
+        app.pill_ai = _FakeWidget()
+        app._ocr_device = _FakeWidget()
+        app.ref_esp_pill = _FakeWidget()
+        app.btn_connect = _FakeWidget()
+        app.gemini_detail_lbl = _FakeWidget()
+        app.drive_detail_lbl = _FakeWidget()
+        app.btn_scan_models = _FakeWidget()
+        app.gemini_model_box = _FakeWidget()
+        app.gemini_model_var = _FakeVar("gemini-2.5-flash")
+        app.btn_hw_conv_on = _FakeWidget()
+        app.btn_hw_conv_off = _FakeWidget()
+        app.btn_pol_high = _FakeWidget()
+        app.btn_pol_low = _FakeWidget()
+        app.spd_slider = _FakeWidget()
+        app.spd_lbl = _FakeWidget()
+        app.sweep_hold_slider = _FakeWidget()
+        app.sweep_hold_lbl = _FakeWidget()
+        app.rej_ms_slider = _FakeWidget()
+        app.rej_ms_lbl = _FakeWidget()
+        app.s1_delay_lbl = _FakeWidget()
+        app.s1_delay_slider = _FakeWidget()
+        app.s2_delay_lbl = _FakeWidget()
+        app.s2_delay_slider = _FakeWidget()
+        app.s1_c = _FakeWidget()
+        app.s1_o = _FakeWidget()
+        app.s2_c = _FakeWidget()
+        app.s2_o = _FakeWidget()
+        app.debounce_lbl = _FakeWidget()
+        app.debounce_slider = _FakeWidget()
+        app.rfid_status_lbl = _FakeWidget()
+        app.door_status_lbl = _FakeWidget()
+        app.bin_badge = _FakeWidget()
+        app._station_connected = False
+        app._monitor_queues = [None, None]
+        app._monitor_running = None
+        app._q1 = app._q2 = "—"
+
+        # Put rich event stream through _poll_ui
+        app.ui_q.put(("esp_pill", ("Đã nối", "#34D399", True)))
+        app.ui_q.put(("log", ("ai", "10:00:00  [AI] Toán 10 -> 1R")))
+        app.ui_q.put(("log", ("ai", "10:00:01  [AI] Toán 10 -> 1R")))  # dedup branch
+        app.ui_q.put(("ocr_device", ("CPU", "#38BDF8")))
+        app.ui_q.put(("ai_pill", ("Hybrid", "#34D399")))
+        app.ui_q.put(("gemini_detail", ("OK", "#34D399")))
+        app.ui_q.put(("drive_detail", ("OK", "#34D399")))
+        app.ui_q.put(("models_checked", {"ok": True, "available": ["gemini-flash-lite-latest"], "fastest": "gemini-flash-lite-latest"}))
+        app.ui_q.put(("fifo", (1, 2)))
+        app.ui_q.put(("conv", True))
+        app.ui_q.put(("hw_status", {
+            "pol": "LOW", "spd": 120, "sweep": 400, "rej": 2500,
+            "sdly": [10, 20], "limits": [25, 125, 20, 85], "flt": 50,
+            "rfid": {"ready": True, "enabled": True}, "door": {"open": True},
+        }))
+        app.ui_q.put(("rfid_scan", {"uid": "AABBCCDD"}))
+        app.ui_q.put(("serial_closed", None))
+        with patch.object(app, "_sync_external_changes", return_value=False), \
+                patch.object(desktop_app.ldb, "get_db", side_effect=OSError("no db")):
+            for _ in range(5):
+                if app.ui_q.empty():
+                    break
+                app._poll_ui()
+        self.assertTrue(app._station_connected)
+        self.assertEqual(app.last_rfid_uid, "AABBCCDD")
+        self.assertEqual(app.conveyor_speed, 120)
+
+        # seed_cover_sample + _capture_bg_reference + _save_config
+        with tempfile.TemporaryDirectory() as td:
+            img = np.full((180, 140, 3), 220, dtype=np.uint8)
+            fake_db = Mock()
+            app.cover_bank = Mock()
+            app.cover_bank.add_cover.return_value = True
+            res = app.seed_cover_sample(img, "Toán 10", "1R", mode_key="mode1", db=fake_db, scans_dir=td)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["visual_added"])
+
+            # _capture_bg_reference
+            app._bg_ref_path = os.path.join(td, "bg.jpg")
+            app._get_frame = lambda: (img, 1)
+            app.roi_menu = _FakeWidget()
+            app._capture_bg_reference()
+            self.assertEqual(app.roi_mode, "bg_sub")
+            self.assertTrue(os.path.isfile(app._bg_ref_path))
+
+            # _save_config real path with temp config file
+            real_save = types.MethodType(desktop_app.ModernBookSortApp._save_config, app)
+            app._config_save_ctx = None
+            app._read_config_mtime = lambda: 1.0
+            with patch.object(desktop_app.core, "CONFIG_FILE", os.path.join(td, "cfg.json")), \
+                    patch.object(desktop_app.gv, "save_app_config", return_value={"drive_sync_enabled": False, "drive_webhook_url": "", "drive_webhook_token": "", "drive_idle_delay_sec": 10.0, "drive_delete_local": True}):
+                real_save()
+
+        # _update_bin_button_labels across mode1/mode5/mode6
+        app._update_bin_button_labels = types.MethodType(desktop_app.ModernBookSortApp._update_bin_button_labels, app)
+        app.btn_1r = _FakeWidget()
+        app.btn_2r = _FakeWidget()
+        app.btn_pass = _FakeWidget()
+        for mk in ("mode1", "mode5", "mode6"):
+            app.active_mode = mk
+            app._update_bin_button_labels()
+            self.assertIn("1R", app.btn_1r._text)
+
+        # _sync_external_changes picks up updated config.json
+        with tempfile.TemporaryDirectory() as td:
+            app._config_mtime = 0.0
+            app._read_config_mtime = lambda: 2.0
+            app._load_config = lambda: {
+                "active_mode": "mode2",
+                "ai_engine": "fast",
+                "capture_delay_ms": 220,
+                "stop_to_capture": False,
+                "stop_settle_ms": 180,
+                "cloud_provider": "openrouter",
+                "conveyor_speed": 110,
+                "custom_rules": {"bin1_name": "X", "bin1_desc": "", "bin2_name": "Y", "bin2_desc": "", "bin3_name": "Z", "bin3_desc": "", "extra_prompt": ""},
+            }
+            app.inventory = None
+            app.store = None
+            self.assertTrue(app._sync_external_changes())
+            self.assertEqual(app.active_mode, "mode2")
+            self.assertEqual(app.capture_delay_ms, 220)
+
+
 if __name__ == "__main__":
     unittest.main()

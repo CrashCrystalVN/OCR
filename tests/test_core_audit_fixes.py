@@ -1373,3 +1373,244 @@ class TestRound2CoreCoverageBoost:
         assert cleared == 3
         assert ev.is_set()
         assert app.cmds.count("CANCEL") == 3
+
+
+# ============================================================================
+# 7. Round 4 Coverage Boost (digitization, slims_exporter, web_enrich,
+#    openrouter_client, gemini_vision)
+# ============================================================================
+class TestRound4CoreCoverageBoost:
+    def test_invoice_batch_manager_and_merge_slims_scans(self, tmp_path):
+        from booksort.library import digitization as ld
+
+        mgr = ld.InvoiceBatchManager(str(tmp_path))
+        st0 = mgr.get_state()
+        assert st0["dkcb_prefix"] == "GK" and st0["next_dkcb_seq"] == 1
+
+        st1 = mgr.update_settings(
+            so_so_dktq="DKTQ-2026-01",
+            dkcb_prefix="tk-1",
+            next_dkcb_seq=12,
+            operation_mode="desk_scan",
+            school_name="THPT Test",
+        )
+        assert st1["so_so_dktq"] == "DKTQ-2026-01"
+        assert st1["dkcb_prefix"] == "TK1"
+        assert st1["next_dkcb_seq"] == 12
+        assert st1["operation_mode"] == "desk_scan"
+        assert st1["school_name"] == "THPT Test"
+        assert (tmp_path / "dkcb_sequence.sqlite").is_file()
+
+        # Reload from disk preserves settings
+        mgr2 = ld.InvoiceBatchManager(str(tmp_path))
+        assert mgr2.get_state()["next_dkcb_seq"] == 12
+
+        # Invalid next_dkcb_seq ignored gracefully
+        st2 = mgr2.update_settings(next_dkcb_seq="not-a-number")
+        assert st2["next_dkcb_seq"] == 12
+
+        # Helper invariants
+        assert ld._is_near_duplicate_author("Nguyễn Văn An", "Nguyễn Văn An") is True
+        assert ld._is_near_duplicate_author("Nguyễn Văn An", "Trần Thị Bình") is False
+        assert ld._normalize_valid_isbn("978-604-0-31896-1") == "9786040318961"
+        assert ld._normalize_valid_isbn("978-0-00-000000-0") == ""
+        assert ld.decode_isbn_barcode(None) is None
+        assert ld.decode_isbn_barcode(np.zeros((60, 80, 4), dtype=np.uint8)) is None
+
+        # merge_slims_scans merges patch fields & rebuilds slims_record/ISBD/MARC21
+        base = ld.digitize_book_image(ocr_text="Toán 10\nNXB Giáo dục Việt Nam")
+        patch = {
+            "isbn": "9786040318961",
+            "author": "Hà Huy Khoái",
+            "page_count": "120",
+            "publish_year": "2024",
+            "price_vnd": 18000,
+        }
+        merged = ld.merge_slims_scans(base, patch, so_so_dktq="S01", dkcb_code="GK00012", copy_count=2)
+        assert merged["isbn"] == "9786040318961"
+        assert merged["author"] == "Hà Huy Khoái"
+        assert merged["slims_record"]
+        assert merged["isbd_card"]
+        assert merged["marc21_mrk"]
+        assert ld.merge_slims_scans({}, patch) == patch
+
+    def test_slims_exporter_invoice_and_ddc_helpers(self):
+        from booksort.library import slims_exporter as sx
+
+        assert sx.infer_year_from_code("G1HHXT001h26") == "2026"
+        assert sx.infer_year_from_code("G1HHXE001H24*") == "2024"
+        assert sx.infer_year_from_code("BAD", fallback="2020") == "2020"
+        assert sx.make_title_cutter("Toán 10")
+        assert sx.infer_ddc_code("Toán 10", "Toán", "Sách giáo khoa")
+        assert sx.infer_ddc_code("Ngữ văn 11", "Ngữ văn", "")
+        assert sx.classify_standard_13_bins("Toán 10", subject="Toán", ddc="510", is_textbook=True)
+
+        items = [
+            {"raw_title": "Toán 10 Tập 1 (Kết nối tri thức với cuộc sống)", "code": "G1THXT001h24", "qty": 3, "price": 18000, "unit": "Cuốn"},
+            {"raw_title": "Ngữ văn 11 Tập 2 (Kết nối tri thức với cuộc sống)", "code": "G1NVXT002h24", "qty": 2, "price": 21000, "unit": "Cuốn"},
+        ]
+        hdr = {"invoice_no": "HD001", "invoice_date": "2024-08-01", "supplier": "NXB GDVN", "dkcb_prefix": "GK", "so_so_dktq": "S01"}
+        biblio, dkcb = sx.build_slims_from_invoice(items, header=hdr, start_dkcb=10)
+        assert len(biblio) == 2
+        assert len(dkcb) == 5
+        assert dkcb[0]["Số ĐKCB"] == "GK00010"
+        assert dkcb[-1]["Số ĐKCB"] == "GK00014"
+
+        matched = sx.match_scanned_book_to_invoice("Toán 10 Tập 1 Kết nối tri thức", items)
+        assert matched is not None and matched["code"] == "G1THXT001h24"
+
+    def test_slims_web_enrich_provider_paths_and_filtering(self):
+        from booksort.vision import slims_web_enrich as swe
+
+        class _Resp:
+            def __init__(self, code, data):
+                self.status_code = code
+                self._d = data
+
+            def json(self):
+                return self._d
+
+        # No grounded snippets returns deterministic error without LLM call
+        r_empty = swe.enrich_slims_with_web_search(
+            frame=None,
+            initial_fields={"title": "Toán 10"},
+            cfg={"gemini_api_key": "gk"},
+            snippets=[],
+            bypass_cache=True,
+        )
+        assert r_empty["ok"] is False and r_empty["error"] == "no_grounded_snippets"
+
+        # Grounded snippet where Gemini returns ungrounded author -> filtered error
+        sn = [{
+            "source": "Tiki",
+            "title": "Vật lí 10 (Kết nối tri thức)",
+            "snippet": "NXB Giáo dục Việt Nam | sách giáo khoa",
+            "link": "https://tiki.vn/vat-li-10-p1.html",
+        }]
+        r_filt = swe.enrich_slims_with_web_search(
+            frame=None,
+            initial_fields={"title": "Vật lí 10", "bo_sach": "Kết nối tri thức", "chuong_trinh": "ct2018"},
+            cfg={"cloud_provider": "gemini", "gemini_api_key": "gk"},
+            snippets=sn,
+            bypass_cache=True,
+            post_fn=lambda *a, **kw: _Resp(200, {
+                "candidates": [{"content": {"parts": [{"text": '{"tac_gia_chinh": "Người Không Tồn Tại"}'}]}}]
+            }),
+        )
+        assert r_filt["ok"] is False and r_filt["error"] == "ungrounded_fields_filtered"
+
+        # Gemini HTTP 500 -> automatic fallback to OpenRouter succeeds
+        calls = []
+
+        def _fallback_post(url, **kw):
+            calls.append(url)
+            if "googleapis.com" in url:
+                return _Resp(500, {})
+            return _Resp(200, {
+                "choices": [{"message": {"content": '{"nam_xb": "2024", "nha_xb": "Giáo dục Việt Nam"}'}}]
+            })
+
+        sn2 = [{
+            "source": "Tiki",
+            "title": "Vật lí 10 (Kết nối tri thức)",
+            "snippet": "NXB: Giáo dục Việt Nam | sách học sinh",
+            "link": "https://tiki.vn/vat-li-10-p2.html",
+        }]
+        r_fb = swe.enrich_slims_with_web_search(
+            frame=None,
+            initial_fields={"title": "Vật lí 10", "bo_sach": "Kết nối tri thức", "chuong_trinh": "ct2018", "publish_year": "2024"},
+            cfg={"cloud_provider": "gemini", "gemini_api_key": "gk", "openrouter_api_key": "ok"},
+            snippets=sn2,
+            bypass_cache=True,
+            post_fn=_fallback_post,
+        )
+        assert len(calls) == 2
+        assert r_fb["ok"] is True
+
+    def test_openrouter_fallback_cooldowns_and_gemini_slims_extract(self):
+        from booksort.vision import openrouter_client as orc
+        from booksort.vision import gemini_vision as gv
+
+        # Clear any prior cooldowns for synthetic keys
+        orc.reset_model_cooldowns()
+
+        # 429 on first key, success on second key
+        seen = []
+
+        def _call_429_then_ok(key, model, _to):
+            seen.append((key, model))
+            if key == "sk-fb-1":
+                return {"ok": False, "status": 429, "debug_code": "ERR_GEMINI_HTTP_429"}
+            return {"ok": True, "bin": "1R", "status": 200}
+
+        res_ok = orc._classify_with_fallback_impl(
+            ["sk-fb-1", "sk-fb-2"], "m-a", 8.0, _call_429_then_ok, fallback_pool=("m-a", "m-b"), default_bin="PASS"
+        )
+        assert res_ok["ok"] is True and ("sk-fb-2", "m-a") in seen
+
+        # 401 short-circuits immediately
+        seen.clear()
+        res_401 = orc._classify_with_fallback_impl(
+            ["sk-auth-fail", "sk-auth-2"], "m-a", 6.0,
+            lambda k, m, _to: (seen.append(k), {"ok": False, "status": 401})[1],
+            fallback_pool=("m-a", "m-b"), default_bin="PASS",
+        )
+        assert res_401["ok"] is False and seen == ["sk-auth-fail"]
+
+        # All cooled down returns RPM wait message without calling fn
+        res_cool = orc._classify_with_fallback_impl(
+            ["sk-auth-fail"], "m-a", 6.0,
+            lambda k, m, _to: pytest.fail("should not invoke cooled model"),
+            fallback_pool=("m-a",), default_bin="PASS",
+        )
+        assert res_cool["ok"] is False and "RPM" in res_cool["via"]
+
+        # extract_slims_metadata_with_gemini / with_openrouter mocked
+        class _Resp:
+            def __init__(self, code, payload):
+                self.status_code = code
+                self._p = payload
+
+            def json(self):
+                return self._p
+
+        assert gv.extract_slims_metadata_with_gemini(None, "")["ok"] is False
+        assert gv.extract_slims_metadata_with_openrouter(None, "")["ok"] is False
+
+        g_ok = gv.extract_slims_metadata_with_gemini(
+            None,
+            api_key="gk-test-extract",
+            pre_encoded_jpeg=b"\xff\xd8\xff\xd9",
+            post_fn=lambda *a, **kw: _Resp(200, {
+                "candidates": [{"content": {"parts": [{"text": '```json\n{"nhan_de": "Toán 10"}\n```'}]}}]
+            }),
+        )
+        assert g_ok["ok"] is True and g_ok["fields"]["nhan_de"] == "Toán 10"
+
+        g_bad = gv.extract_slims_metadata_with_gemini(
+            None,
+            api_key="gk-test-extract",
+            pre_encoded_jpeg=b"\xff\xd8\xff\xd9",
+            post_fn=lambda *a, **kw: _Resp(200, {
+                "candidates": [{"content": {"parts": [{"text": "[1, 2, 3]"}]}}]
+            }),
+        )
+        assert g_bad["ok"] is False and g_bad["via"] == "Gemini JSON lỗi"
+
+        o_ok = gv.extract_slims_metadata_with_openrouter(
+            None,
+            api_key="or-test-extract",
+            pre_encoded_jpeg=b"\xff\xd8\xff\xd9",
+            post_fn=lambda *a, **kw: _Resp(200, {
+                "choices": [{"message": {"content": '<think>hmm</think>{"nhan_de": "Văn 11"}'}}]
+            }),
+        )
+        assert o_ok["ok"] is True and o_ok["fields"]["nhan_de"] == "Văn 11"
+
+        o_bad = gv.extract_slims_metadata_with_openrouter(
+            None,
+            api_key="or-test-extract",
+            pre_encoded_jpeg=b"\xff\xd8\xff\xd9",
+            post_fn=lambda *a, **kw: _Resp(429, {}),
+        )
+        assert o_bad["ok"] is False and "429" in o_bad["via"]

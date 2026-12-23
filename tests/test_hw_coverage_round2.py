@@ -684,3 +684,186 @@ class TestRuntimeStatsAndCalibratorRound2:
         assert app.ser is None
         app.on_close()
         app.root.destroy.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# 4. Round 4: servo_calibrator.py, route_tracker.py, station_events.py boost
+# ---------------------------------------------------------------------------
+class TestServoCalibratorAndRouteTrackerRound4:
+    @staticmethod
+    def _make_cal_app():
+        app = sc.ServoCalibratorApp.__new__(sc.ServoCalibratorApp)
+        app.ser = None
+        app.ser_lock = threading.Lock()
+        app.serial_q = queue.Queue()
+        app.last_send_time = {"s1": 0.0, "s2": 0.0, "conv": 0.0}
+        app.config = {"port": "COM6"}
+        app.s1_live_angle = _StubVar(27)
+        app.s1_close_angle = _StubVar(27)
+        app.s1_open_angle = _StubVar(80)
+        app.s2_live_angle = _StubVar(20)
+        app.s2_close_angle = _StubVar(20)
+        app.s2_open_angle = _StubVar(80)
+        app.conv_running = _StubVar(False)
+        app.conv_forward = _StubVar(True)
+        app.conv_speed_var = _StubVar(180)
+        app.conv_pct_text = _StubVar("")
+        app.conv_dir_text = _StubVar("")
+        app.active_hold_var = _StubVar(True)
+        app.port_var = _StubVar("COM6")
+        app.port_cb = _StubWidget()
+        app.btn_connect = _StubWidget()
+        app.lbl_hw_status = _StubWidget()
+        app.lbl_conv_status = _StubWidget()
+        app.txt_log = _StubWidget()
+        app.root = types.SimpleNamespace(after=Mock(), destroy=Mock())
+        return app
+
+    def test_servo_calibrator_controls_save_and_serial_lifecycle(self, tmp_path, monkeypatch):
+        app = self._make_cal_app()
+        cfg_file = tmp_path / "config.json"
+        monkeypatch.setattr(sc, "CONFIG_FILE", str(cfg_file))
+
+        # _save_config success & failure
+        with patch("booksort.vision.gemini_vision.save_app_config", return_value={"saved": True}) as mock_save:
+            assert app._save_config() is True
+            mock_save.assert_called_once()
+        with patch("booksort.vision.gemini_vision.save_app_config", side_effect=OSError("disk full")):
+            assert app._save_config() is False
+
+        # save_and_apply_all both branches (ok / warn)
+        with patch.object(app, "_save_config", return_value=True), \
+                patch.object(sc.messagebox, "showinfo") as mock_info:
+            app.save_and_apply_all()
+            mock_info.assert_called_once()
+        with patch.object(app, "_save_config", return_value=False), \
+                patch.object(sc.messagebox, "showwarning") as mock_warn:
+            app.save_and_apply_all()
+            mock_warn.assert_called_once()
+
+        # Slider, lock, target angle, and sweep cycle
+        app._on_speed_slider_change("150")
+        assert "58%" in app.conv_pct_text.get()
+        app._on_slider_change(1, "45")
+        app._lock_single_servo(1, 45)
+        app.lock_both_servos()
+        app._apply_target_angle(2, 250, app.s2_live_angle)
+        assert app.s2_live_angle.get() == 180
+
+        scheduled = []
+        app.root.after = lambda delay, fn=None: scheduled.append(fn) if fn else None
+        with patch.object(sc.time, "sleep"):
+            app._test_sweep_cycle(1, 25, 85, app.s1_live_angle)
+            deadline = time.monotonic() + 2.0
+            while len(scheduled) < 4 and time.monotonic() < deadline:
+                time.sleep(0.01)
+        for fn in scheduled:
+            fn()
+        assert app.s1_live_angle.get() == 25
+
+        # refresh_ports selection priority: ESP32 VID > saved USB > first USB > saved > first > empty
+        p_esp = types.SimpleNamespace(device="COM9", description="USB JTAG", vid=0x303A)
+        p_usb = types.SimpleNamespace(device="COM6", description="USB CH340", vid=0x1A86)
+        p_bt = types.SimpleNamespace(device="COM3", description="Bluetooth Link", vid=None)
+        for ports, saved_port, expected in (
+            ([p_bt, p_usb, p_esp], "COM6", "COM9"),
+            ([p_bt, p_usb], "COM6", "COM6"),
+            ([p_bt, p_usb], "COM99", "COM6"),
+            ([p_bt], "COM3", "COM3"),
+            ([], "COM6", ""),
+        ):
+            app.config = {"port": saved_port}
+            with patch.object(sc.serial.tools.list_ports, "comports", return_value=ports):
+                app.refresh_ports()
+            assert app.port_var.get() == expected
+
+        # toggle_serial & connect_serial branches
+        app.port_var.set("")
+        app.connect_serial()
+        assert app.ser is None
+
+        app.port_var.set("COM9")
+        fail_ser = MagicMock()
+        fail_ser.open.side_effect = serial.SerialException("busy")
+        with patch.object(sc.serial, "Serial", return_value=fail_ser):
+            app.connect_serial()
+        assert app.ser is None
+
+        ok_ser = MagicMock()
+        ok_ser.in_waiting = 0
+        ok_ser.read.side_effect = serial.SerialException("eof")
+        with patch.object(sc.serial, "Serial", return_value=ok_ser), \
+                patch.object(sc.threading, "Thread") as mock_th:
+            app.toggle_serial()
+            assert app.ser is ok_ser
+            assert mock_th.call_count == 2
+            app.toggle_serial()
+            assert app.ser is None
+
+        # _heartbeat_thread sends PING then exits on write error
+        hb_ser = MagicMock()
+        hb_ser.write.side_effect = [None, serial.SerialException("lost")]
+        app.ser = hb_ser
+        with patch.object(sc.time, "sleep"):
+            app._heartbeat_thread(hb_ser)
+        assert hb_ser.write.call_count == 2
+
+        # _poll_serial_q drains data, err, and closed messages
+        app.ser = ok_ser
+        app.serial_q.put(("data", "CONV:ON"))
+        app.serial_q.put(("err", "lost link"))
+        app.serial_q.put(("closed", ok_ser))
+        app.root.after = Mock()
+        app._poll_serial_q()
+        assert app.ser is None
+        assert app.conv_running.get() is True
+        app.root.after.assert_called_once()
+
+    def test_route_tracker_and_station_events_edge_branches(self, monkeypatch):
+        # route_tracker edge branches
+        clock = [100.0]
+        tracker = rt.RouteTracker(ttl_s=10.0, clock=lambda: clock[0])
+        tracker.reserve_quota("10A1", "Toán", "1R", op_id="old_q", now=10.0)
+        # reserve_quota / reserve_inventory with ttl_s prunes expired entries
+        tracker.reserve_quota("10A1", "Lý", "1R", op_id="new_q", now=100.0, ttl_s=10.0)
+        assert "old_q" not in tracker.quota_pending
+        tracker.reserve_inventory("Hóa", "11", "2R", op_id="inv1", now=100.0, ttl_s=10.0)
+        # Malformed entries safely skipped
+        tracker.quota_pending["bad"] = ("only_one",)
+        tracker.inventory_pending["bad_inv"] = ("only_one",)
+        assert tracker.active_quota_counts(now=100.0) == {"10A1": {"Lý": 1}}
+        assert tracker.cancel_oldest_for_bin("PASS", reason="NO_MATCH") == []
+        # OP_FAIL on inventory entry records last_op_fail_at
+        _, inv_item = tracker.finish("inv1", False, reason="OP_FAIL", now=102.0)
+        assert inv_item is not None
+        assert tracker.recent_op_fail("2R", within_s=5.0, now=104.0) is True
+
+        # resolve_app_route_ttl_s invalid override falls back to FIFO config
+        app_bad_ttl = types.SimpleNamespace(route_pending_ttl_s="bad", fifo_to1_ms=5000, fifo_to2_ms=5000)
+        assert rt.resolve_app_route_ttl_s(app_bad_ttl) == 25.0
+
+        # _emit_route_log fallback chain
+        called = []
+        app_fb = types.SimpleNamespace(
+            _log_route_event=Mock(side_effect=RuntimeError("nope")),
+            log_esp=Mock(side_effect=RuntimeError("nope2")),
+            log_ai=lambda m: called.append(m),
+        )
+        rt._emit_route_log(app_fb, "hello")
+        assert called == ["hello"]
+
+        # station_events edge branches
+        monkeypatch.setenv(se.DISABLE_ENV, "1")
+        bus = se.EventBus(maxsize=8, autostart=False)
+        assert bus.flush(timeout=0.1) is True
+        for i in range(se._SEEN_ROUTE_LIMIT + 5):
+            assert bus._mark_seen(f"uid_{i}") is True
+        assert "uid_0" not in bus._seen
+        assert bus.note_servo(1) is True
+        assert bus.note_servo(9) is False
+        assert bus.note_servo("bad") is False
+        assert bus.note_sensor("UNKNOWN") is False
+        assert se._line_details("OTHER") == {}
+        assert se.motion_from_line("SENSORS:0,0,0") is None
+        bus.close()
+        assert bus.flush(timeout=0.05) is False
