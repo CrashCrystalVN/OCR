@@ -19,6 +19,7 @@ jobs:
       - run: pip install ruff==0.6.9
       - run: ruff check . --select F,E9,E722 --ignore F401
       - run: ruff check src/booksort --select B,SIM115,SIM114,SIM117,SIM118,C420,C408,PIE808,PIE810
+      - run: python -m compileall -q src tests scripts benchmarks
       - name: Check BLE/S110 ratchet
         run: python scripts/check_lint_ratchet.py --baseline .ruff-ble-s110-baseline.json
 
@@ -29,7 +30,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - run: pip install pip-audit
+      - run: pip install pip-audit==2.9.0
       - name: Scan Python dependencies for known CVEs
         run: |
           # CVE-2026-137940 (pillow 13.0.0): no upstream fix yet; affects only PIL.ImageMath divide/modulo on mode-I TIFF (unused by BookSort AI). Re-review on 2027-01-31.
@@ -48,6 +49,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: pip install --no-deps --no-build-isolation -e .
       - run: python scripts/verify_assets.py
+      - run: python benchmarks/verify_dataset.py
       - name: Run full pytest suite with coverage (loads tests/conftest.py isolation)
         run: python -m pytest tests/ -q --tb=short --cov=booksort --cov-report=term-missing:skip-covered --cov-report=xml:coverage.xml --cov-fail-under=79
 

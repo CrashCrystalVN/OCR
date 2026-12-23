@@ -57,7 +57,14 @@ def create_pages_blueprint(ctx, sa) -> Blueprint:
 
     @bp.get("/seed-covers/<path:filename>")
     def serve_seed_cover(filename):
-        resp = send_from_directory(os.path.join(ctx.db.base_dir, "seed_covers"), filename)
+        safe_name = os.path.basename(str(filename or ""))
+        if not safe_name or safe_name != filename:
+            return Response("Not Found", status=404)
+        seed_root = os.path.realpath(os.path.join(ctx.db.base_dir, "seed_covers"))
+        full_p = os.path.realpath(os.path.join(seed_root, safe_name))
+        if not full_p.startswith(seed_root + os.sep) or not os.path.isfile(full_p):
+            return Response("Not Found", status=404)
+        resp = send_from_directory(seed_root, safe_name)
         resp.headers["Cache-Control"] = "public, max-age=86400"
         return resp
 

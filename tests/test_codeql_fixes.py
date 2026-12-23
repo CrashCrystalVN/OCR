@@ -265,6 +265,192 @@ class TestCodeQLFixesAndSecurityHardening(unittest.TestCase):
                 patch("socket.getaddrinfo", side_effect=OSError("no dns")):
             self.assertEqual(pcs.get_lan_ips(), ["127.0.0.1"])
 
+    def test_teardown_calls_release_thread_connection(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = ldb.LibraryDB(db_path=os.path.join(td, "lib.db"), base_dir=td)
+            try:
+                app = sa.create_app(db)
+                client = app.test_client()
+                with patch.object(db, "release_thread_connection", wraps=db.release_thread_connection) as spy:
+                    r = client.get("/api/health")
+                self.assertEqual(r.status_code, 200)
+                spy.assert_called_once()
+            finally:
+                db.close()
+
+    def test_remote_is_local_rejects_empty_remote_addr(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = ldb.LibraryDB(db_path=os.path.join(td, "lib.db"), base_dir=td)
+            try:
+                app = sa.create_app(db)
+                client = app.test_client()
+                r = client.get("/api/books", environ_base={"REMOTE_ADDR": ""})
+                self.assertEqual(r.status_code, 403)
+            finally:
+                db.close()
+
+    def test_seed_covers_blocks_path_traversal(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = ldb.LibraryDB(db_path=os.path.join(td, "lib.db"), base_dir=td)
+            try:
+                seed_dir = os.path.join(td, "seed_covers")
+                os.makedirs(seed_dir, exist_ok=True)
+                with open(os.path.join(td, "secret.txt"), "w", encoding="utf-8") as fh:
+                    fh.write("nope")
+                app = sa.create_app(db)
+                client = app.test_client()
+                self.assertEqual(client.get("/seed-covers/../secret.txt").status_code, 404)
+                self.assertEqual(client.get("/seed-covers/sub/file.jpg").status_code, 404)
+            finally:
+                db.close()
+
+    def test_drive_url_sanitized_in_scans_and_metadata_update(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = ldb.LibraryDB(db_path=os.path.join(td, "lib.db"), base_dir=td)
+            try:
+                sc = db.record_scan({"ocr_text": "Vat Li 10", "bin": "1R"})
+                app = sa.create_app(db)
+                client = app.test_client()
+                r_bad = client.put(
+                    f"/api/scans/{sc['id']}/metadata",
+                    json={"drive_url": "javascript:alert(1)"},
+                )
+                self.assertEqual(r_bad.status_code, 200)
+                self.assertEqual(r_bad.get_json()["item"]["drive_url"], "")
+
+                r_ok = client.put(
+                    f"/api/scans/{sc['id']}/metadata",
+                    json={"drive_url": "https://drive.google.com/file/d/abc/view"},
+                )
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(
+                    r_ok.get_json()["item"]["drive_url"],
+                    "https://drive.google.com/file/d/abc/view",
+                )
+            finally:
+                db.close()
+
+    def test_cover_lookup_rate_limit_and_isbn_validation(self):
+        from booksort.web.blueprints import catalog as cat_bp
+
+        with tempfile.TemporaryDirectory() as td:
+            db = ldb.LibraryDB(db_path=os.path.join(td, "lib.db"), base_dir=td)
+            try:
+                app = sa.create_app(db)
+                client = app.test_client()
+                seen_isbn = []
+
+                def fake_lookup(_base, _t, author="", isbn=""):
+                    seen_isbn.append(isbn)
+                    return "", True
+
+                with cat_bp._COVER_RATE_LOCK:
+                    cat_bp._COVER_RATE_HITS.clear()
+                with patch.object(sa, "_lookup_official_cover_online", side_effect=fake_lookup):
+                    r_inj = client.get("/api/public/cover-lookup?title=Toan+10&isbn=BAD+INJECT")
+                    self.assertEqual(r_inj.status_code, 200)
+                    self.assertEqual(seen_isbn[-1], "")
+                    for _ in range(cat_bp._COVER_RATE_LIMIT - 1):
+                        client.get("/api/public/cover-lookup?title=Toan+10")
+                    r_429 = client.get("/api/public/cover-lookup?title=Toan+10")
+                    self.assertEqual(r_429.status_code, 429)
+                with cat_bp._COVER_RATE_LOCK:
+                    cat_bp._COVER_RATE_HITS.clear()
+            finally:
+                db.close()
+
+    def test_phone_cam_origin_rate_limit_and_stop_event(self):
+        buf = pcs.FrameRelayBuffer()
+        app = pcs.create_phone_cam_app(buf, auth_token="secret-tok")
+        client = app.test_client()
+        # Cross-origin /auth blocked
+        r_cors = client.post("/auth", json={"token": "secret-tok"}, headers={"Origin": "https://evil.example"})
+        self.assertEqual(r_cors.status_code, 403)
+        # Rate limit after repeated bad tokens
+        for _ in range(10):
+            r_bad = client.post("/auth", json={"token": "wrong"})
+            self.assertEqual(r_bad.status_code, 401)
+        self.assertEqual(client.post("/auth", json={"token": "wrong"}).status_code, 429)
+        # FrameRelayBuffer stop wakes wait_next immediately
+        buf.stop()
+        self.assertTrue(buf.is_stopped())
+        self.assertEqual(buf.wait_next(0, timeout=5.0), (None, 0))
+
+    def test_drive_cache_keeps_deleted_flag_true_if_db_update_fails_after_remove(self):
+        from booksort.data import drive_cache_sync as dsync
+
+        with tempfile.TemporaryDirectory() as td:
+            db = ldb.LibraryDB(os.path.join(td, "lib.db"), base_dir=td)
+            try:
+                scans_dir = os.path.join(td, "scans")
+                os.makedirs(scans_dir, exist_ok=True)
+                img_path = os.path.join(scans_dir, "20261223_001.jpg")
+                with open(img_path, "wb") as fh:
+                    fh.write(b"JPEG")
+                sc = db.record_scan({
+                    "scan_uid": "s-del", "scanned_at": "2026-12-23 09:00:00",
+                    "ocr_text": "Toan 10", "bin": "1R", "via": "Fast-Rule",
+                    "ocr_conf": 0.9, "image_path": "scans/20261223_001.jpg",
+                })
+                orig_upd = db.update_scan_metadata
+                calls = {"n": 0}
+
+                def flaky_upd(sid, meta, **kw):
+                    calls["n"] += 1
+                    if calls["n"] == 2:
+                        raise sqlite3.OperationalError("locked")
+                    return orig_upd(sid, meta, **kw)
+
+                def fake_post(url, json=None, timeout=25, allow_redirects=False):
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {"ok": True, "file_id": "D1", "url": "https://drive.google.com/file/d/D1/view", "size_bytes": 4},
+                    )
+
+                up = dsync.DriveCacheUploader(
+                    db_getter=lambda: db, scans_dir=scans_dir, enabled=True,
+                    webhook_url="https://script.google.com/macros/s/demo/exec",
+                    idle_delay_sec=0.0, delete_local=True, post_fn=fake_post,
+                )
+                with patch.object(db, "update_scan_metadata", side_effect=flaky_upd):
+                    res = up.process_once()
+                self.assertEqual(res["uploaded"], 1)
+                self.assertEqual(res["deleted"], 1)
+                self.assertFalse(os.path.isfile(img_path))
+                self.assertEqual(up.deleted_count, 1)
+                _ = sc
+            finally:
+                db.close()
+
+    def test_firebase_sync_total_docs_and_401_short_circuit(self):
+        db = SimpleNamespace(
+            get_public_catalog=lambda: {
+                "stats": {"total_titles": 1, "total_copies": 1, "available_copies": 1, "subjects_count": 1},
+                "inventory": [],
+                "items": [{"uid": "u1", "title": "Toan 10", "cover_image": ""}],
+            },
+            list_books=lambda per_page=200, page=1: {"items": ([{"id": 1, "title": "Toan 10"}, {"id": 2, "title": "Ly 10"}] if page == 1 else [])},
+            list_loans=lambda *, limit: [],
+        )
+        patch_calls = {"n": 0}
+
+        def fake_patch(url, headers=None, json=None, timeout=None):
+            patch_calls["n"] += 1
+            if patch_calls["n"] == 1:
+                return SimpleNamespace(status_code=200, text="")
+            return SimpleNamespace(status_code=401, text="expired")
+
+        with patch.object(fbsync, "_get_firebase_cli_access_token", return_value="tok"), \
+                patch.object(fbsync.requests, "patch", side_effect=fake_patch), \
+                patch.object(fbsync.requests, "post", return_value=SimpleNamespace(status_code=401, text="expired")):
+            res = fbsync.sync_to_firestore(db=db, project_id="proj-test")
+        # summary (1) + inventory (1) + u1 (1) + book_1 (1) + book_2 (1) = 5
+        self.assertEqual(res["total_docs"], 5)
+        self.assertEqual(res["synced_docs"], 1)
+        self.assertEqual(res["failed_docs"], 4)
+        # Should stop sequential retry after first 401 on batchWrite
+        self.assertEqual(patch_calls["n"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

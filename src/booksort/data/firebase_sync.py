@@ -864,14 +864,22 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
                     if isinstance(st, dict) and int(st.get("code") or 0) == 0:
                         confirmed[i] = True
         # Chỉ xác nhận tài liệu khi có bằng chứng thành công; tài liệu lỗi/chưa rõ thử lại tuần tự
+        auth_failed = resp is not None and int(getattr(resp, "status_code", 0) or 0) == 401
         for i, (col, doc_id, payload) in enumerate(chunk):
             if confirmed[i]:
                 synced_docs += 1
                 sync_stats["succeeded"] += 1
                 continue
+            if auth_failed:
+                sync_stats["failed"] += 1
+                sync_stats["failed_ids"].append(_doc_name(col, doc_id))
+                continue
             try:
                 r = _put_doc(col, doc_id, payload)
-                ok_one = getattr(r, "status_code", 0) < 400
+                st_code = int(getattr(r, "status_code", 0) or 0)
+                ok_one = st_code < 400
+                if st_code == 401:
+                    auth_failed = True
             except (requests.RequestException, OSError, ValueError, TypeError):
                 ok_one = False
             if ok_one:
@@ -934,7 +942,7 @@ def sync_to_firestore(db: ldb.LibraryDB = None, project_id: str = DEFAULT_PROJEC
         "ok": partial_failed == 0,
         "firestore_enabled": True,
         "synced_docs": synced_docs,
-        "total_docs": 1 + int(sync_stats["sent"]),
+        "total_docs": int(sync_stats["sent"]),
         "failed_docs": partial_failed,
         "failed_ids": sync_stats["failed_ids"][:50],
         "project_id": project_id,

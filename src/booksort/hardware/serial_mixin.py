@@ -889,12 +889,15 @@ class SerialHardwareMixin:
                     # Never leave a queued start or old route ahead of a stop.
                     keep = []
                     settings = []
+                    had_stop = False
                     while True:
                         try:
                             old = tx_q.get_nowait()
                         except queue.Empty:
                             break
-                        if old is None or old in ("ESTOP", "RESET", "CONV_OFF", "CLEAR_QUEUE") or (cmd == "CLEAR_QUEUE" and old == "CONV_ON"):
+                        if old is None:
+                            had_stop = True
+                        elif old in ("ESTOP", "RESET", "CONV_OFF", "CLEAR_QUEUE") or (cmd == "CLEAR_QUEUE" and old == "CONV_ON"):
                             keep.append(old)
                         elif str(old).startswith(("SPEED:", "S1_DELAY:", "S2_DELAY:", "REJECT_MS:", "SWEEP_HOLD:")):
                             settings.append(_TxCommand(str(old), port, session))
@@ -906,12 +909,11 @@ class SerialHardwareMixin:
                         keep = []
                         settings = []
                     for old in keep:
-                        if old is not None:
-                            tx_q.put(old)
+                        tx_q.put(old)
                     tx_q.put(item)
                     for setting in settings:
                         tx_q.put(setting)
-                    if None in keep:
+                    if had_stop:
                         tx_q.put(None)
                     return True
                 elif cmd == "STATUS" and tx_q.qsize() >= 32:

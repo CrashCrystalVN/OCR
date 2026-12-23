@@ -79,7 +79,7 @@ class WebAppContext:
     @staticmethod
     def remote_is_local() -> bool:
         remote = str(request.remote_addr or "").strip()
-        return remote in ("", "127.0.0.1", "::1", "::ffff:127.0.0.1")
+        return remote in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
     def pin_session_valid(self, tok: str) -> bool:
         if not tok:

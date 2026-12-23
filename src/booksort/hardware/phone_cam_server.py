@@ -130,6 +130,11 @@ def ensure_self_signed_cert(
                 encryption_algorithm=serialization.NoEncryption(),
             )
         )
+    if os.name != "nt":
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            _LOG.debug("Không đặt được chmod 0600 cho %s", key_path, exc_info=True)
     with open(cert_path, "wb") as fc:
         fc.write(cert.public_bytes(serialization.Encoding.PEM))
     return cert_path, key_path
@@ -171,6 +176,7 @@ class FrameRelayBuffer:
 
     def __init__(self):
         self._cond = threading.Condition()
+        self._stop_event = threading.Event()
         self._frame = None
         self._seq = 0
         self._width = 0
@@ -178,6 +184,14 @@ class FrameRelayBuffer:
         self._last_ts = 0.0
         self._fps_window = []
         self._fps = 0.0
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        with self._cond:
+            self._cond.notify_all()
+
+    def is_stopped(self) -> bool:
+        return self._stop_event.is_set()
 
     def update(self, jpeg_bytes: bytes) -> dict:
         now = time.monotonic()
@@ -200,7 +214,7 @@ class FrameRelayBuffer:
 
     def wait_next(self, last_seq: int, timeout: float = 2.0):
         with self._cond:
-            if self._seq <= last_seq:
+            if self._seq <= last_seq and not self._stop_event.is_set():
                 self._cond.wait(timeout=timeout)
             return self._frame, self._seq
 
@@ -698,9 +712,49 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
                 got = str(body.get("token") or "").strip()
         return got
 
+    auth_rate_lock = threading.Lock()
+    auth_fails: dict[str, list[float]] = {}
+
+    def _origin_same_host_ok() -> bool:
+        sec_fetch = str(request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch == "cross-site":
+            return False
+        origin = str(request.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if origin.lower() == "null":
+            return False
+        import urllib.parse as _up
+        try:
+            parsed = _up.urlsplit(origin)
+            return parsed.scheme.lower() in ("http", "https") and parsed.netloc.lower() == str(request.host or "").strip().lower()
+        except ValueError:
+            return False
+
+    def _auth_rate_limited(remote: str) -> bool:
+        now_m = time.monotonic()
+        with auth_rate_lock:
+            fails = [t for t in auth_fails.get(remote, []) if (now_m - t) < 60.0]
+            if fails:
+                auth_fails[remote] = fails
+            else:
+                auth_fails.pop(remote, None)
+            return len(fails) >= 10
+
+    def _note_auth_fail(remote: str) -> None:
+        now_m = time.monotonic()
+        with auth_rate_lock:
+            if len(auth_fails) >= 256 and remote not in auth_fails:
+                auth_fails.pop(next(iter(auth_fails)), None)
+            lst = [t for t in auth_fails.get(remote, []) if (now_m - t) < 60.0]
+            lst.append(now_m)
+            auth_fails[remote] = lst
+
     @app.before_request
     def _lan_token_guard():
         tok = app.auth_token
+        if request.path in ("/auth", "/upload") and not _origin_same_host_ok():
+            return jsonify({"ok": False, "error": "Nguồn yêu cầu không hợp lệ (Origin bị từ chối)"}), 403
         if not tok:
             return None
         remote = str(request.remote_addr or "").strip()
@@ -716,8 +770,11 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
             return None
         if request.method == "POST" and request.path == "/auth":
             return None
+        if _auth_rate_limited(remote or "unknown"):
+            return jsonify({"ok": False, "error": "Quá nhiều lần xác thực thất bại, thử lại sau 60s"}), 429
         got = _extract_request_cam_token(allow_json=False)
         if not got or not hmac.compare_digest(got.encode("utf-8"), tok.encode("utf-8")):
+            _note_auth_fail(remote or "unknown")
             return jsonify({"ok": False, "error": "Cần mã xác thực Phone Cam hợp lệ"}), 401
         return None
 
@@ -726,9 +783,15 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
         tok = app.auth_token
         if not tok:
             return jsonify({"ok": True})
+        remote = str(request.remote_addr or "unknown").strip() or "unknown"
+        if _auth_rate_limited(remote):
+            return jsonify({"ok": False, "error": "Quá nhiều lần xác thực thất bại, thử lại sau 60s"}), 429
         got = _extract_request_cam_token(allow_json=True)
         if not got or not hmac.compare_digest(got.encode("utf-8"), tok.encode("utf-8")):
+            _note_auth_fail(remote)
             return jsonify({"ok": False, "error": "Cần mã xác thực Phone Cam hợp lệ"}), 401
+        with auth_rate_lock:
+            auth_fails.pop(remote, None)
         resp = jsonify({"ok": True})
         resp.set_cookie(
             "bs_cam_token",
@@ -785,8 +848,10 @@ def create_phone_cam_app(relay: FrameRelayBuffer = None, auth_token: str = None)
     def mjpeg_video():
         def _gen():
             last_seq = 0
-            while True:
+            while not buf.is_stopped():
                 frame, seq = buf.wait_next(last_seq, timeout=2.0)
+                if buf.is_stopped():
+                    break
                 if frame is not None and seq != last_seq:
                     last_seq = seq
                     header = (
@@ -867,6 +932,9 @@ def stop_phone_cam_servers():
         info = _BG_PHONE_INFO
         _BG_PHONE_INFO = None
     if isinstance(info, dict):
+        relay = info.get("relay")
+        if relay is not None and hasattr(relay, "stop"):
+            relay.stop()
         for k in ("http_server", "https_server"):
             srv = info.get(k)
             if srv is not None:

@@ -1188,8 +1188,10 @@ function sortCatalogItems(items, sortMode) {
 }
 
 const COVER_LOOKUP_CACHE = new Map();
+let _bookGridRenderSeq = 0;
 
 function renderBookGrid() {
+  const myRenderSeq = ++_bookGridRenderSeq;
   const grid = document.getElementById('book-grid');
   const sortMode = (document.getElementById('pub-sort') && document.getElementById('pub-sort').value) || 'default';
   displayedItems = sortCatalogItems(catalogItems, sortMode);
@@ -1241,6 +1243,7 @@ function renderBookGrid() {
     if (!batch.length) return;
 
     async function fetchOne(entry) {
+      if (myRenderSeq !== _bookGridRenderSeq) return;
       const { b, idx } = entry;
       const cacheKey = `${b.title}|${b.author || ''}|${b.isbn || ''}`;
       let coverUrl = COVER_LOOKUP_CACHE.get(cacheKey);
@@ -1260,6 +1263,7 @@ function renderBookGrid() {
         }
         COVER_LOOKUP_CACHE.set(cacheKey, coverUrl);
       }
+      if (myRenderSeq !== _bookGridRenderSeq) return;
       if (!coverUrl) return;
       b.pdf_cover_url = coverUrl;
       const card = grid.querySelector(`.book-card[data-book-idx="${idx}"] .cover-frame`);
@@ -1269,7 +1273,7 @@ function renderBookGrid() {
         img.alt = `Bìa PDF ${b.title || ''}`;
         img.loading = 'lazy';
         img.decoding = 'async';
-        img.onerror = () => { card.innerHTML = buildStyledFallback(b); };
+        img.onerror = () => { if (myRenderSeq === _bookGridRenderSeq) card.innerHTML = buildStyledFallback(b); };
         card.innerHTML = '';
         card.appendChild(img);
       }

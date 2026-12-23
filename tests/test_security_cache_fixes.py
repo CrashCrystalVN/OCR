@@ -239,7 +239,7 @@ class TestSSRFHardening(unittest.TestCase):
                 # Cho phép redirect hợp lệ sang script.googleusercontent.com bằng GET không gửi lại token
                 get_calls = []
 
-                def fake_get(url, timeout=None, allow_redirects=False):
+                def fake_get(self, url, timeout=None, allow_redirects=False, headers=None, **kw):
                     get_calls.append((url, allow_redirects))
                     return SimpleNamespace(
                         status_code=200,
@@ -247,13 +247,13 @@ class TestSSRFHardening(unittest.TestCase):
                     )
 
                 with patch.object(
-                    dsync.requests,
+                    dsync.requests.Session,
                     "post",
                     return_value=SimpleNamespace(
                         status_code=302,
                         headers={"Location": "https://script.googleusercontent.com/macros/echo?lib=1"},
                     ),
-                ) as m_post, patch.object(dsync.requests, "get", side_effect=fake_get):
+                ) as m_post, patch.object(dsync.requests.Session, "get", fake_get):
                     r_ok = dsync.test_drive_webhook("https://script.google.com/macros/s/demo/exec", token="secret")
                     self.assertTrue(r_ok["ok"])
                     self.assertEqual(m_post.call_args.kwargs.get("allow_redirects"), False)

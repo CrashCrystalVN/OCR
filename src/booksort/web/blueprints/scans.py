@@ -37,7 +37,7 @@ def create_scans_blueprint(ctx, sa) -> Blueprint:
         img_name = os.path.basename(item.get("image_path") or "")
         has_local = bool(img_name and os.path.isfile(os.path.join(ctx.scans_root, img_name)))
         drive_file_id = str(meta.get("drive_file_id") or "").strip()
-        drive_url = str(meta.get("drive_url") or "").strip()
+        drive_url = sa._safe_drive_url(meta.get("drive_url") or "")
         if has_local:
             item["image_url"] = f"/scans/{urllib.parse.quote(img_name)}"
             item["storage_state"] = "local+drive" if drive_file_id else "local"
@@ -109,6 +109,9 @@ def create_scans_blueprint(ctx, sa) -> Blueprint:
     @bp.put("/api/scans/<int:scan_id>/metadata")
     def api_update_scan_metadata(scan_id: int):
         body = request.get_json(silent=True) or {}
+        if isinstance(body, dict) and "drive_url" in body:
+            body = dict(body)
+            body["drive_url"] = sa._safe_drive_url(body.get("drive_url") or "")
         updated = ctx.db.update_scan_metadata(scan_id, body, merge=True, mark_reviewed=True)
         if not updated:
             return jsonify({"ok": False, "error": "Không tìm thấy lượt quét"}), 404

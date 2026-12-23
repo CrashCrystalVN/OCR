@@ -155,6 +155,20 @@ def get_debug_logger(log_path: str = None) -> logging.Logger:
         logger = logging.getLogger("booksort_debug")
         logger.setLevel(logging.DEBUG)
         logger.propagate = False
+        target_abs = os.path.abspath(str(path))
+        if logger.handlers and log_path is not None:
+            existing_match = any(
+                os.path.abspath(str(getattr(h, "baseFilename", ""))) == target_abs
+                for h in logger.handlers
+                if isinstance(h, RotatingFileHandler)
+            )
+            if not existing_match:
+                for h in list(logger.handlers):
+                    try:
+                        h.close()
+                    except OSError:
+                        _LOG.debug("Bỏ qua lỗi đóng handler cũ", exc_info=True)
+                    logger.removeHandler(h)
         if not logger.handlers:
             try:
                 handler = RotatingFileHandler(

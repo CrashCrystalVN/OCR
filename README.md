@@ -20,7 +20,7 @@ Hệ thống tích hợp phần cứng băng tải + servo (ESP32-S3), thị gi�
 | `src/booksort/runtime/` | `process_manager.py`, `undo_restore.py`. |
 | `esp32_firmware/` | Firmware ESP32-S3 **V2.8.0** (FIFO 2 trạm, debounce, checksum `*XX`, watchdog 5s, E-stop GPIO13). |
 | `benchmarks/` | `runner.py` (schema v1.0 tách `exact_match` vs `ocr_readability`), `synthetic_gen.py` (16 ảnh bìa không bản quyền), `verify_dataset.py` (SHA-256), `manifest.json`, `legacy/`. |
-| `tests/` | **58 file test (`660 passed, 0 warnings, 58 subtests passed`, coverage `80.05%`, sàn CI `79%`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` (autouse leak guard) và kiểm chứng 89/89 route Flask (`test_web_route_parity.py`). |
+| `tests/` | **58 file test (`680 passed, 0 warnings, 58 subtests passed`, coverage `80.14%`, sàn CI `79%`)** chạy qua `pytest` kèm cô lập `tests/conftest.py` (autouse leak guard) và kiểm chứng 89/89 route Flask (`test_web_route_parity.py`). |
 
 ## 2. Cấu hình, Secrets & Dữ liệu runtime
 

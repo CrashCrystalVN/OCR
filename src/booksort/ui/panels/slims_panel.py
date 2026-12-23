@@ -234,5 +234,5 @@ class SlimsPanelMixin:
         self.slims_19_box.configure(state="disabled")
 
         self.slims_19_cards = ctk.CTkScrollableFrame(right, fg_color=C_BG, corner_radius=10)
-        self.slims_19_cards.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        self.slims_19_cards.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 12))
 

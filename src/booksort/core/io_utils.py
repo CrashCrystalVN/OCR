@@ -58,7 +58,15 @@ def file_lock(path: str, timeout: float = 10.0):
                             time.sleep(0.03)
                 else:
                     import fcntl
-                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    deadline = time.monotonic() + max(0.1, float(timeout))
+                    while True:
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError(f"Không lấy được khóa tệp: {lock_path}") from None
+                            time.sleep(0.03)
             except Exception:
                 try:
                     os.close(fd)

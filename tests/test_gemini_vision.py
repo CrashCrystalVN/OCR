@@ -894,6 +894,7 @@ class TestGeminiConfigAndDeviceDiscovery(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
         # Chế độ strict giữ đúng model legacy Decision-1 (phục vụ tái lập báo cáo đã nộp)
+        gv.reset_model_cooldowns()
         strict_calls = []
         def _post_strict(url, headers=None, json=None, timeout=10.0):
             strict_calls.append(json.get("model"))

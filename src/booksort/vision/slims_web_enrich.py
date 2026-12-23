@@ -1006,6 +1006,29 @@ def enrich_slims_with_web_search(
             cache_obj.put(cache_key, clean_res, ttl=30.0 * 86400.0)
         return clean_res
 
+    def _fallback_to_det(failed_res: dict) -> dict:
+        if det_fields and any(
+            str(det_fields.get(k) or "").strip()
+            for k in _SLIMS_WEB_ENRICH_KEYS
+            if k != "nguon_tra_cuu"
+        ):
+            fb_out = {
+                "ok": True,
+                "fields": dict(det_fields),
+                "t_api_ms": int((time.time() - t0) * 1000),
+                "via": f"Deterministic-Fallback ({snippet_src or eff_backend})",
+                "error": "",
+                "snippet_count": len(snippets_list),
+                "snippet_backend": snippet_src or eff_backend,
+                "used_deterministic": True,
+            }
+            if not bypass_cache and not has_explicit_snippets and cache_obj is not None and cache_key:
+                raw_isbn = re.sub(r"[^0-9X]", "", str(det_fields.get("isbn") or "").upper())
+                if not raw_isbn or _valid_isbn13_chk(raw_isbn):
+                    cache_obj.put(cache_key, fb_out, ttl=30.0 * 86400.0)
+            return fb_out
+        return failed_res
+
     if eff_backend in ("serper", "free", "vn_book_api", "auto"):
         if provider == "gemini" and gm_key and conf.get("slims_force_openrouter") is not True:
             res = _call_gemini_grounding(use_search_tool=False)
@@ -1015,7 +1038,7 @@ def enrich_slims_with_web_search(
                 r_or = _call_openrouter_web(use_plugin=False)
                 if r_or.get("ok"):
                     return _finalize_and_cache(r_or)
-            return res
+            return _fallback_to_det(res)
         elif or_key:
             res = _call_openrouter_web(use_plugin=False)
             if res.get("ok"):
@@ -1024,10 +1047,10 @@ def enrich_slims_with_web_search(
                 r_gm = _call_gemini_grounding(use_search_tool=False)
                 if r_gm.get("ok"):
                     return _finalize_and_cache(r_gm)
-            return res
+            return _fallback_to_det(res)
         elif gm_key:
             res = _call_gemini_grounding(use_search_tool=False)
-            return _finalize_and_cache(res) if res.get("ok") else res
+            return _finalize_and_cache(res) if res.get("ok") else _fallback_to_det(res)
     elif provider == "gemini" and conf.get("slims_force_openrouter") is not True:
         res = _call_gemini_grounding()
         if res.get("ok"):
@@ -1036,7 +1059,7 @@ def enrich_slims_with_web_search(
             r_or = _call_openrouter_web(use_plugin=(eff_backend == "openrouter_plugin"))
             if r_or.get("ok"):
                 return _finalize_and_cache(r_or)
-        return res
+        return _fallback_to_det(res)
     else:
         res = _call_openrouter_web(use_plugin=(eff_backend == "openrouter_plugin"))
         if res.get("ok"):
@@ -1047,5 +1070,5 @@ def enrich_slims_with_web_search(
                 return _finalize_and_cache(r_gm)
         if eff_backend == "openrouter_plugin":
             r_fb = _call_openrouter_web(use_plugin=False)
-            return _finalize_and_cache(r_fb) if r_fb.get("ok") else res
-        return res
+            return _finalize_and_cache(r_fb) if r_fb.get("ok") else _fallback_to_det(res)
+        return _fallback_to_det(res)

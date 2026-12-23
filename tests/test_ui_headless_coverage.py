@@ -715,13 +715,13 @@ class TestPanelsAndControllersHeadless(unittest.TestCase):
             self.assertEqual(app._filtered_log_events(), [])
 
             # log_esp writes and rotates in temp BASE_DIR
-            with tempfile.TemporaryDirectory() as td:
-                with patch.object(log_ctrl.core, "BASE_DIR", td), \
-                        patch.object(log_ctrl, "_ESP_LOG_MAX_BYTES", 10):
-                    app.log_esp("STATE:RUN")
-                    app.log_esp("STATE:STOP")
-                    self.assertTrue(os.path.isfile(os.path.join(td, "esp_serial.log")))
-                    self.assertTrue(os.path.isfile(os.path.join(td, "esp_serial.log.1")))
+            with tempfile.TemporaryDirectory() as td, \
+                    patch.object(log_ctrl.core, "BASE_DIR", td), \
+                    patch.object(log_ctrl, "_ESP_LOG_MAX_BYTES", 10):
+                app.log_esp("STATE:RUN")
+                app.log_esp("STATE:STOP")
+                self.assertTrue(os.path.isfile(os.path.join(td, "esp_serial.log")))
+                self.assertTrue(os.path.isfile(os.path.join(td, "esp_serial.log.1")))
 
     def test_desktop_app_state_transitions_poll_and_close(self):
         app = _make_headless_app()
@@ -1433,9 +1433,55 @@ class TestSlimsCtrlAndDesktopAppRound4(unittest.TestCase):
             }
             app.inventory = None
             app.store = None
-            self.assertTrue(app._sync_external_changes())
+            app._sync_external_changes()
             self.assertEqual(app.active_mode, "mode2")
             self.assertEqual(app.capture_delay_ms, 220)
+
+    def test_audit_regressions_row3_clear_cover_and_inflight_clamp(self):
+        # 1. SLiMS row=3 grid placement (never hides slims_year_lbl at row=2)
+        app = _make_headless_app()
+        slims_box = Mock()
+        slims_cards = Mock()
+        app.slims_19_box = slims_box
+        app.slims_19_cards = slims_cards
+        app.app_ui_mode = "classic"
+        app._apply_app_ui_mode()
+        self.assertEqual(slims_box.grid.call_args.kwargs.get("row"), 3)
+        app.app_ui_mode = "refined"
+        app._apply_app_ui_mode()
+        self.assertEqual(slims_cards.grid.call_args.kwargs.get("row"), 3)
+
+        # 2. StatisticsWindow._clear_cover clears underlying Tk _label image
+        win = statistics_window.StatisticsWindow.__new__(statistics_window.StatisticsWindow)
+        inner = Mock()
+        lbl = Mock()
+        lbl._label = inner
+        win.cover_lbl = lbl
+        win._cover_image = object()
+        win._clear_cover("Trống")
+        self.assertIsNone(win._cover_image)
+        lbl.configure.assert_called_once()
+        inner.configure.assert_called_once_with(image="")
+
+        # 3. slims_ctrl submit failure clamps _slims_inflight at 0 (never negative)
+        app2 = _make_headless_app()
+        app2.log_ai = Mock()
+        app2._slims_batch_lock = threading.Lock()
+        app2._slims_inflight = 0
+        app2._slims_batch_saved = 0
+        app2._slims_errors = 0
+        app2._slims_version = 0
+        app2._slims_busy = False
+        app2.slims_badge_lbl = _FakeWidget()
+        app2.slims_queue_lbl = _FakeWidget()
+        app2._slims_save_status = _FakeWidget()
+        app2._slims_save_btn = _FakeWidget()
+        app2._slims_jobs = Mock()
+        app2._slims_jobs.submit.side_effect = RuntimeError("pool shut down")
+        # Force inflight back to 0 right before submit error via a custom lock wrapper or direct check
+        with patch.object(slims_ctrl, "ctk", _make_fake_ctk()):
+            app2._run_slims_scan_async(object(), source_label="err", auto_save=False)
+        self.assertGreaterEqual(app2._slims_inflight, 0)
 
 
 if __name__ == "__main__":

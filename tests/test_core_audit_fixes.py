@@ -1503,8 +1503,11 @@ class TestRound4CoreCoverageBoost:
         calls = []
 
         def _fallback_post(url, **kw):
+            from urllib.parse import urlsplit
+
             calls.append(url)
-            if "googleapis.com" in url:
+            host = (urlsplit(url).hostname or "").lower()
+            if host == "generativelanguage.googleapis.com" or host.endswith(".googleapis.com"):
                 return _Resp(500, {})
             return _Resp(200, {
                 "choices": [{"message": {"content": '{"nam_xb": "2024", "nha_xb": "Giáo dục Việt Nam"}'}}]
@@ -1614,3 +1617,179 @@ class TestRound4CoreCoverageBoost:
             post_fn=lambda *a, **kw: _Resp(429, {}),
         )
         assert o_bad["ok"] is False and "429" in o_bad["via"]
+
+
+# ============================================================================
+# 8. 3-Reviewer Audit Regressions (CodeQL #23, P1/P2 fixes from #78/#84)
+# ============================================================================
+class TestThreeReviewerCoreFixes:
+    def test_openrouter_decision_includes_http_status_and_exc_status(self):
+        from booksort.vision import openrouter_client as orc
+
+        frame = _make_textured_cover(seed=14, h=220, w=180)
+
+        class _Resp:
+            status_code = 429
+            text = "rate limit"
+
+            def json(self):
+                return {"error": {"message": "rate limit"}}
+
+        res_429 = orc.classify_image_with_openrouter_decision(
+            frame, api_key="or-dec-test", post_fn=lambda *a, **kw: _Resp()
+        )
+        assert res_429["ok"] is False and res_429["status"] == 429
+
+        res_exc = orc.classify_image_with_openrouter_decision(
+            frame, api_key="or-dec-test", post_fn=lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom"))
+        )
+        assert res_exc["ok"] is False and res_exc["status"] == 0
+
+    def test_slims_web_enrich_falls_back_to_det_fields_when_llm_fails(self):
+        from booksort.vision import slims_web_enrich as swe
+
+        # Snippet has valid year + pages + ISBN (partial -> triggers LLM), but LLM returns HTTP 429
+        sn = [{
+            "source": "Tiki",
+            "title": "Toán 10 (Kết nối tri thức với cuộc sống)",
+            "snippet": "NXB Giáo dục Việt Nam | Năm XB: 2024 | Số trang: 120 trang | ISBN: 978-604-0-31896-1",
+            "link": "https://tiki.vn/toan-10-kntt-p999.html",
+        }]
+
+        class _Resp429:
+            status_code = 429
+
+            def json(self):
+                return {}
+
+        res = swe.enrich_slims_with_web_search(
+            frame=None,
+            initial_fields={"title": "Toán 10", "bo_sach": "Kết nối tri thức", "chuong_trinh": "ct2018"},
+            cfg={"cloud_provider": "gemini", "gemini_api_key": "gk-test"},
+            snippets=sn,
+            bypass_cache=True,
+            post_fn=lambda *a, **kw: _Resp429(),
+        )
+        assert res["ok"] is True
+        assert "Deterministic-Fallback" in res["via"]
+        assert res["fields"]["isbn"] == "9786040318961"
+        assert res["fields"]["nam_xb"] == "2024"
+
+    def test_local_llm_mode6_prompt_uses_3class_bin_classes(self):
+        from booksort.ocr import core as ocr_core
+
+        captured = {}
+
+        class _FakeResp:
+            status_code = 200
+
+            def json(self):
+                return {"response": '{"bin": "2R", "reason": "dung lop 10/2"}'}
+
+        def _fake_post(_url, json=None, timeout=None):
+            captured["prompt"] = (json or {}).get("prompt", "")
+            return _FakeResp()
+
+        res = ocr_core.classify_with_local_llm(
+            "Ngữ văn 10 Tập 1",
+            mode_key="mode6",
+            custom_rules={
+                "active_class": "10/1",
+                "bin_classes": {"1R": "10/1", "2R": "10/2", "PASS": "10/3"},
+                "classes": {
+                    "10/1": {"grade": "10", "bin1_subject": "Toán", "bin1_target": 5, "bin2_subject": "", "bin2_target": 0, "bin3_subject": "", "bin3_target": 0},
+                    "10/2": {"grade": "10", "bin1_subject": "Ngữ Văn", "bin1_target": 5, "bin2_subject": "", "bin2_target": 0, "bin3_subject": "", "bin3_target": 0},
+                    "10/3": {"grade": "10", "bin1_subject": "Tiếng Anh", "bin1_target": 5, "bin2_subject": "", "bin2_target": 0, "bin3_subject": "", "bin3_target": 0},
+                },
+                "done": {},
+            },
+            post_fn=_fake_post,
+        )
+        assert res is not None and res[0] == "2R"
+        assert "10/1" in captured["prompt"] and "10/2" in captured["prompt"] and "10/3" in captured["prompt"]
+
+    def test_effective_openrouter_model_detects_jev_decision_in_mode3(self):
+        from booksort.vision.classification_mixin import ClassificationPipelineMixin
+
+        class _App(ClassificationPipelineMixin):
+            openrouter_model = "typesafe/jev-1.14"
+
+        app = _App()
+        assert app._effective_openrouter_model("mode3") != "typesafe/jev-1.14"
+        assert app._effective_openrouter_model("mode1") == "typesafe/jev-1.14"
+
+    def test_cover_cnn_accepts_grayscale_and_bgra_inputs(self):
+        from booksort.ocr import cover_bank as cb_mod
+
+        clf = cb_mod.CoverCNNClassifier(weights_path="nonexistent.pth")
+
+        class _FakeTensor:
+            def __init__(self, arr):
+                self._a = np.asarray(arr, dtype=np.float32)
+
+            def unsqueeze(self, axis):
+                return _FakeTensor(np.expand_dims(self._a, axis))
+
+            def to(self, _dev):
+                return self
+
+            def argmax(self):
+                return _FakeTensor(np.argmax(self._a))
+
+            def item(self):
+                return float(self._a) if self._a.ndim == 0 else float(self._a.flat[0])
+
+            def __getitem__(self, idx):
+                return _FakeTensor(self._a[idx])
+
+        class _FakeTorch:
+            float32 = np.float32
+
+            @staticmethod
+            def from_numpy(arr):
+                return _FakeTensor(arr)
+
+            @staticmethod
+            def softmax(t, dim=1):
+                ex = np.exp(t._a - np.max(t._a, axis=dim, keepdims=True))
+                return _FakeTensor(ex / np.sum(ex, axis=dim, keepdims=True))
+
+            class inference_mode:
+                def __enter__(self):
+                    return None
+
+                def __exit__(self, *args):
+                    return False
+
+        clf._torch = _FakeTorch()
+        clf._device = "cpu"
+        clf._model = lambda _x: (_FakeTensor([[10.0, 0.0, 0.0, 0.0]]), _FakeTensor([[10.0, 0.0, 0.0]]), _FakeTensor([[10.0]]))
+        clf._has_subject_head = False
+
+        for ch in (1, 3, 4):
+            cov = _make_textured_cover(seed=22, h=200, w=200, channels=ch)
+            out = clf.predict(cov, mode_key="mode1", min_conf=0.8, pre_cropped=True)
+            assert out is not None and out["bin"] == "1R"
+
+    def test_slims_exporter_xlsx_zip_bomb_and_pdf_page_cap(self):
+        import io
+        import zipfile
+        from booksort.library import slims_exporter as sx
+
+        # Build a tiny compressed xlsx zip bomb (>30 MB uncompressed zeros)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("xl/worksheets/sheet1.xml", b"0" * (31 * 1024 * 1024))
+        with pytest.raises(ValueError, match="30 MB"):
+            sx._parse_invoice_xlsx_bytes(buf.getvalue())
+
+        # PDF page-count cap (>100 pages rejected)
+        class _FakeReader:
+            pages = [object()] * 101
+
+            def __init__(self, _stream):
+                pass
+
+        with mock.patch.dict(sys.modules, {"pypdf": types.SimpleNamespace(PdfReader=_FakeReader)}):
+            with pytest.raises(ValueError, match="100 trang"):
+                sx.parse_invoice_pdf_bytes(b"%PDF-1.4")

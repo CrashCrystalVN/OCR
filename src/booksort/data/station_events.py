@@ -265,6 +265,9 @@ class EventBus:
     def emit(self, code, details=None):
         if code not in EVENT_CODES:
             return False
+        with self._lock:
+            if self._closing:
+                return False
         event = {"code": code, "details": dict(details or {}), "ts": self._clock()}
         if self._autostart:
             self._ensure_worker()
@@ -400,6 +403,8 @@ class EventBus:
     def flush(self, timeout=2.0):
         if self._worker is None and not self._queue.unfinished_tasks:
             return True
+        if self._closing and self._worker is None:
+            return False
         if self._worker is None:
             self._ensure_worker()
         deadline = time.monotonic() + timeout

@@ -442,7 +442,7 @@ def classify_image_with_openrouter_decision(
         status = int(getattr(resp, "status_code", 500) or 500)
         if status >= 400:
             return {
-                "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+                "ok": False, "status": status, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
                 "confidence": 0.0, "via": f"Decision HTTP {status}", "error": f"HTTP {status}",
                 "crop": crop, "box": box, "t_api_ms": ms, "raw_response": getattr(resp, "text", "")[:300],
             }
@@ -681,7 +681,7 @@ def classify_image_with_openrouter_decision(
         }
     except (requests.RequestException, OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         return {
-            "ok": False, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
+            "ok": False, "status": 0, "bin": default_bin, "title": "", "category": "", "subject": "", "grade": "",
             "confidence": 0.0, "via": "Decision Lỗi", "error": str(e),
             "crop": crop, "box": box, "t_api_ms": int((time.time() - t0) * 1000), "raw_response": "",
         }

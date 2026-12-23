@@ -333,7 +333,15 @@ class VisualCoverBank:
         }
 
 
-def fuse_ocr_and_visual_cover(ocr_text: str, ocr_conf: float, visual_hit: dict, mode_key: str = "mode1", custom_rules: dict = None) -> tuple[str, float, bool]:
+def fuse_ocr_and_visual_cover(
+    ocr_text: str,
+    ocr_conf: float,
+    visual_hit: dict,
+    mode_key: str = "mode1",
+    custom_rules: dict = None,
+    subject_rules: dict = None,
+    class_rules: dict = None,
+) -> tuple[str, float, bool]:
     """Hợp nhất kết quả EasyOCR và VisualCoverBank; chỉ bổ sung khi OCR thiếu dữ kiện và chống xung đột môn/lớp."""
     txt = str(ocr_text or "").strip()
     conf = float(ocr_conf or 0.0)
@@ -343,7 +351,13 @@ def fuse_ocr_and_visual_cover(ocr_text: str, ocr_conf: float, visual_hit: dict, 
     v_title = str(visual_hit["title"]).strip()
     v_conf = float(visual_hit.get("conf", 0.85) or 0.85)
 
-    cur_rule = fast_rule_2servo(txt, mode_key, custom_rules=custom_rules) if txt else None
+    cur_rule = fast_rule_2servo(
+        txt,
+        mode_key,
+        custom_rules=custom_rules,
+        subject_rules=subject_rules,
+        class_rules=class_rules,
+    ) if txt else None
     norm_t = normalize(txt) if txt else ""
     comp_t = text_compact(txt) if txt else ""
     ocr_gr = _extract_grade(norm_t, comp_t) if txt else None
@@ -475,7 +489,13 @@ class CoverCNNClassifier:
                     tight = VisualCoverBank.extract_tight_book_crop(img_bgr, scan_zone="full")
                     work_im = tight if (tight is not None and getattr(tight, "size", 0) > 0) else img_bgr
             im = cv2.resize(work_im, (192, 192), interpolation=cv2.INTER_AREA)
-            rgb = cv2.cvtColor(im, cv2.COLOR_BGR2RGB).astype(np.float32) * (1.0 / 255.0)
+            if im.ndim == 2:
+                rgb = cv2.cvtColor(im, cv2.COLOR_GRAY2RGB)
+            elif im.ndim == 3 and im.shape[2] == 4:
+                rgb = cv2.cvtColor(im, cv2.COLOR_BGRA2RGB)
+            else:
+                rgb = cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
+            rgb = rgb.astype(np.float32) * (1.0 / 255.0)
             normed = (rgb - self._NORM_MEAN) / self._NORM_STD
             x = torch.from_numpy(normed.transpose(2, 0, 1)).unsqueeze(0).to(self._device)
             with torch.inference_mode():

@@ -69,7 +69,13 @@ class SlimsControllerMixin:
         self._submit_slims_camera(isinstance(getattr(self, "_last_slims_info", None), dict))
 
     def _submit_slims_camera(self, merge):
-        if getattr(self, "_slims_inflight", 0) >= 8:
+        lock = getattr(self, "_slims_batch_lock", None)
+        if lock is not None:
+            with lock:
+                inflight = int(getattr(self, "_slims_inflight", 0) or 0)
+        else:
+            inflight = int(getattr(self, "_slims_inflight", 0) or 0)
+        if inflight >= 8:
             self._slims_state("Đang bận · chờ hàng đợi", C_AMBER)
             return
         frame, error = self._fresh_slims_frame()
@@ -363,7 +369,7 @@ class SlimsControllerMixin:
             self._slims_jobs.submit(_worker)
         except RuntimeError as exc:
             with self._slims_batch_lock:
-                self._slims_inflight -= 1
+                self._slims_inflight = max(0, self._slims_inflight - 1)
             self._slims_error(version, f"{source_label} · Không xếp được việc: {exc}")
 
     def _slims_upload_voucher(self):

@@ -1075,7 +1075,10 @@ def parse_invoice_pdf_bytes(pdf_bytes: bytes) -> dict:
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(pdf_bytes))
-    full_text = "\n".join((p.extract_text() or "") for p in reader.pages)
+    max_pages = 100
+    if len(reader.pages) > max_pages:
+        raise ValueError(f"Tệp PDF vượt quá giới hạn {max_pages} trang")
+    full_text = "\n".join((p.extract_text() or "") for p in reader.pages[:max_pages])
 
     inv_no_m = re.search(r"Số\s*:\s*(\d{5,10})", full_text)
     serial_m = re.search(r"Ký hiệu\s*:\s*([A-Z0-9]+)", full_text)
@@ -1269,9 +1272,17 @@ def _parse_tabular_rows(rows: list[list[str]], header: dict) -> list[dict]:
 
 
 def _parse_invoice_xlsx_bytes(xlsx_bytes: bytes) -> dict:
+    import zipfile
+
     import openpyxl
 
-    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=True)
+    max_uncompressed = 30 * 1024 * 1024
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
+        total_size = sum(info.file_size for info in zf.infolist())
+        if total_size > max_uncompressed:
+            raise ValueError("Tệp Excel sau giải nén vượt quá giới hạn 30 MB")
+
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), read_only=True, data_only=True)
     try:
         ws = wb.active
         all_rows: list[list[str]] = []

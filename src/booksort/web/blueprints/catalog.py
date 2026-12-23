@@ -24,6 +24,31 @@ from flask import Blueprint, Response, jsonify, render_template, request, send_f
 _LOG = logging.getLogger(__name__)
 
 
+_COVER_LOOKUP_SEM = threading.BoundedSemaphore(4)
+_COVER_RATE_LOCK = threading.Lock()
+_COVER_RATE_HITS: dict[str, list[float]] = {}
+_COVER_RATE_LIMIT = 30
+_COVER_RATE_WINDOW_S = 60.0
+
+
+def _cover_lookup_rate_ok(remote: str) -> bool:
+    now_m = time.monotonic()
+    with _COVER_RATE_LOCK:
+        if len(_COVER_RATE_HITS) >= 512 and remote not in _COVER_RATE_HITS:
+            stale = [k for k, ts in _COVER_RATE_HITS.items() if not ts or (now_m - max(ts)) >= _COVER_RATE_WINDOW_S]
+            for k in stale:
+                _COVER_RATE_HITS.pop(k, None)
+            if len(_COVER_RATE_HITS) >= 512:
+                _COVER_RATE_HITS.pop(next(iter(_COVER_RATE_HITS)), None)
+        hits = [t for t in _COVER_RATE_HITS.get(remote, []) if (now_m - t) < _COVER_RATE_WINDOW_S]
+        if len(hits) >= _COVER_RATE_LIMIT:
+            _COVER_RATE_HITS[remote] = hits
+            return False
+        hits.append(now_m)
+        _COVER_RATE_HITS[remote] = hits
+        return True
+
+
 def create_catalog_blueprint(ctx, sa) -> Blueprint:
     bp = Blueprint("booksort_catalog", __name__)
 
@@ -72,11 +97,20 @@ def create_catalog_blueprint(ctx, sa) -> Blueprint:
     def api_public_cover_lookup():
         title = str(request.args.get("title") or "").strip()
         author = str(request.args.get("author") or "").strip()
-        isbn = str(request.args.get("isbn") or "").strip()
+        raw_isbn = str(request.args.get("isbn") or "").strip()
+        isbn = sa._norm_isbn(raw_isbn) or "" if raw_isbn else ""
         if len(sa._norm_vn_text(title)) < 3 or sa._norm_vn_text(title) == "khac truyen":
             return jsonify({"ok": True, "cover_url": "", "cached": True})
-        # GET chỉ đọc: tuyệt đối không ghi DB/không mutate scan từ endpoint công khai.
-        cover_url, was_cached = sa._lookup_official_cover_online(ctx.db.base_dir, title, author=author, isbn=isbn)
+        remote = str(request.remote_addr or "unknown").strip() or "unknown"
+        if not _cover_lookup_rate_ok(remote):
+            return jsonify({"ok": False, "error": "Quá nhiều yêu cầu tra cứu bìa sách, vui lòng thử lại sau"}), 429
+        if not _COVER_LOOKUP_SEM.acquire(blocking=False):
+            return jsonify({"ok": False, "error": "Hệ thống đang bận tra cứu bìa sách"}), 503
+        try:
+            # GET chỉ đọc: tuyệt đối không ghi DB/không mutate scan từ endpoint công khai.
+            cover_url, was_cached = sa._lookup_official_cover_online(ctx.db.base_dir, title, author=author, isbn=isbn)
+        finally:
+            _COVER_LOOKUP_SEM.release()
         return jsonify({"ok": True, "cover_url": cover_url, "cached": was_cached})
 
     @bp.post("/api/books/import-from-scans")

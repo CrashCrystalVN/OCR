@@ -2184,6 +2184,9 @@ function renderCharts() {
     }
   });
 
+  const moreBox = document.getElementById('more-charts-box');
+  if (!moreBox || !moreBox.open) return;
+
   const vl = DASH.via_top.length ? DASH.via_top.map(x => x[0]) : ['Chưa có lượt quét'];
   const vv = DASH.via_top.length ? DASH.via_top.map(x => x[1]) : [0];
   upsertChart('chartVia', {

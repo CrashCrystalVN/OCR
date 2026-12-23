@@ -134,14 +134,13 @@ class TestCoreHardening:
     def test_io_utils_reentrant_lock_weakref_and_atomic_write_errors(self, tmp_path):
         target = tmp_path / "state.json"
         # Re-entrant locking on same thread must succeed without deadlocking
-        with io_utils.file_lock(str(target), timeout=1.0):
-            with io_utils.file_lock(str(target), timeout=1.0):
-                assert io_utils.atomic_write_json(
-                    str(target),
-                    {"k": "v"},
-                    indent=2,
-                    separators=(",", ": "),
-                ) is True
+        with io_utils.file_lock(str(target), timeout=1.0), io_utils.file_lock(str(target), timeout=1.0):
+            assert io_utils.atomic_write_json(
+                str(target),
+                {"k": "v"},
+                indent=2,
+                separators=(",", ": "),
+            ) is True
         assert json.loads(target.read_text(encoding="utf-8")) == {"k": "v"}
 
         # WeakValueDictionary releases unused lock entries after GC
@@ -844,9 +843,8 @@ class TestRuntimeAndBenchmarks:
 
         mgr = pm.DashboardProcessManager()
         # LAN bind rejected when admin PIN is missing
-        with patch("booksort.web.server_app._required_admin_pin_for_dir", return_value=""):
-            with pytest.raises(ValueError):
-                mgr.start(host="0.0.0.0", port=8080, data_dir="")
+        with patch("booksort.web.server_app._required_admin_pin_for_dir", return_value=""), pytest.raises(ValueError):
+            mgr.start(host="0.0.0.0", port=8080, data_dir="")
 
         # Concurrent start() spawns only ONE child process
         created = []
@@ -957,3 +955,135 @@ class TestRuntimeAndBenchmarks:
         rt_res = mod.evaluate_realtime_constraint([10.0, 10.5], distance_cm=100.0, lat_p95_ms=200)
         assert rt_res["trials"] == 2
         assert rt_res["s1_margin_ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# 5. 3-Reviewer deep-audit regressions (#77 / #79)
+# ---------------------------------------------------------------------------
+class TestThreeReviewerAuditRegressions:
+    def test_estop_preserves_shutdown_sentinel_none(self):
+        class _App(sm.SerialHardwareMixin):
+            def __init__(self):
+                self.ser_lock = threading.Lock()
+                self.ser = Mock()
+                self._serial_tx_q = queue.Queue()
+                self.ui_q = queue.Queue()
+
+            def log_esp(self, _m):
+                pass
+
+        app = _App()
+        app._serial_tx_q.put("1R@op1")
+        app._serial_tx_q.put("SPEED:120")
+        app._serial_tx_q.put(None)
+        assert app.send_cmd("ESTOP") is True
+        items = []
+        while not app._serial_tx_q.empty():
+            items.append(app._serial_tx_q.get_nowait())
+        assert items == ["ESTOP", None]
+
+    def test_book_lookup_pinned_host_header_and_redirect_close(self):
+        from booksort.data import book_lookup as bl
+
+        captured = {}
+
+        class _FakeSession:
+            def __init__(self):
+                self.trust_env = True
+                self.mounts = {}
+
+            def mount(self, prefix, adapter):
+                self.mounts[prefix] = adapter
+
+            def get(self, url, headers=None, timeout=None, allow_redirects=None):
+                captured["url"] = url
+                captured["headers"] = dict(headers or {})
+                captured["trust_env"] = self.trust_env
+                return types.SimpleNamespace(status_code=200, headers={}, close=lambda: None)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        with patch.object(bl.requests, "Session", return_value=_FakeSession()):
+            resp = bl._pinned_requests_get("https://example.org/cover.jpg", ["93.184.216.34"], headers={"User-Agent": "UA"})
+        assert resp.status_code == 200
+        assert captured["headers"]["Host"] == "example.org"
+        assert captured["headers"]["User-Agent"] == "UA"
+        assert captured["trust_env"] is False
+
+        closed = []
+        redirect_resp = types.SimpleNamespace(
+            status_code=302,
+            headers={"Location": "https://example.org/final.jpg"},
+            close=lambda: closed.append("302"),
+        )
+        final_resp = types.SimpleNamespace(status_code=200, headers={}, close=lambda: closed.append("200"))
+        responses = [redirect_resp, final_resp]
+
+        def fake_get(url, **_kw):
+            return responses.pop(0)
+
+        with patch.object(bl, "_resolve_and_validate_url", return_value=(True, ["93.184.216.34"])):
+            out = bl._safe_http_get(fake_get, "https://example.org/start.jpg")
+        assert out is final_resp
+        assert closed == ["302"]
+
+    def test_servo_calibrator_reset_buffer_failure_and_closing_guard(self):
+        from booksort.hardware import servo_calibrator as sc
+        import serial as _serial
+
+        app = sc.ServoCalibratorApp.__new__(sc.ServoCalibratorApp)
+        app.ser = None
+        app.ser_lock = threading.Lock()
+        app.serial_q = queue.Queue()
+        app._closing = False
+        app._poll_job = "job-1"
+        app.port_var = types.SimpleNamespace(get=lambda: "COM9")
+        app.txt_log = types.SimpleNamespace(insert=lambda *a: None, see=lambda *a: None)
+        app.btn_connect = types.SimpleNamespace(configure=lambda **kw: None)
+        app.lbl_hw_status = types.SimpleNamespace(configure=lambda **kw: None)
+        app.root = MagicMock()
+
+        broken_ser = MagicMock()
+        broken_ser.reset_input_buffer.side_effect = _serial.SerialException("unplugged")
+        with patch.object(sc.serial, "Serial", return_value=broken_ser):
+            app.connect_serial()
+        broken_ser.close.assert_called_once()
+        assert app.ser is None
+
+        app.on_close()
+        app.root.after_cancel.assert_called_once_with("job-1")
+        app.root.after.reset_mock()
+        app._poll_serial_q()
+        app.root.after.assert_not_called()
+
+    def test_station_events_emit_and_flush_after_close(self, monkeypatch):
+        monkeypatch.setenv(se.DISABLE_ENV, "1")
+        bus = se.EventBus(maxsize=4, autostart=False)
+        assert bus.emit(se.MOTION_RUN) is True
+        bus.close()
+        assert bus.emit(se.MOTION_STOP) is False
+        assert bus.flush(timeout=0.5) is False
+
+    def test_debug_logger_replaces_handler_for_new_log_path(self, tmp_path):
+        from booksort.core import debug_logger as dbg
+
+        p1 = str(tmp_path / "dbg1.log")
+        p2 = str(tmp_path / "dbg2.log")
+        try:
+            lg1 = dbg.get_debug_logger(log_path=p1)
+            lg1.info("hello-one")
+            lg2 = dbg.get_debug_logger(log_path=p2)
+            lg2.info("hello-two")
+            assert os.path.isfile(p2)
+            with open(p2, encoding="utf-8") as fh:
+                assert "hello-two" in fh.read()
+        finally:
+            lg = dbg.get_debug_logger()
+            for h in list(lg.handlers):
+                h.close()
+                lg.removeHandler(h)
+            dbg._LOGGER = None

@@ -484,6 +484,15 @@ def _safe_cover_url(url: str) -> str:
     return u
 
 
+def _safe_drive_url(url: str) -> str:
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if u.startswith(("https://drive.google.com/", "https://docs.google.com/")):
+        return u
+    return ""
+
+
 def _norm_isbn(isbn) -> str | None:
     return normalize_isbn(isbn) or None
 
@@ -761,7 +770,10 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
     def _from_google() -> str:
         try:
             import requests as _req
-            q_str = f"isbn:{isbn.strip()}" if str(isbn or "").strip() else f"{norm_t} {author.strip()}".strip()
+            safe_isbn = _norm_isbn(isbn) if str(isbn or "").strip() else ""
+            if str(isbn or "").strip() and not safe_isbn:
+                return ""
+            q_str = f"isbn:{safe_isbn}" if safe_isbn else f"{norm_t} {author.strip()}".strip()
             r = _req.get(
                 "https://www.googleapis.com/books/v1/volumes",
                 params={"q": q_str, "maxResults": 5},
@@ -771,7 +783,7 @@ def _lookup_official_cover_online(base_dir: str, title: str, author: str = "", i
                 for item in (r.json().get("items") or []):
                     vi = item.get("volumeInfo") or {}
                     cand_title = f"{vi.get('title') or ''} {vi.get('subtitle') or ''}".strip()
-                    if not str(isbn or "").strip() and not _is_cover_title_match(norm_t, cand_title):
+                    if not safe_isbn and not _is_cover_title_match(norm_t, cand_title):
                         continue
                     links = vi.get("imageLinks") or {}
                     th = _clean_th(links.get("thumbnail") or links.get("smallThumbnail") or "")
@@ -1103,7 +1115,7 @@ def build_dashboard_payload(db: ldb.LibraryDB = None) -> dict:
         if not isinstance(meta, dict):
             meta = {}
         drive_file_id = str(meta.get("drive_file_id") or "").strip()
-        drive_url = str(meta.get("drive_url") or "").strip()
+        drive_url = _safe_drive_url(meta.get("drive_url") or "")
         if has_local:
             img_url = f"/scans/{urllib.parse.quote(img_name)}"
             storage_state = "local+drive" if drive_file_id else "local"
@@ -1382,8 +1394,8 @@ def create_app(db: ldb.LibraryDB = None) -> Flask:
     @app.teardown_appcontext
     def _release_request_db_connection(_exc):
         try:
-            target_db.close_thread_connection()
-        except (sqlite3.Error, OSError, AttributeError) as exc:
+            target_db.release_thread_connection()
+        except (sqlite3.Error, OSError) as exc:
             _LOG.debug("Bỏ qua lỗi đóng kết nối DB thread (%s)", exc, exc_info=True)
 
     app.register_blueprint(create_telemetry_blueprint(target_db))

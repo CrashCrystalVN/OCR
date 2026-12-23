@@ -8,6 +8,7 @@ book_lookup.py - Tra cứu & kiểm chứng dữ liệu sách:
   4. Hỗ trợ chấm quy tắc Mode 3 theo Thể loại, Tên NXB/NSX, Nội dung và Khoảng giá tiền.
 """
 
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import difflib
@@ -206,6 +207,7 @@ class BookMetadataCache:
         self.positive_ttl_sec = max(60.0, float(positive_ttl_sec or 30.0 * 86400.0))
         self.negative_ttl_sec = max(10.0, float(negative_ttl_sec or 900.0))
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._dirty = False
         self._save_timer = None
         self._write_failures = 0
@@ -235,61 +237,77 @@ class BookMetadataCache:
             except (OSError, json.JSONDecodeError, ValueError, TypeError):
                 self.data = {}
 
-    def _write_disk_locked(self, from_timer: bool = False) -> bool:
-        self._save_timer = None
-        parent_dir = os.path.dirname(os.path.abspath(str(self.path)))
-        # Chỉ bỏ qua tạo thư mục cha khi timer chạy sau lúc thư mục tồn tại ban đầu đã bị xóa (vd dọn temp test).
-        allow_create = (not from_timer) or (not self._parent_existed_at_init) or os.path.isdir(parent_dir)
-        ok = False
-        err = None
-        try:
-            ok = bool(atomic_write_json(
-                self.path,
-                self.data,
-                separators=(",", ":"),
-                ensure_ascii=False,
-                create_parent=allow_create,
-            ))
-        except (OSError, ValueError, TypeError) as e:
-            err = e
+    def _write_disk_io(self, from_timer: bool = False) -> bool:
+        """Ghi cache bẩn ra đĩa tuần tự theo `_io_lock` nhưng KHÔNG giữ `_lock` trong lúc I/O."""
+        with self._io_lock:
+            with self._lock:
+                self._save_timer = None
+                if not self._dirty:
+                    return True
+                parent_dir = os.path.dirname(os.path.abspath(str(self.path)))
+                # Chỉ bỏ qua tạo thư mục cha khi timer chạy sau lúc thư mục tồn tại ban đầu đã bị xóa (vd dọn temp test).
+                allow_create = (not from_timer) or (not self._parent_existed_at_init) or os.path.isdir(parent_dir)
+                snapshot = copy.deepcopy(self.data)
+                self._dirty = False
+
             ok = False
+            err = None
+            try:
+                ok = bool(atomic_write_json(
+                    self.path,
+                    snapshot,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                    create_parent=allow_create,
+                ))
+            except (OSError, ValueError, TypeError) as e:
+                err = e
+                ok = False
 
-        if ok:
-            self._dirty = False
-            self._write_failures = 0
-            return True
+            with self._lock:
+                if ok:
+                    if not self._dirty:
+                        self._write_failures = 0
+                    return True
 
-        # Giữ nguyên _dirty = True để retry hoặc flush() lúc đóng app ghi lại, tránh mất cache.
-        self._dirty = True
-        self._write_failures += 1
-        _LOG.warning(
-            "Không ghi được tệp cache sách %s (lần %d)%s",
-            self.path,
-            self._write_failures,
-            f": {err}" if err else "",
-        )
-        if err is not None:
-            dbglog.log_debug_error("ERR_BOOK_CACHE_WRITE", "Không ghi được tệp cache sách", level="WARNING", err=err)
-        else:
-            dbglog.log_debug_error("ERR_BOOK_CACHE_WRITE", "Không ghi được tệp cache sách", level="WARNING")
-        if from_timer and allow_create and self._write_failures <= self._max_auto_retries:
-            delay = min(10.0, 0.5 * (2 ** (self._write_failures - 1)))
-            self._schedule_retry_locked(delay)
-        return False
+                # Giữ nguyên _dirty = True để retry hoặc flush() lúc đóng app ghi lại, tránh mất cache.
+                self._dirty = True
+                self._write_failures += 1
+                _LOG.warning(
+                    "Không ghi được tệp cache sách %s (lần %d)%s",
+                    self.path,
+                    self._write_failures,
+                    f": {err}" if err else "",
+                )
+                if err is not None:
+                    dbglog.log_debug_error("ERR_BOOK_CACHE_WRITE", "Không ghi được tệp cache sách", level="WARNING", err=err)
+                else:
+                    dbglog.log_debug_error("ERR_BOOK_CACHE_WRITE", "Không ghi được tệp cache sách", level="WARNING")
+                if from_timer and allow_create and self._write_failures <= self._max_auto_retries:
+                    delay = min(10.0, 0.5 * (2 ** (self._write_failures - 1)))
+                    self._schedule_retry_locked(delay)
+                return False
+
+    def _write_disk_locked(self, from_timer: bool = False) -> bool:
+        """Alias tương thích ngược (an toàn khi gọi trực tiếp khi đã hoặc chưa giữ `_lock`)."""
+        locked = self._lock.locked()
+        if locked:
+            self._lock.release()
+        try:
+            return self._write_disk_io(from_timer=from_timer)
+        finally:
+            if locked:
+                self._lock.acquire()
 
     def _save(self):
-        self._write_disk_locked(from_timer=False)
+        self._write_disk_io(from_timer=False)
 
     def _schedule_retry_locked(self, delay: float = 0.25):
         if self._save_timer is not None:
             return
 
         def _bg():
-            with self._lock:
-                if self._dirty:
-                    self._write_disk_locked(from_timer=True)
-                else:
-                    self._save_timer = None
+            self._write_disk_io(from_timer=True)
 
         tm = threading.Timer(max(0.05, float(delay)), _bg)
         tm.daemon = True
@@ -303,15 +321,18 @@ class BookMetadataCache:
 
     def flush(self):
         """Ghi ngay cache bẩn ra đĩa (dùng khi tắt app hoặc kiểm thử)."""
-        with self._lock:
-            if self._save_timer is not None:
-                try:
-                    self._save_timer.cancel()
-                except (AttributeError, RuntimeError):
-                    _LOG.debug("Bỏ qua lỗi (%s:218)", __name__, exc_info=True)
-                self._save_timer = None
-            if self._dirty:
-                self._write_disk_locked(from_timer=False)
+        while True:
+            with self._lock:
+                if self._save_timer is not None:
+                    try:
+                        self._save_timer.cancel()
+                    except (AttributeError, RuntimeError):
+                        _LOG.debug("Bỏ qua lỗi (%s:218)", __name__, exc_info=True)
+                    self._save_timer = None
+                if not self._dirty:
+                    return
+            if not self._write_disk_io(from_timer=False):
+                return
 
     def _prune_locked(self, now: float):
         expired = []
@@ -1417,6 +1438,9 @@ def _is_real_requests_getter(getter) -> bool:
 def _pinned_requests_get(url: str, ips: list[str], headers=None, timeout: float = 0.7):
     import urllib.parse
     orig_host = (urllib.parse.urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    req_headers = dict(headers) if headers else {}
+    if orig_host and not any(k.lower() == "host" for k in req_headers):
+        req_headers["Host"] = orig_host
     ordered_ips = [ip for ip in ips if ":" not in ip] + [ip for ip in ips if ":" in ip]
     last_exc = None
     for idx, pinned_ip in enumerate(ordered_ips):
@@ -1426,7 +1450,7 @@ def _pinned_requests_get(url: str, ips: list[str], headers=None, timeout: float 
             sess.mount("https://", adapter)
             sess.mount("http://", adapter)
             try:
-                return sess.get(url, headers=headers, timeout=timeout, allow_redirects=False)
+                return sess.get(url, headers=req_headers, timeout=timeout, allow_redirects=False)
             except requests.exceptions.ConnectionError as exc:
                 last_exc = exc
                 if idx + 1 < len(ordered_ips):
@@ -1459,6 +1483,9 @@ def _safe_http_get(getter, url: str, headers=None, timeout: float = 0.7, max_red
         if code in (301, 302, 303, 307, 308):
             hdr_map = getattr(resp, "headers", None) or {}
             loc = hdr_map.get("Location") or hdr_map.get("location") or ""
+            close_fn = getattr(resp, "close", None)
+            if callable(close_fn):
+                close_fn()
             if not loc:
                 return None
             cur = urllib.parse.urljoin(cur, str(loc).strip())
@@ -2853,6 +2880,22 @@ _VN_SEARCH_SESSION = requests.Session()
 _VN_SEARCH_SESSION.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=16))
 _VN_SEARCH_SESSION.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
 _VN_SEARCH_POOL = ThreadPoolExecutor(max_workers=12)
+
+
+def _shutdown_book_lookup_resources():
+    cache = globals().get("_DEFAULT_CACHE")
+    if cache is not None:
+        try:
+            cache.flush()
+        except (OSError, RuntimeError, ValueError, TypeError):
+            _LOG.debug("Bỏ qua lỗi flush cache khi thoát", exc_info=True)
+    try:
+        _VN_SEARCH_POOL.shutdown(wait=False, cancel_futures=True)
+    except (RuntimeError, OSError):
+        _LOG.debug("Bỏ qua lỗi đóng _VN_SEARCH_POOL", exc_info=True)
+
+
+atexit.register(_shutdown_book_lookup_resources)
 
 
 def _score_vn_snippet(

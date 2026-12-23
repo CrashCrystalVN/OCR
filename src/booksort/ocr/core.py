@@ -1319,22 +1319,27 @@ def classify_with_local_llm(
             else MODES.get("mode6", {}).get("class_rules")
         )
         cr = normalize_class_quota_rules(cr_src)
-        ac = cr["active_class"]
-        cc = cr["classes"][ac]
-        dm = cr["done"].get(ac, {})
-        gr_s = cc.get("grade") or parse_class_grade(ac) or ""
-        gr_hint = f" (BẮT BUỘC đúng Lớp {gr_s})" if (cr.get("strict_grade", True) and gr_s) else ""
+        bin_classes = cr.get("bin_classes") or {}
         valid_bins.add("REJECT")
         lines_m6 = []
-        for bc, sk, tk in (("1R", "bin1_subject", "bin1_target"), ("2R", "bin2_subject", "bin2_target"), ("PASS", "bin3_subject", "bin3_target")):
-            sn = cc[sk]
-            tn = cc[tk]
-            dn = int(dm.get(sn, 0) or 0)
-            if tn <= 0 or dn >= tn:
-                lines_m6.append(f"- REJECT: Môn {sn} lớp {ac} đã đủ/tắt định mức ({dn}/{tn}) -> băng tải đi lùi")
+        for bc in ("1R", "2R", "PASS"):
+            cname = str(bin_classes.get(bc) or cr["active_class"]).strip()
+            cc = cr["classes"].get(cname) or cr["classes"][cr["active_class"]]
+            gr_s = cc.get("grade") or parse_class_grade(cname) or ""
+            gr_hint = f" (BẮT BUỘC đúng Lớp {gr_s})" if (cr.get("strict_grade", True) and gr_s) else ""
+            dm = cr["done"].get(cname, {})
+            subj_parts = []
+            for sk, tk in (("bin1_subject", "bin1_target"), ("bin2_subject", "bin2_target"), ("bin3_subject", "bin3_target")):
+                sn = cc.get(sk) or ""
+                tn = int(cc.get(tk) or 0)
+                dn = int(dm.get(sn, 0) or 0)
+                if sn and tn > 0 and dn < tn:
+                    subj_parts.append(f"{sn} (cần {tn - dn})")
+            if subj_parts:
+                lines_m6.append(f"- {bc}: Lớp {cname}{gr_hint} — {', '.join(subj_parts)}")
             else:
-                lines_m6.append(f"- {bc}: Môn {sn}{gr_hint} (cần thêm {tn - dn} cuốn cho lớp {ac})")
-        lines_m6.append("- REJECT: Sách sai khối lớp, môn khác ngoài 3 môn trên, hoặc truyện/tài liệu khác (băng tải đi lùi)")
+                lines_m6.append(f"- REJECT: Lớp {cname} đã đủ/tắt định mức -> băng tải đi lùi")
+        lines_m6.append("- REJECT: Sách sai khối lớp, môn khác ngoài định mức, hoặc truyện/tài liệu khác (băng tải đi lùi)")
         rules_txt = "\n".join(lines_m6)
         extra_note = ""
     elif mode_key == "mode5":

@@ -242,7 +242,7 @@ class ClassificationPipelineMixin:
             snap = _get_active_job_snap(self)
             mk = snap.active_mode if snap is not None else getattr(self, "active_mode", "mode1")
         raw_m = str(getattr(self, "openrouter_model", gv.DEFAULT_OPENROUTER_MODEL) or gv.DEFAULT_OPENROUTER_MODEL).strip()
-        if mk == "mode3" and "gemini-decision-1" in raw_m.lower():
+        if mk == "mode3" and gv._is_decision_model(raw_m):
             return str(getattr(gv, "DEFAULT_MODE3_OPENROUTER_MODEL", "google/gemma-4-26b-a4b-it"))
         return raw_m
 
@@ -2447,7 +2447,13 @@ class ClassificationPipelineMixin:
             t_first = c_first["text"]
             early = bool(t_first and (
                 ClassificationPipelineMixin._store_lookup(self, t_first, mode=mk_now)
-                or core.fast_rule_2servo(t_first, mk_now, custom_rules=rules_now, subject_rules=subj_rules_now)
+                or core.fast_rule_2servo(
+                    t_first,
+                    mk_now,
+                    custom_rules=rules_now,
+                    subject_rules=subj_rules_now,
+                    class_rules=_effective_class_rules(self, base_rules=cls_rules_now) if mk_now == "mode6" else None,
+                )
                 or c_first["conf"] >= 0.7
             ))
 
@@ -2513,7 +2519,13 @@ class ClassificationPipelineMixin:
                             tight_q = bc
                     vhit = cb.match(tight_q) if tight_q is not None else None
                 fused_txt, fused_conf, used_vis = core.fuse_ocr_and_visual_cover(
-                    text, conf, vhit, mode_key=mk_now, custom_rules=rules_now,
+                    text,
+                    conf,
+                    vhit,
+                    mode_key=mk_now,
+                    custom_rules=rules_now,
+                    subject_rules=subj_rules_now,
+                    class_rules=_effective_class_rules(self, base_rules=cls_rules_now) if mk_now == "mode6" else None,
                 )
                 if used_vis:
                     text, conf = fused_txt, fused_conf

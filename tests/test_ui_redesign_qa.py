@@ -159,6 +159,8 @@ class TestWebTemplatePolishAndA11y(unittest.TestCase):
         self.assertIn('id="img-modal" role="dialog" aria-modal="true"', html)
         self.assertIn(".rfid-modal-grid", html)
         self.assertIn("@media (max-width: 420px)", html)
+        # Skip hidden chart rendering when #more-charts-box is collapsed
+        self.assertIn("if (!moreBox || !moreBox.open) return;", html)
 
     def test_public_subject_bar_wraps_and_dark_mode_badges_use_on_primary(self):
         html = self._read_tpl("public.html")
@@ -174,6 +176,9 @@ class TestWebTemplatePolishAndA11y(unittest.TestCase):
         # Keyboard and ARIA support
         self.assertIn('tabindex="0" role="button"', html)
         self.assertIn('aria-pressed="true"', html)
+        # Stale cover hydration guard across re-sort / re-filter
+        self.assertIn("let _bookGridRenderSeq = 0;", html)
+        self.assertIn("if (myRenderSeq !== _bookGridRenderSeq) return;", html)
 
     def test_judge_contrast_m6_theme_and_progressbar_a11y(self):
         html = self._read_tpl("judge.html")
@@ -183,6 +188,7 @@ class TestWebTemplatePolishAndA11y(unittest.TestCase):
         self.assertIn('role="progressbar"', html)
         self.assertIn('aria-valuenow="0"', html)
         self.assertIn('role="group" aria-label="Lọc nhật ký hoạt động"', html)
+        self.assertIn("repeat(auto-fit, minmax(170px, 1fr))", html)
 
     def test_statistics_theme_support_and_kpi_grid(self):
         html = self._read_tpl("statistics.html")

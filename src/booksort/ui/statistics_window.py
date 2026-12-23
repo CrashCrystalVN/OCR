@@ -783,6 +783,16 @@ class StatisticsWindow(ctk.CTkToplevel):
             self._hw_labels[key].configure(text=_format_metric(key, d.get(key)))
         self._draw_hw()
 
+    def _clear_cover(self, text: str, text_color=C_MUTED):
+        self._cover_image = None
+        self.cover_lbl.configure(image=None, text=text, text_color=text_color)
+        inner_lbl = getattr(self.cover_lbl, "_label", None)
+        if inner_lbl is not None:
+            try:
+                inner_lbl.configure(image="")
+            except tk.TclError:
+                pass
+
     def _render_history(self, d):
         rows = d.get("rows")
         rows = rows if isinstance(rows, list) else []
@@ -820,9 +830,7 @@ class StatisticsWindow(ctk.CTkToplevel):
         self.btn_prev.configure(state="normal" if page > 1 else "disabled")
         self.btn_next.configure(state="normal" if page < pages else "disabled")
 
-        self._cover_image = None
-        self.cover_lbl.configure(image=None, text="Chọn một lượt quét để xem ảnh",
-                                 text_color=C_MUTED)
+        self._clear_cover("Chọn một lượt quét để xem ảnh", C_MUTED)
         self.preview_info.configure(text="")
 
     # ------------------------------------------------------------------ Charts
@@ -958,15 +966,10 @@ class StatisticsWindow(ctk.CTkToplevel):
 
         path = self._safe_cover_path(row.get("image_path"))
         if not path:
-            self._cover_image = None
-            self.cover_lbl.configure(image=None,
-                                     text="Không có ảnh bìa\n(ngoài thư mục scans hoặc thiếu tệp)",
-                                     text_color=C_MUTED)
+            self._clear_cover("Không có ảnh bìa\n(ngoài thư mục scans hoặc thiếu tệp)", C_MUTED)
             return
         if Image is None:
-            self._cover_image = None
-            self.cover_lbl.configure(image=None, text="Thiếu thư viện ảnh (Pillow)",
-                                     text_color=C_ROSE)
+            self._clear_cover("Thiếu thư viện ảnh (Pillow)", C_ROSE)
             return
         try:
             image = Image.open(path)
@@ -977,9 +980,7 @@ class StatisticsWindow(ctk.CTkToplevel):
             self._cover_image = cimage
             self.cover_lbl.configure(image=cimage, text="")
         except (OSError, ValueError, TypeError, tk.TclError, RuntimeError):
-            self._cover_image = None
-            self.cover_lbl.configure(image=None, text="Không đọc được ảnh bìa",
-                                     text_color=C_ROSE)
+            self._clear_cover("Không đọc được ảnh bìa", C_ROSE)
 
     # ------------------------------------------------------------------ Export
     def _export(self, fmt):

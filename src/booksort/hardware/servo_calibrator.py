@@ -54,6 +54,8 @@ class ServoCalibratorApp:
         self.ser = None
         self.ser_lock = threading.Lock()
         self.serial_q = queue.Queue()
+        self._closing = False
+        self._poll_job = None
         self.last_send_time = {"s1": 0.0, "s2": 0.0, "conv": 0.0}
 
         # Đọc cấu hình hiện tại
@@ -622,6 +624,7 @@ class ServoCalibratorApp:
             return
         if self.ser is not None:
             self.disconnect_serial()
+        ser = None
         try:
             ser = serial.Serial()
             ser.port = port
@@ -631,11 +634,16 @@ class ServoCalibratorApp:
             ser.dtr = False
             ser.rts = False
             ser.open()
+            ser.reset_input_buffer()
         except (serial.SerialException, OSError, ValueError, RuntimeError) as e:
+            if ser is not None:
+                try:
+                    ser.close()
+                except (OSError, ValueError, RuntimeError, AttributeError):
+                    _LOG.debug("Bỏ qua lỗi đóng ser sau lỗi mở", exc_info=True)
             self.log(f"Không mở được {port}: {e}")
             return
 
-        ser.reset_input_buffer()
         with self.ser_lock:
             self.ser = ser
         self.btn_connect.configure(text="Ngắt", style="Danger.TButton")
@@ -711,6 +719,8 @@ class ServoCalibratorApp:
         self.serial_q.put(("closed", ser))
 
     def _poll_serial_q(self):
+        if getattr(self, "_closing", False):
+            return
         try:
             while True:
                 kind, payload = self.serial_q.get_nowait()
@@ -724,7 +734,8 @@ class ServoCalibratorApp:
                         self.disconnect_serial()
         except queue.Empty:
             _LOG.debug("Bỏ qua lỗi (%s:694)", __name__, exc_info=True)
-        self.root.after(50, self._poll_serial_q)
+        if not getattr(self, "_closing", False):
+            self._poll_job = self.root.after(50, self._poll_serial_q)
 
     def _handle_serial_data(self, text: str):
         # 1. Trạng thái Băng Tải
@@ -769,6 +780,14 @@ class ServoCalibratorApp:
         self.txt_log.see("end")
 
     def on_close(self):
+        self._closing = True
+        job = getattr(self, "_poll_job", None)
+        if job is not None and hasattr(self.root, "after_cancel"):
+            try:
+                self.root.after_cancel(job)
+            except (tk.TclError, ValueError, RuntimeError):
+                _LOG.debug("Bỏ qua lỗi hủy _poll_job", exc_info=True)
+            self._poll_job = None
         self.disconnect_serial()
         self.root.destroy()
 

@@ -66,10 +66,9 @@ class DashboardProcessManager:
         in_process: bool = False,
     ) -> str:
         url = f"http://{host}:{port}"
-        if str(host or "").strip().lower() not in ("127.0.0.1", "localhost", "::1"):
-            from booksort.web import server_app as _dash
-            if not _dash._required_admin_pin_for_dir(data_dir):
-                raise ValueError("Không thể mở dashboard ra LAN khi chưa cấu hình mã PIN quản trị (BOOKSORT_ADMIN_PIN).")
+        from booksort.web import server_app as _dash
+        if not _dash._is_loopback_host(host) and not _dash._required_admin_pin_for_dir(data_dir):
+            raise ValueError("Không thể mở dashboard ra LAN khi chưa cấu hình mã PIN quản trị (BOOKSORT_ADMIN_PIN).")
         with self._lock:
             if _is_port_open(host, port):
                 return url

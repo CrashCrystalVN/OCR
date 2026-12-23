@@ -209,9 +209,10 @@ class CameraPreviewMixin:
         src = cam_utils.parse_camera_source(raw_src, default=0)
         self._save_config()
         self.close_camera()
-        seq = int(getattr(self, "_cam_open_seq", 0)) + 1
-        self._cam_open_seq = seq
-        self._opening_cam_idx = src
+        with self.cam_lock:
+            seq = int(getattr(self, "_cam_open_seq", 0)) + 1
+            self._cam_open_seq = seq
+            self._opening_cam_idx = src
         cams_snap = list(getattr(self, "available_cameras", []))
 
         def _open_cam_worker():

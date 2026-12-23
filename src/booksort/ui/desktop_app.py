@@ -1364,7 +1364,7 @@ class ModernBookSortApp(
             if hasattr(self, "slims_19_cards"):
                 self.slims_19_cards.grid_remove()
             if hasattr(self, "slims_19_box"):
-                self.slims_19_box.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+                self.slims_19_box.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 12))
         else:
             if hasattr(self, "sidebar"):
                 self.sidebar.grid_remove()
@@ -1385,7 +1385,7 @@ class ModernBookSortApp(
             if hasattr(self, "slims_19_box"):
                 self.slims_19_box.grid_remove()
             if hasattr(self, "slims_19_cards"):
-                self.slims_19_cards.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+                self.slims_19_cards.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 12))
         self._last_preview_fid = -1
 
     def _on_web_ui_mode_change(self, val: str):

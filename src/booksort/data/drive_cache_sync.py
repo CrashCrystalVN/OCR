@@ -142,8 +142,59 @@ def _is_allowed_drive_redirect_host(orig_host: str, next_host: str) -> bool:
     return nh in ("script.google.com", "script.googleusercontent.com") or nh.endswith(".googleusercontent.com")
 
 
+def _pinned_webhook_request(method: str, url: str, ips: list[str], *, json_body=None, timeout: float = 12.0):
+    orig_host = (urllib.parse.urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    ordered_ips = [ip for ip in ips if ":" not in ip] + [ip for ip in ips if ":" in ip]
+    try:
+        from booksort.data.book_lookup import _PinnedIPHTTPAdapter
+    except ImportError:
+        _PinnedIPHTTPAdapter = None
+    last_exc = None
+    for idx, pinned_ip in enumerate(ordered_ips):
+        with requests.Session() as sess:
+            sess.trust_env = False
+            if _PinnedIPHTTPAdapter is not None:
+                adapter = _PinnedIPHTTPAdapter(pinned_ip, orig_host)
+                sess.mount("https://", adapter)
+                sess.mount("http://", adapter)
+            try:
+                if method == "POST":
+                    return sess.post(
+                        url,
+                        json=json_body,
+                        headers={"Host": orig_host},
+                        timeout=timeout,
+                        allow_redirects=False,
+                    )
+                return sess.get(
+                    url,
+                    headers={"Host": orig_host},
+                    timeout=timeout,
+                    allow_redirects=False,
+                )
+            except requests.exceptions.ConnectionError as exc:
+                last_exc = exc
+                if idx + 1 < len(ordered_ips):
+                    continue
+                raise
+    if last_exc is not None:
+        raise last_exc
+    return None
+
+
+def _resolve_safe_https_ips(url: str) -> tuple[bool, list[str]]:
+    if not str(url or "").lower().startswith("https://"):
+        return False, []
+    try:
+        from booksort.data.book_lookup import _resolve_and_validate_url
+        ok, ips = _resolve_and_validate_url(url)
+        return bool(ok and ips), list(ips or [])
+    except ImportError:
+        return (_fallback_is_safe_external_url(url), [])
+
+
 def _post_drive_webhook(url: str, payload: dict, timeout: float, post_fn=None):
-    """Gửi POST tới Drive Webhook có kiểm tra SSRF & chặn redirect bất thường / rò token sang host lạ."""
+    """Gửi POST tới Drive Webhook có kiểm tra SSRF, ghim IP chống DNS rebinding & chặn redirect bất thường."""
     ok_url, val_or_err = _validate_drive_webhook_url(url)
     if not ok_url:
         return None, val_or_err
@@ -156,21 +207,36 @@ def _post_drive_webhook(url: str, payload: dict, timeout: float, post_fn=None):
     cur_method = "POST"
     cur_payload = dict(payload or {})
     for _ in range(6):
-        if cur_method == "POST":
-            if post_fn is not None:
-                try:
-                    resp = post_fn(cur_url, json=cur_payload, timeout=eff_timeout, allow_redirects=False)
-                except TypeError:
-                    resp = post_fn(cur_url, json=cur_payload, timeout=eff_timeout)
-            else:
-                resp = requests.post(cur_url, json=cur_payload, timeout=eff_timeout, allow_redirects=False)
+        if post_fn is not None and cur_method == "POST":
+            try:
+                resp = post_fn(cur_url, json=cur_payload, timeout=eff_timeout, allow_redirects=False)
+            except TypeError:
+                resp = post_fn(cur_url, json=cur_payload, timeout=eff_timeout)
         else:
-            resp = requests.get(cur_url, timeout=eff_timeout, allow_redirects=False)
+            ok_ips, ips = _resolve_safe_https_ips(cur_url)
+            if not ok_ips:
+                return None, "URL Webhook không an toàn hoặc không phân giải được IP công khai"
+            if ips:
+                resp = _pinned_webhook_request(
+                    cur_method, cur_url, ips,
+                    json_body=cur_payload if cur_method == "POST" else None,
+                    timeout=eff_timeout,
+                )
+            else:
+                with requests.Session() as sess:
+                    sess.trust_env = False
+                    if cur_method == "POST":
+                        resp = sess.post(cur_url, json=cur_payload, timeout=eff_timeout, allow_redirects=False)
+                    else:
+                        resp = sess.get(cur_url, timeout=eff_timeout, allow_redirects=False)
         code = int(getattr(resp, "status_code", 0) or 0)
         if code not in (301, 302, 303, 307, 308):
             return resp, ""
         hdr_map = getattr(resp, "headers", None) or {}
         loc = hdr_map.get("Location") or hdr_map.get("location") or ""
+        close_fn = getattr(resp, "close", None)
+        if callable(close_fn):
+            close_fn()
         if not loc:
             return None, "Drive Webhook trả về redirect thiếu Location"
         next_url = urllib.parse.urljoin(cur_url, str(loc).strip())
@@ -554,11 +620,10 @@ class DriveCacheUploader:
                         try:
                             db.update_scan_metadata(row["id"], {"local_deleted": True}, merge=True, mark_reviewed=False)
                         except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
-                            deleted = False
-                            try:
-                                db.update_scan_metadata(row["id"], {"local_deleted": False}, merge=True, mark_reviewed=False)
-                            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
-                                _LOG.debug("Không cập nhật lại được cờ local_deleted", exc_info=True)
+                            _LOG.warning(
+                                "Đã xóa cache %s nhưng không cập nhật được cờ local_deleted cho scan #%s",
+                                base_name, row.get("id"), exc_info=True,
+                            )
 
                 with self._lock:
                     self._fail_streak = 0
