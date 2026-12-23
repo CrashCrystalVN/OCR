@@ -264,8 +264,11 @@
     .title-cell { max-width: 200px; }
   }
   @media (max-width: 400px) {
+    body { overflow-x: clip; }
     .filters-grid { grid-template-columns: 1fr; }
     .kpi-grid { grid-template-columns: 1fr 1fr; }
+    .filter-actions { width: 100%; }
+    .filter-actions .btn { flex: 1 1 auto; justify-content: center; }
   }
 </style>
 </head>
@@ -455,9 +458,9 @@
     <div class="pager">
       <div class="pager-info" id="pager-info" aria-live="polite"></div>
       <div class="pager-ctrls">
-        <button type="button" class="btn btn-light" id="btn-prev">← Trước</button>
+        <button type="button" class="btn btn-light" id="btn-prev" aria-label="Trang trước">← Trước</button>
         <span class="pager-info" id="pager-page"></span>
-        <button type="button" class="btn btn-light" id="btn-next">Sau →</button>
+        <button type="button" class="btn btn-light" id="btn-next" aria-label="Trang sau">Sau →</button>
       </div>
     </div>
   </section>

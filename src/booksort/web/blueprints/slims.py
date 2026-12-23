@@ -18,10 +18,46 @@ import threading
 import time
 import unicodedata
 import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
 
 from flask import Blueprint, Response, jsonify, render_template, request, send_from_directory
 
 _LOG = logging.getLogger(__name__)
+
+
+def _build_voucher_parse_errors() -> tuple[type[BaseException], ...]:
+    errs: list[type[BaseException]] = [
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        ImportError,
+        RuntimeError,
+        csv.Error,
+        zipfile.BadZipFile,
+        ET.ParseError,
+    ]
+    try:
+        from pypdf.errors import PyPdfError as _PyPdfError
+        errs.append(_PyPdfError)
+    except ImportError:
+        pass
+    try:
+        from openpyxl.utils.exceptions import InvalidFileException as _InvalidFileException
+        errs.append(_InvalidFileException)
+    except ImportError:
+        pass
+    try:
+        from docx.exceptions import PythonDocxError as _PythonDocxError
+        from docx.opc.exceptions import OpcError as _OpcError
+        errs.extend((_PythonDocxError, _OpcError))
+    except ImportError:
+        pass
+    return tuple(errs)
+
+
+_VOUCHER_PARSE_ERRORS = _build_voucher_parse_errors()
 
 
 def create_slims_blueprint(ctx, sa) -> Blueprint:
@@ -48,7 +84,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                 "biblio": biblio,
                 "dkcb": dkcb,
             })
-        except Exception as e:
+        except _VOUCHER_PARSE_ERRORS as e:
             return jsonify({"ok": False, "error": sa._client_error(e)}), 400
 
     # ---------------- SỐ HÓA THƯ VIỆN (4 TRỤ CỘT) ----------------
@@ -113,7 +149,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
             pref = request.form.get("dkcb_prefix", "") if request.form else ""
             batch_mgr.load_voucher_file(filename, file_bytes, so_so_dktq=so_so, prefix=pref)
             return jsonify({"ok": True, **batch_mgr.reconcile_with_db(ctx.db)})
-        except Exception as e:
+        except _VOUCHER_PARSE_ERRORS as e:
             return jsonify({"ok": False, "error": sa._client_error(e)}), 400
 
     @bp.get("/api/slims/lookup_dktq")
@@ -202,7 +238,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                     if out_fast.get("authors") and not out_fast.get("author"):
                         out_fast["author"] = ", ".join(str(a) for a in out_fast["authors"] if a)
                     return out_fast
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi (%s:2102)", __name__, exc_info=True)
             return None
 
@@ -216,7 +252,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                 if not has_key:
                     return None
                 return _gv.extract_slims_metadata(im, cfg=vcfg_shared, timeout=15.0, grounded_web=False)
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                 return None
 
         def _local_ocr_wrap(im):
@@ -224,7 +260,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                 from booksort.ocr import core as core
                 if hasattr(core, "rapidocr_fallback_read"):
                     return core.rapidocr_fallback_read(im, mode_key="mode7")
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                 _LOG.debug("Bỏ qua lỗi _local_ocr_wrap", exc_info=True)
             return None
 
@@ -235,7 +271,7 @@ def create_slims_blueprint(ctx, sa) -> Blueprint:
                 if not has_key:
                     return None
                 return _gv.enrich_slims_with_web_search(im, initial_fields=init_fields, cfg=vcfg_shared, timeout=5.5)
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                 return None
 
         info = _ld.digitize_book_image(

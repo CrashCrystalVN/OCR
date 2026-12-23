@@ -16,13 +16,13 @@ from booksort.data import station_exports as station_exports  # noqa: E402
 
 def _pymupdf():
     try:
-        import fitz
+        import pymupdf as fitz  # PyMuPDF >= 1.24
 
         return fitz
     except ImportError:
         pass
     try:
-        import pymupdf as fitz
+        import fitz  # PyMuPDF < 1.24
 
         return fitz
     except ImportError:

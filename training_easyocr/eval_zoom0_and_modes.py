@@ -74,7 +74,7 @@ def main():
                 if (hit >= max(1, len(words) // 2)) or (difflib.SequenceMatcher(None, gt, ocr_txt).ratio() >= 0.50):
                     vh_ok += 1
                 vh_tot += 1
-            except Exception:
+            except (requests.RequestException, OSError, cv2.error, RuntimeError, ValueError, TypeError):
                 continue
     print(f"[1/2] vh_vn (Google Books zoom=0 phong to): {vh_ok}/{vh_tot} ({vh_ok/max(1,vh_tot)*100:.1f}%)", flush=True)
 
@@ -104,7 +104,7 @@ def main():
             if core.fast_rule_2servo(raw_ocr, "mode3"):
                 m3_ok += 1
             hts_tot += 1
-        except Exception:
+        except (requests.RequestException, OSError, cv2.error, RuntimeError, ValueError, TypeError):
             continue
     print(f"[2/2] SGK VN (Hanh trang so {hts_tot} cuon): doc ten={hts_ok}/{hts_tot} ({hts_ok/max(1,hts_tot)*100:.1f}%)", flush=True)
     print(f"      Khop luat phan loai: Mode1={m1_ok}/{hts_tot} ({m1_ok/max(1,hts_tot)*100:.1f}%), Mode2={m2_ok}/{hts_tot} ({m2_ok/max(1,hts_tot)*100:.1f}%), Mode3={m3_ok}/{hts_tot} ({m3_ok/max(1,hts_tot)*100:.1f}%)")

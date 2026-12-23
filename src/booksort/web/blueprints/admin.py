@@ -93,7 +93,7 @@ def create_admin_blueprint(ctx, sa) -> Blueprint:
             return jsonify({"ok": True, "report": report})
         except ValueError as e:
             return jsonify({"ok": False, "error": sa._client_error(e)}), 400
-        except Exception:
+        except (sqlite3.Error, OSError, TypeError, KeyError, AttributeError, RuntimeError):
             _LOG.warning("Không tạo được báo cáo thống kê", exc_info=True)
             return jsonify({"ok": False, "error": "Không tạo được báo cáo thống kê"}), 500
 
@@ -109,7 +109,7 @@ def create_admin_blueprint(ctx, sa) -> Blueprint:
             data = sa.station_stats.export_bytes(ctx.db, fmt, **_stats_filters_from_request())
         except ValueError as e:
             return jsonify({"ok": False, "error": sa._client_error(e)}), 400
-        except Exception:
+        except (sqlite3.Error, OSError, ImportError, TypeError, KeyError, AttributeError, RuntimeError):
             _LOG.warning("Không xuất được báo cáo thống kê", exc_info=True)
             return jsonify({"ok": False, "error": "Không xuất được tệp thống kê"}), 500
         if not isinstance(data, (bytes, bytearray)):

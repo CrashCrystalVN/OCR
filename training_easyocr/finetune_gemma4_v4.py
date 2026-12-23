@@ -12,6 +12,7 @@ from torch.utils.data import DataLoader
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import pickle
 import easyocr
 from training_easyocr.finetune_target_65_90_92 import (
     CROPS_DIR,
@@ -39,7 +40,7 @@ V2_GT = os.path.join(V2_DIR, "gt_distill_v2.txt")
 def load_weights_into_model(model, ckpt_path: str, device):
     try:
         sd = torch.load(ckpt_path, map_location=device, weights_only=True)
-    except Exception:
+    except (RuntimeError, OSError, ValueError, TypeError, pickle.UnpicklingError):
         sd = torch.load(ckpt_path, map_location=device)
     if isinstance(sd, dict) and "state_dict" in sd:
         sd = sd["state_dict"]

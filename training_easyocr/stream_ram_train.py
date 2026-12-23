@@ -49,7 +49,7 @@ def stream_openlibrary_ram(queries, limit_imgs=120):
                 params={"q": q, "limit": 30, "fields": "cover_i"},
                 timeout=10,
             ).json().get("docs") or []
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, AttributeError):
             continue
         for d in docs:
             if cnt >= limit_imgs:
@@ -70,7 +70,7 @@ def stream_openlibrary_ram(queries, limit_imgs=120):
                 seen.add(h)
                 cnt += 1
                 yield img
-            except Exception:
+            except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
                 continue
 
 
@@ -121,7 +121,7 @@ def main():
                 batch_tensors.append(t)
                 batch_labels.append(gt_title[:48])
                 break
-        except Exception:
+        except (cv2.error, RuntimeError, ValueError, TypeError, IndexError):
             continue
 
         if len(batch_tensors) >= 16:

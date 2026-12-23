@@ -48,7 +48,7 @@ jobs:
       - run: pip install --no-deps --no-build-isolation -e .
       - run: python scripts/verify_assets.py
       - name: Run full pytest suite with coverage (loads tests/conftest.py isolation)
-        run: python -m pytest tests/ -q --tb=short --cov=booksort --cov-report=term-missing:skip-covered --cov-report=xml:coverage.xml --cov-fail-under=65
+        run: python -m pytest tests/ -q --tb=short --cov=booksort --cov-report=term-missing:skip-covered --cov-report=xml:coverage.xml --cov-fail-under=75
 
   firmware:
     runs-on: ubuntu-latest

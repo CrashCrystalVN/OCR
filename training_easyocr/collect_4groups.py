@@ -47,7 +47,7 @@ def download_valid_image(url: str, out_path: str) -> bool:
         seen_hashes.add(h)
         cv2.imwrite(out_path, img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         return True
-    except Exception:
+    except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
         return False
 
 
@@ -68,7 +68,7 @@ def main():
                     timeout=12,
                 )
                 docs = resp.json().get("docs") or []
-            except Exception:
+            except (requests.RequestException, ValueError, TypeError, AttributeError):
                 docs = []
             for d in docs:
                 if cnt >= cfg["target"]:

@@ -84,7 +84,7 @@ def create_rfid_blueprint(ctx, sa) -> Blueprint:
                 notes=body.get("notes", ""),
             )
             return jsonify({"ok": True, "tag": _enrich_rfid_tag(tag)})
-        except Exception as e:
+        except (sqlite3.Error, ValueError, TypeError, KeyError, LookupError, RuntimeError) as e:
             return jsonify({"ok": False, "error": sa._client_error(e)}), 400
 
     @bp.delete("/api/rfid/tags/<uid>")

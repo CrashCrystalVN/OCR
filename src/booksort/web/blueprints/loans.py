@@ -131,6 +131,9 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
         cap = None
         try:
             import cv2
+        except ImportError as e:
+            return jsonify({"ok": False, "error": sa._client_error(e, "Lỗi chụp ảnh lúc mượn")}), 500
+        try:
             if isinstance(cam_src, int) and os.name == "nt":
                 cap = cv2.VideoCapture(cam_src, cv2.CAP_DSHOW)
             else:
@@ -157,7 +160,7 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
             sa.bcc._imwrite_unicode(out_abs, frame)
             rel = f"scans/{fname}"
             return jsonify({"ok": True, "image_path": rel, "image_url": _scan_url(rel)})
-        except Exception as e:
+        except (cv2.error, OSError, ValueError, TypeError, AttributeError, RuntimeError) as e:
             return jsonify({"ok": False, "error": sa._client_error(e, "Lỗi chụp ảnh lúc mượn")}), 500
         finally:
             if cap is not None:
@@ -273,6 +276,9 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
         cap = None
         try:
             import cv2
+        except ImportError as e:
+            return jsonify({"ok": False, "error": sa._client_error(e, "Lỗi chụp từ camera băng tải")}), 500
+        try:
             if isinstance(cam_src, int) and os.name == "nt":
                 cap = cv2.VideoCapture(cam_src, cv2.CAP_DSHOW)
             else:
@@ -322,7 +328,7 @@ def create_loans_blueprint(ctx, sa) -> Blueprint:
             res["borrow_image_url"] = _scan_url(before_rel)
             res["return_image_url"] = _scan_url(after_rel)
             return jsonify({"ok": True, "comparison": res})
-        except Exception as e:
+        except (cv2.error, sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
             return jsonify({"ok": False, "error": sa._client_error(e, "Lỗi chụp từ camera băng tải")}), 500
         finally:
             if cap is not None:

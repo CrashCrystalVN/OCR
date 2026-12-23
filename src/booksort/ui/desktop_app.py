@@ -1816,7 +1816,12 @@ class ModernBookSortApp(
                     if callable(payload):
                         try:
                             payload()
-                        except Exception:
+                        except (
+                            tk.TclError, OSError, ValueError, TypeError,
+                            KeyError, LookupError, ArithmeticError,
+                            AttributeError, RuntimeError, ImportError,
+                            sqlite3.Error, cv2.error,
+                        ):
                             _LOG.debug("Bỏ qua lỗi UI callback", exc_info=True)
                 elif kind == "badge":
                     self.bin_badge.configure(text=payload[0], fg_color=payload[1], text_color=C_TEXT)
@@ -1863,49 +1868,57 @@ class ModernBookSortApp(
                         self.disconnect_serial()
         except queue.Empty:
             pass
-        except Exception:
+        except (
+            tk.TclError, OSError, ValueError, TypeError,
+            KeyError, LookupError, ArithmeticError,
+            AttributeError, RuntimeError, ImportError,
+            sqlite3.Error, cv2.error,
+        ):
             _LOG.exception("Không cập nhật được sự kiện UI")
         if getattr(self, "_closing", False):
             return
-        paint_latest()
-        if dirty_stats:
-            self._refresh_stats()
-        if dirty_inventory:
-            self._refresh_inventory()
-        if need_log_render:
-            self._render_log_box()
+        try:
+            paint_latest()
+            if dirty_stats:
+                self._refresh_stats()
+            if dirty_inventory:
+                self._refresh_inventory()
+            if need_log_render:
+                self._render_log_box()
 
-        now = time.monotonic()
-        if (now - float(getattr(self, "_last_ext_sync_ts", 0.0) or 0.0)) >= 1.5:
-            self._last_ext_sync_ts = now
-            self._sync_external_changes()
-        for k, pill in self.s_pills.items():
-            active = now < self.sensor_flash_until.get(k, 0.0)
-            pill.configure(fg_color=C_EMERALD if active else C_SURFACE,
-                           text_color=C_INK if active else C_MUTED)
+            now = time.monotonic()
+            if (now - float(getattr(self, "_last_ext_sync_ts", 0.0) or 0.0)) >= 1.5:
+                self._last_ext_sync_ts = now
+                self._sync_external_changes()
+            for k, pill in self.s_pills.items():
+                active = now < self.sensor_flash_until.get(k, 0.0)
+                pill.configure(fg_color=C_EMERALD if active else C_SURFACE,
+                               text_color=C_INK if active else C_MUTED)
 
-        self._expire_operator_request(now)
-        if now >= self._next_station_expiry:
-            self._next_station_expiry = now + 1
-            if self._station_pending:
-                self._expire_station_routes(now)
-        if hasattr(self, "_camera_hint"):
-            self._update_station_camera(now)
-        if self._active_page == "monitor":
-            self.pages["monitor"].refresh(self, now)
-        elif self._active_page == "inventory":
-            tracker = get_route_tracker(self)
-            with tracker.lock:
-                n = len(tracker.inventory_pending)
-            inv_version = (self._station_revision, self._total_scans_count)
-            if inv_version != getattr(self, "_inv_review_version", None):
-                self._inv_review_version = inv_version
-                failed = len(self._inventory_exceptions())
-                self._inv_review_button.configure(text=f"Cần kiểm tra · {failed}", state="normal" if failed else "disabled")
-            if n != getattr(self, "_last_inv_pending", None):
-                self._pending_inv_label.configure(text=f"Chờ ESP32: {n}")
-                self._last_inv_pending = n
-        self._poll_job = self.root.after(45 if self.ui_q.empty() else 5, self._poll_ui)
+            self._expire_operator_request(now)
+            if now >= self._next_station_expiry:
+                self._next_station_expiry = now + 1
+                if self._station_pending:
+                    self._expire_station_routes(now)
+            if hasattr(self, "_camera_hint"):
+                self._update_station_camera(now)
+            if self._active_page == "monitor":
+                self.pages["monitor"].refresh(self, now)
+            elif self._active_page == "inventory":
+                tracker = get_route_tracker(self)
+                with tracker.lock:
+                    n = len(tracker.inventory_pending)
+                inv_version = (self._station_revision, self._total_scans_count)
+                if inv_version != getattr(self, "_inv_review_version", None):
+                    self._inv_review_version = inv_version
+                    failed = len(self._inventory_exceptions())
+                    self._inv_review_button.configure(text=f"Cần kiểm tra · {failed}", state="normal" if failed else "disabled")
+                if n != getattr(self, "_last_inv_pending", None):
+                    self._pending_inv_label.configure(text=f"Chờ ESP32: {n}")
+                    self._last_inv_pending = n
+        finally:
+            if not getattr(self, "_closing", False):
+                self._poll_job = self.root.after(45 if self.ui_q.empty() else 5, self._poll_ui)
 
     def on_close(self):
         if getattr(self, "_closing", False):

@@ -47,7 +47,7 @@ def main():
             if (hit >= max(1, len(words) // 2)) or (difflib.SequenceMatcher(None, gt, ocr_txt).ratio() >= 0.50):
                 hts_ok += 1
             hts_tot += 1
-        except Exception:
+        except (requests.RequestException, OSError, cv2.error, RuntimeError, ValueError, TypeError):
             continue
     print(f"[1/4] Hanh trang so (SGK VN): {hts_ok}/{hts_tot} ({hts_ok/max(1,hts_tot)*100:.1f}%)", flush=True)
 
@@ -100,7 +100,7 @@ def main():
                 hf_ok += 1
             if hf_tot >= 200:
                 break
-    except Exception as e:
+    except (ImportError, OSError, cv2.error, RuntimeError, ValueError, TypeError, KeyError) as e:
         print(f"[HF warn] {e}")
     print(f"[4/4] HuggingFace Book_Covers (stream RAM - doc duoc chu): {hf_ok}/{hf_tot} ({hf_ok/max(1,hf_tot)*100:.1f}%)", flush=True)
     print(f"TONG KET ({int(time.time()-t0)}s): {hts_ok+ol_ok+sc_ok+hf_ok}/{hts_tot+ol_tot+sc_tot+hf_tot} anh dat yeu cau.")

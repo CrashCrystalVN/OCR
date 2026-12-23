@@ -204,7 +204,7 @@ def ask_gemma4_ocr_lines(img_bgr, api_key: str) -> list[str]:
         d = gv._parse_json_dict_safe(txt) or {}
         lines = [str(x).strip() for x in (d.get("lines") or []) if 2 <= len(str(x).strip()) <= 64]
         return lines
-    except Exception:
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
         return []
 
 

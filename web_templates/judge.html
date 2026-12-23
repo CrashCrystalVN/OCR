@@ -412,6 +412,13 @@
     .topbar { padding: 10px 14px; }
     .shell { padding: 14px 12px 36px; }
   }
+  @media (max-width: 420px) {
+    body { overflow-x: clip; }
+    .ro-pill, .live-pill, .pill { max-width: 100%; overflow-wrap: anywhere; }
+    .tb-actions { width: 100%; }
+    .tb-actions .btn { flex: 1 1 auto; }
+    .hero-title { font-size: 18px; }
+  }
 </style>
 </head>
 <body>

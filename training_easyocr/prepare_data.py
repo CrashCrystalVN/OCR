@@ -32,7 +32,7 @@ def process_image(img_bgr, source_tag: str, max_crops: int = 8):
 
     try:
         results = reader.readtext(img_bgr, detail=1, paragraph=False)
-    except Exception:
+    except (cv2.error, RuntimeError, ValueError, TypeError, OSError):
         return 0
 
     added = 0
@@ -97,7 +97,7 @@ try:
             break
         if hf_cnt % 100 == 0:
             print(f"  HF: {hf_cnt}/300 -> {len(samples)} crops")
-except Exception as e:
+except (ImportError, OSError, cv2.error, RuntimeError, ValueError, TypeError, KeyError) as e:
     print(f"  [Canh bao] Bo qua HF neu loi mang: {e}")
 
 random.seed(42)

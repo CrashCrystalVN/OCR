@@ -47,7 +47,7 @@ if len(samples) < 2200:
             h_img, w_img = img_bgr.shape[:2]
         try:
             results = reader.readtext(img_bgr, detail=1, paragraph=False)
-        except Exception:
+        except (cv2.error, RuntimeError, ValueError, TypeError, OSError):
             continue
         for box, raw_txt, conf in results:
             if conf < 0.50:

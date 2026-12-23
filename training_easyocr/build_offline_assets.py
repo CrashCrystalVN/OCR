@@ -71,7 +71,7 @@ def main():
                     with open(fpath, "wb") as f:
                         f.write(r.content)
                     downloaded += 1
-            except Exception:
+            except (requests.RequestException, OSError):
                 continue
         if os.path.exists(fpath) and os.path.getsize(fpath) >= 1024:
             clean_title = title.split("(")[0].strip()
@@ -103,7 +103,7 @@ def main():
                     "source": f"4groups:{row.get('group', '')}",
                     **lbl,
                 })
-        except Exception as e:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError) as e:
             print("[WARN] 4groups:", e)
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
@@ -117,7 +117,7 @@ def main():
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 cache = loaded
-        except Exception:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
             cache = {}
 
     added_cache = 0

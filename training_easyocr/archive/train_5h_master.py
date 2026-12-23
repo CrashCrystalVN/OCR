@@ -90,10 +90,11 @@ def load_gb_key() -> str:
     for p in ("secrets.local.json", "config.json"):
         if os.path.exists(p):
             try:
-                k = str(json.load(open(p, encoding="utf-8")).get("google_books_api_key") or "").strip()
+                with open(p, encoding="utf-8") as fh:
+                    k = str(json.load(fh).get("google_books_api_key") or "").strip()
                 if k:
                     return k
-            except Exception as exc:
+            except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
                 print(f"[WARN] Không đọc được key từ {p}: {exc}")
     return ""
 
@@ -559,7 +560,7 @@ def run_phase2_cover_cnn(budget_s: int):
                 gr_idx = {"1R": 0, "2R": 1, "PASS": 2, "REJECT": 3}.get(r1[0] if r1 else "REJECT", 3)
                 gp_idx = {"1R": 0, "2R": 1, "PASS": 2}.get(r2[0] if r2 else "PASS", 2)
                 samples.append((crop, gr_idx, gp_idx, sb))
-        except Exception as exc:
+        except (sqlite3.Error, OSError, cv2.error, ValueError, TypeError, RuntimeError) as exc:
             print(f"[WARN] Bỏ qua mẫu bìa lỗi: {exc}")
 
     print(f"[P2-DATA] Tong mau bia 3-head (Mode 1/2/5): {len(samples)}", flush=True)

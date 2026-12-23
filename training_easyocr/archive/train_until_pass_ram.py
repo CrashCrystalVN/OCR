@@ -55,7 +55,7 @@ def fetch_gb_ram(queries, max_books=40):
                 params={"q": q, "maxResults": 20, "printType": "books", "key": GB_KEY},
                 timeout=10,
             ).json().get("items") or []
-        except Exception:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
             continue
         for it in items:
             if len(out) >= max_books:
@@ -79,7 +79,7 @@ def fetch_gb_ram(queries, max_books=40):
                     continue
                 seen.add(h)
                 out.append((title, img))
-            except Exception:
+            except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
                 continue
     return out
 
@@ -94,7 +94,7 @@ def fetch_hts_ram(limit=100):
             img = cv2.imdecode(np.frombuffer(r.content, dtype=np.uint8), cv2.IMREAD_COLOR)
             if img is not None:
                 out.append((title.split("(")[0].split("-")[0].strip(), img))
-        except Exception:
+        except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
             continue
     return out
 
@@ -164,7 +164,7 @@ def main():
                     cg = cv2.resize(cg, (nw, 64), interpolation=cv2.INTER_CUBIC)
                     t = (torch.from_numpy(cg).float().unsqueeze(0) / 255.0 - 0.5) / 0.5
                     train_samples.append((t, lbl))
-            except Exception:
+            except (cv2.error, RuntimeError, ValueError, TypeError, IndexError):
                 continue
 
     print(f"[TRAIN] Da trich xuat {len(train_samples)} crops trong RAM. Bat dau train...", flush=True)

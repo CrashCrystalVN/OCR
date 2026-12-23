@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import logging
 import math
 
@@ -12,7 +13,9 @@ import numpy as np
 _LOG = logging.getLogger(__name__)
 
 ROI_PAD = 25
+_KERNEL_RECT_5 = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
 _KERNEL_ROI_OPEN = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+_KERNEL_RECT_11 = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
 _KERNEL_ROI_FAST = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
 _KERNEL_ROI_FULL = _KERNEL_ROI_FAST
 
@@ -274,6 +277,15 @@ def _find_book_edge_rect(proc_bgr, last_box=None, entry_edge: str = None):
 
     if not left_cands or not right_cands:
         return None
+    if len(left_cands) > 40:
+        left_cands.sort(key=lambda c: c[1], reverse=True)
+        left_cands = left_cands[:40]
+    if len(right_cands) > 40:
+        right_cands.sort(key=lambda c: c[1], reverse=True)
+        right_cands = right_cands[:40]
+    if len(top_cands) > 40:
+        top_cands.sort(key=lambda c: c[1], reverse=True)
+        top_cands = top_cands[:40]
 
     min_area = (0.12 if zoned else 0.15) * float(pw * ph)
     best_pair = None
@@ -475,10 +487,8 @@ def find_book_roi_bg_sub(frame, bg_ref, scan_zone: str = "full", zone_frac: floa
         diff = np.abs(lab_c - lab_b)
         delta_e = 0.45 * diff[:, :, 0] + 1.25 * diff[:, :, 1] + 1.25 * diff[:, :, 2]
         mask = (delta_e > 22.0).astype(np.uint8) * 255
-        k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
-        k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _KERNEL_RECT_11)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _KERNEL_RECT_5)
 
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
@@ -604,15 +614,22 @@ def estimate_skew_angle(img_bgr) -> float:
                 tilts.append((deg, length))
         if len(tilts) < 2:
             return 0.0
-        # Chọn cụm góc cùng dấu chiếm tổng chiều dài lớn nhất
-        best_cluster = []
+        # Chọn cụm góc cùng dấu chiếm tổng chiều dài lớn nhất trong O(m log m)
+        tilts.sort(key=lambda x: x[0])
+        degs = [d for d, _ in tilts]
+        pref_w = [0.0]
+        for _, seg_l in tilts:
+            pref_w.append(pref_w[-1] + seg_l)
+        best_slice = (0, 0)
         best_w = 0.0
-        for d0, _ in tilts:
-            cl = [(d, l) for d, l in tilts if abs(d - d0) <= 5.5]
-            w_sum = sum(l for _, l in cl)
+        for d0 in degs:
+            lo = bisect_left(degs, d0 - 5.5)
+            hi = bisect_right(degs, d0 + 5.5)
+            w_sum = pref_w[hi] - pref_w[lo]
             if w_sum > best_w:
                 best_w = w_sum
-                best_cluster = cl
+                best_slice = (lo, hi)
+        best_cluster = tilts[best_slice[0]:best_slice[1]]
         # Chỉ kết luận ảnh bị nghiêng khi tổng lực các cạnh nghiêng áp đảo cạnh thẳng
         if len(best_cluster) < 2 or best_w < max(th, tw) * 0.30 or best_w <= straight_w * 1.15:
             return 0.0
@@ -716,8 +733,8 @@ def extract_non_green_book_crop(img_bgr, scan_zone="full", zone_frac=0.52):
         fg = cv2.bitwise_and(fg, cv2.bitwise_not(yellow_sens))
         fg[int(sh * 0.56):int(sh * 0.79), int(sw * 0.72):] = 0
 
-        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7)))
-        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
+        fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, _KERNEL_ROI_OPEN)
+        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, _KERNEL_RECT_5)
         cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         cands = []
         zx, zy, zw, zh = get_scan_zone_rect(small, scan_zone, zone_frac)

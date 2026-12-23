@@ -960,3 +960,416 @@ class TestExtendedCoreCoverage:
             assert b"'=Injected Title" in csv_bytes
         finally:
             db.close()
+
+
+# ============================================================================
+# 6. Round 2 Follow-up Fixes, Adversarial 50k ReDoS Timing & Core Coverage
+# ============================================================================
+class TestRound2FollowupsAndRedosTiming:
+    def test_slims_bg_worker_no_copy_on_backpressure_and_closed(self):
+        from booksort.vision.slims_bg_worker import BackgroundSlimsPool, get_slims_bg_pool
+
+        copy_calls = 0
+
+        class _SpyImg:
+            size = 100
+
+            def copy(self):
+                nonlocal copy_calls
+                copy_calls += 1
+                return np.zeros((10, 10, 3), dtype=np.uint8)
+
+        gate = threading.Event()
+        pool = BackgroundSlimsPool(
+            max_workers=1,
+            max_pending=4,
+            digitize_fn=lambda im, ocr_text="": (gate.wait(2.0), {"title": "T"})[1],
+            db_getter=lambda: None,
+        )
+        try:
+            # Fill up to max_pending=4
+            for i in range(4):
+                assert pool.submit_scan(0, f"u{i}", _SpyImg()) is True
+            assert copy_calls == 4
+            # 5th frame is dropped under backpressure WITHOUT calling .copy()
+            assert pool.submit_scan(0, "u_drop", _SpyImg()) is False
+            assert copy_calls == 4
+            assert pool.get_stats()["dropped"] == 1
+        finally:
+            gate.set()
+            pool.shutdown(wait=True)
+
+        # After shutdown, submit_scan drops WITHOUT calling .copy()
+        assert pool.submit_scan(0, "u_closed", _SpyImg()) is False
+        assert copy_calls == 4
+
+        # get_slims_bg_pool returns live singleton and recreates if closed
+        p1 = get_slims_bg_pool()
+        assert p1.get_stats()["closed"] is False
+        p1.shutdown(wait=False)
+        p2 = get_slims_bg_pool()
+        assert p2 is not p1 and p2.get_stats()["closed"] is False
+        p2.shutdown(wait=False)
+
+    def test_learn_store_save_logs_warning_on_write_failure(self, tmp_path, caplog):
+        from booksort.ocr import learn_store as ls_mod
+
+        lp = tmp_path / "learned_fail.json"
+        st = ls_mod.LearnStore(str(lp))
+        orig_mtime = st._last_mtime
+        with mock.patch.object(ls_mod, "atomic_save_json", return_value=False):
+            with caplog.at_level(logging.WARNING, logger="booksort.ocr.core"):
+                st.add("Toán 10 nâng cao", "1R", src="user", mode_key="mode1")
+        assert any("Không thể lưu bộ nhớ tự học" in r.getMessage() for r in caplog.records)
+        assert st._last_mtime == orig_mtime
+
+    def test_adversarial_50k_redos_timing_all_15_codeql_sites(self):
+        """Assert strict < 0.5s linear-time execution on 50,000-char payloads for every CodeQL ReDoS site."""
+        from booksort.library import digitization as ld
+        from booksort.library import slims_exporter as sx
+        from booksort.vision import slims_fast_extract as sfe
+        from booksort.vision import slims_web_enrich as swe
+
+        n = 50_000
+        cases = [
+            ("#7 digitization ISBN", lambda: ld.parse_cip_text("ISBN" + " " * n + "!")),
+            ("#8 digitization size_cm", lambda: ld.parse_cip_text("17" + " " * n + "x" + " " * n + "cm")),
+            ("#9 digitization publish_year", lambda: ld.parse_cip_text("In năm" + " " * n + "!")),
+            ("#10 digitization DDC", lambda: ld.parse_cip_text("DDC" + " " * n + "!")),
+            ("#11/#12 digitization strip_cm", lambda: ld._strip_trailing_cm(" " * n + "x")),
+            ("#13 slims_fast_extract year", lambda: sfe._YEAR_LABELED_RE.search("nămxb" + " " * n + "!")),
+            ("#13b slims_fast_extract page/price/ddc", lambda: (
+                sfe._PAGE_LABELED_RE.search("số trang" + " " * n + "!"),
+                sfe._PRICE_PREFIX_RE.search("giá bìa" + " " * n + "!"),
+                sfe._DDC_RE.search("DDC" + " " * n + "!"),
+                sfe._strip_parens_linear("(" * n),
+            )),
+            ("#14 slims_exporter parens", lambda: sx.parse_title_components("(" * n + "x")),
+            ("#15 slims_exporter tap", lambda: sx.parse_title_components("Toán" + " " * n + "tập" + " " * n + "x")),
+            ("#16/#17 slims_exporter dashes", lambda: sx.parse_title_components("Tiếng Anh 10 - Global Success" + " " * n + "-")),
+            ("#18/#19 slims_web_enrich parens", lambda: swe._filter_grounded_snippets(
+                [{"title": "(" * n, "snippet": "ok", "link": "https://example.com/b"}],
+                {"title": "(" * n},
+            )),
+            ("#20 slims_web_enrich tabs/hyphens", lambda: (
+                swe._compact_digit_separators("1" + "\t" * n + "a"),
+                swe._compact_digit_separators("9" + "-" * n + "a"),
+            )),
+        ]
+        for label, fn in cases:
+            t0 = time.perf_counter()
+            fn()
+            dt = time.perf_counter() - t0
+            assert dt < 0.5, f"{label} exceeded 0.5s budget ({dt:.3f}s) on {n}-char payload"
+
+
+class TestRound2CoreCoverageBoost:
+    def test_roi_deskew_edge_rect_fast_zones_completeness_and_skew(self):
+        from booksort.ocr import roi_deskew as rd
+
+        # Large >640px frame with bright glare + high-contrast framed book in center
+        frame = np.full((600, 800, 3), 245, dtype=np.uint8)
+        frame[110:490, 220:580] = _make_textured_cover(seed=88, h=380, w=360)
+        cv2.rectangle(frame, (220, 110), (580, 490), (15, 15, 15), 4)
+
+        # find_book_roi on full (>640px scaling) and zoned
+        box_full = rd.find_book_roi(frame, scan_zone="full")
+        assert box_full is not None
+        for z in ("bottom", "top", "left", "right"):
+            rd.find_book_roi(frame, scan_zone=z, zone_frac=0.60)
+            rd.find_book_roi_fast(frame, last_box=box_full, scan_zone=z, zone_frac=0.60)
+            comp, prog = rd.check_entry_completeness(frame, scan_zone=z, zone_frac=0.60)
+            assert isinstance(comp, bool) and isinstance(prog, float)
+
+        # Direct _find_book_edge_rect with vertical+horizontal book border + last_box IOU
+        small = cv2.resize(frame, (320, 240))
+        er = rd._find_book_edge_rect(small, last_box=(88, 44, 144, 152), entry_edge="bottom")
+        assert er is None or len(er) == 4
+
+        # find_book_roi_bg_sub with mismatched bg_ref size + zoned
+        bg_small = np.full((300, 400, 3), 245, dtype=np.uint8)
+        bg_box = rd.find_book_roi_bg_sub(frame, bg_small, scan_zone="bottom", zone_frac=0.65)
+        assert bg_box is not None and len(bg_box) == 4
+
+        # Strong parallel tilted lines trigger O(m log m) bisect cluster in estimate_skew_angle
+        canvas = np.full((300, 300, 3), 255, dtype=np.uint8)
+        for y in range(40, 260, 25):
+            cv2.line(canvas, (30, y), (270, y), (0, 0, 0), 3)
+        tilted = rd.rotate_bound_bgr(canvas, 18.0)
+        est = rd.estimate_skew_angle(tilted)
+        assert abs(est) >= 10.0
+
+    def test_cover_bank_eviction_and_cnn_other_branches(self):
+        from booksort.ocr import cover_bank as cb_mod
+
+        bank = cb_mod.VisualCoverBank(max_items=3, max_per_title=2)
+        for i in range(4):
+            cov = _make_textured_cover(seed=100 + i, h=280, w=200)
+            assert bank.add_cover(cov, "Toán 10 Kết nối tri thức", scan_path=f"p{i}.jpg") is True
+        # Enforced max_per_title=2 (using O(n) reverse pop)
+        assert len(bank) == 2
+        # Replacing existing scan_path keeps count bounded
+        cov_rep = _make_textured_cover(seed=105, h=280, w=200)
+        assert bank.add_cover(cov_rep, "Toán 10 Kết nối tri thức", scan_path="p3.jpg") is True
+        assert len(bank) == 2
+
+        # CoverCNNClassifier SUBJECT_MODE_PASS_OTHER -> PASS and REJECT branches + low conf None
+        clf = cb_mod.CoverCNNClassifier(weights_path="nonexistent.pth")
+
+        class _FakeTensor:
+            def __init__(self, arr):
+                self._a = np.asarray(arr, dtype=np.float32)
+
+            def unsqueeze(self, axis):
+                return _FakeTensor(np.expand_dims(self._a, axis))
+
+            def to(self, _dev):
+                return self
+
+            def argmax(self):
+                return _FakeTensor(np.argmax(self._a))
+
+            def item(self):
+                return float(self._a) if self._a.ndim == 0 else float(self._a.flat[0])
+
+            def __getitem__(self, idx):
+                return _FakeTensor(self._a[idx])
+
+        class _FakeTorch:
+            float32 = np.float32
+
+            @staticmethod
+            def from_numpy(arr):
+                return _FakeTensor(arr)
+
+            @staticmethod
+            def softmax(t, dim=1):
+                ex = np.exp(t._a - np.max(t._a, axis=dim, keepdims=True))
+                return _FakeTensor(ex / np.sum(ex, axis=dim, keepdims=True))
+
+            class inference_mode:
+                def __enter__(self):
+                    return None
+
+                def __exit__(self, *args):
+                    return False
+
+        last_idx = len(cb_mod.CoverCNNClassifier._SUBJECT_LABELS) - 1
+
+        def _other_model(_x):
+            og = _FakeTensor([[0.1, 0.1, 0.1, 0.1]])  # low conf for mode1
+            om = _FakeTensor([[0.1, 0.1, 0.1]])
+            osb = np.zeros((1, len(cb_mod.CoverCNNClassifier._SUBJECT_LABELS)), dtype=np.float32)
+            osb[0, last_idx] = 10.0  # SUBJECT_MODE_PASS_OTHER
+            return og, om, _FakeTensor(osb)
+
+        clf._torch = _FakeTorch()
+        clf._device = "cpu"
+        clf._model = _other_model
+        clf._has_subject_head = True
+        cov = _make_textured_cover(seed=7, h=200, w=200)
+        assert clf.predict(cov, mode_key="mode1", min_conf=0.85, pre_cropped=True) is None
+        r_pass = clf.predict(
+            cov,
+            mode_key="mode5",
+            min_conf=0.80,
+            subject_rules={"bin1_subject": "Toán", "bin2_subject": "Vật Lí", "bin3_subject": cb_mod.SUBJECT_MODE_PASS_OTHER},
+            pre_cropped=True,
+        )
+        assert r_pass and r_pass["bin"] == "PASS"
+        r_rej = clf.predict(
+            cov,
+            mode_key="mode5",
+            min_conf=0.80,
+            subject_rules={"bin1_subject": "Toán", "bin2_subject": "Vật Lí", "bin3_subject": "Hóa Học"},
+            pre_cropped=True,
+        )
+        assert r_rej and r_rej["bin"] == "REJECT"
+
+    def test_slims_bg_worker_default_digitize_callbacks(self, tmp_path):
+        from booksort.vision import slims_bg_worker as bgw
+        from booksort.vision import gemini_vision as gv
+        from booksort.library import digitization as ld
+        from booksort.data import book_lookup as bl
+
+        captured = {}
+
+        def _fake_digitize(**kw):
+            captured.update(kw)
+            # Exercise inner callbacks to verify wiring
+            if callable(kw.get("lookup_fn")):
+                captured["lookup_res"] = kw["lookup_fn"]("Toán 10", title="Toán 10")
+            if callable(kw.get("local_ocr_fn")):
+                captured["local_ocr_res"] = kw["local_ocr_fn"](kw["img_bgr"])
+            return {"title": "Toán 10"}
+
+        with (
+            mock.patch.object(gv, "load_app_config", return_value={}),
+            mock.patch.object(ld, "digitize_book_image", side_effect=_fake_digitize),
+            mock.patch.object(bl, "lookup_slims_web_match", return_value={"found": True, "title": "Toán 10"}),
+        ):
+            res = bgw._default_digitize(np.zeros((20, 20, 3), dtype=np.uint8), ocr_text="")
+        assert res["title"] == "Toán 10"
+        assert captured.get("lookup_res", {}).get("found") is True
+        assert captured.get("vision_fn") is None
+
+    def test_local_models_load_reader_and_run_check_mocked(self, tmp_path):
+        from booksort.vision import local_models as lm
+        from booksort.ocr import core as ocr_core
+
+        class _FakeParam:
+            def __init__(self, shape):
+                self.shape = shape
+
+        class _FakeNet:
+            def __init__(self):
+                self.loaded = None
+
+            def state_dict(self):
+                return {"w": _FakeParam((4, 4))}
+
+            def load_state_dict(self, sd):
+                self.loaded = sd
+
+        class _FakeEasyReader:
+            def __init__(self, *a, **kw):
+                self.recognizer = _FakeNet()
+                self.detector = object()
+
+            def readtext(self, *a, **kw):
+                return ["TOAN 10"]
+
+        fake_easyocr = types.SimpleNamespace(Reader=_FakeEasyReader)
+        fake_torch = types.SimpleNamespace(
+            load=lambda *a, **kw: {"w": _FakeParam((4, 4))},
+            cuda=types.SimpleNamespace(is_available=lambda: False, get_device_name=lambda i: "CPU"),
+            __version__="2.0-stub",
+        )
+        ft_file = tmp_path / "training_easyocr" / "latin_g2_finetuned.pth"
+        ft_file.parent.mkdir(parents=True, exist_ok=True)
+        ft_file.write_bytes(b"stub")
+
+        logs = []
+        with mock.patch.dict(sys.modules, {"easyocr": fake_easyocr, "torch": fake_torch}):
+            rdr, lbl = lm.load_reader(tmp_path, gpu=False, log=logs.append, offline=True)
+        assert lbl == "đã tinh chỉnh" and rdr.recognizer.loaded is not None
+
+        # Mismatched shape raises in offline mode, warns in online mode
+        bad_torch = types.SimpleNamespace(load=lambda *a, **kw: {"w": _FakeParam((9, 9))})
+        with mock.patch.dict(sys.modules, {"easyocr": fake_easyocr, "torch": bad_torch}):
+            with pytest.raises(ValueError):
+                lm.load_reader(tmp_path, gpu=False, log=logs.append, offline=True)
+            _, lbl_online = lm.load_reader(tmp_path, gpu=False, log=logs.append, offline=False)
+            assert lbl_online == "mặc định"
+
+        # Missing finetuned file raises FileNotFoundError in offline mode
+        empty_dir = tmp_path / "empty_models"
+        empty_dir.mkdir()
+        with (
+            mock.patch.dict(sys.modules, {"easyocr": fake_easyocr, "torch": fake_torch}),
+            mock.patch.object(lm, "training_path", return_value=empty_dir / "missing.pth"),
+        ):
+            with pytest.raises(FileNotFoundError):
+                lm.load_reader(empty_dir, gpu=False, log=logs.append, offline=True)
+
+        # run_check full success path (mocked models, zero GPU/disk deps)
+        class _FakeCNN:
+            def warmup(self):
+                return True
+
+            def predict(self, *a, **kw):
+                return {"bin": "1R", "conf": 0.99}
+
+        class _FakeRapid:
+            def __init__(self, **kw):
+                pass
+
+            def __call__(self, frame):
+                return [([[0, 0]], "TOAN 10", 0.99)], None
+
+        rep_ok = tmp_path / "ok_report.json"
+        with (
+            mock.patch.dict(sys.modules, {"torch": fake_torch, "rapidocr_onnxruntime": types.SimpleNamespace(RapidOCR=_FakeRapid)}),
+            mock.patch.object(lm, "load_reader", return_value=(_FakeEasyReader(), "đã tinh chỉnh")),
+            mock.patch.object(ocr_core, "CoverCNNClassifier", _FakeCNN),
+        ):
+            rc = lm.run_check(str(rep_ok))
+        assert rc == 0
+        rep_data = json.loads(rep_ok.read_text(encoding="utf-8"))
+        assert rep_data["ok"] is True and rep_data["cover_cnn"] is True and rep_data["rapidocr_lines"] == 1
+
+    def test_classification_mixin_mode3_intents_cache_and_cleanup(self):
+        import queue
+        from booksort.vision.classification_mixin import ClassificationPipelineMixin
+
+        class _StubApp(ClassificationPipelineMixin):
+            def __init__(self):
+                self.active_mode = "mode3"
+                self.custom_rules = {
+                    "bin1_name": "Giá dưới 50k",
+                    "bin1_desc": "Sách NXB Kim Đồng giá < 50.000đ",
+                    "bin2_name": "Văn học",
+                    "bin2_desc": "Tiểu thuyết",
+                    "bin3_name": "Khác",
+                    "bin3_desc": "Còn lại",
+                    "extra_prompt": "Nếu là truyện tranh hoặc lớp 6-9 thì cho chạy lùi; vật lạ thì dừng băng tải",
+                }
+                self.subject_rules = {}
+                self.class_rules = {}
+                self.openrouter_model = "google/gemini-decision-1"
+                self.enable_phash_cache = True
+                self.scan_zone = "full"
+                self.scan_zone_frac = 0.52
+                self.roi_mode = "full"
+                self._pending_timers_lock = threading.Lock()
+                self._pending_timers = set()
+                self._pending_captures = {}
+                self.trigger_q = queue.Queue()
+                self.cmds = []
+                self.logs = []
+
+            def send_cmd(self, c):
+                self.cmds.append(c)
+
+            def log_ai(self, m):
+                self.logs.append(m)
+
+        app = _StubApp()
+        # Mode 3 swaps decision-1 to Gemma 4 A4B
+        assert "decision-1" not in app._effective_openrouter_model("mode3")
+        assert app._effective_openrouter_model("mode1") == "google/gemini-decision-1"
+
+        # Mode 3 stop / reject / web-meta intent parsers
+        stop_other, stop_nb = app._mode3_extra_stop_intent("mode3")
+        assert stop_nb is True and isinstance(stop_other, bool)
+        wants_rev, rev_kws = app._mode3_extra_reject_intent("mode3")
+        assert wants_rev is True and rev_kws
+        assert app._match_mode3_reject_targets("Truyện tranh Doraemon", rev_kws) is True
+        assert app._match_mode3_reject_targets("Toán lớp 7", ["lop 6-9"]) is True
+        assert app._match_mode3_reject_targets("Toán lớp 10", ["lop 10"]) is True
+        has_price, needs_web = app._mode3_needs_web_meta("mode3")
+        assert has_price is True and needs_web is True
+
+        # Sharpness score on textured vs blank/None frames
+        cov = _make_textured_cover(seed=33, h=300, w=240)
+        assert app._frame_sharpness_score(cov) > 10.0
+        assert app._frame_sharpness_score(None) == 0.0
+
+        # Vision pHash cache store -> hit -> LRU & rules-sig isolation
+        app._store_vision_cache(cov, "1R", "Doraemon Tập 1", "Truyện", 0.96, mode="mode3")
+        hit = app._lookup_vision_cache(cov, mode="mode3")
+        assert hit is not None and hit[0]["route"] == "1R"
+        # Different mode misses cache
+        assert app._lookup_vision_cache(cov, mode="mode1") is None
+
+        # _clear_pending_triggers cancels events, timers, and queued ESP triggers cleanly
+        ev = threading.Event()
+        app._pending_captures[ev] = True
+        tm = threading.Timer(60.0, lambda: None)
+        tm._from_esp = True
+        app._pending_timers.add(tm)
+        app.trigger_q.put((1.0, cov, 1, 1.0, True, None, 1.0))
+        cleared = app._clear_pending_triggers(send_cancel=True, reason="test")
+        assert cleared == 3
+        assert ev.is_set()
+        assert app.cmds.count("CANCEL") == 3

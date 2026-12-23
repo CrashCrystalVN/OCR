@@ -190,11 +190,15 @@ class BackgroundSlimsPool:
         """Đẩy 1 lượt quét băng tải vào hàng đợi biên mục Full SLiMS chạy nền (non-blocking)."""
         if img_bgr is None or getattr(img_bgr, "size", 0) == 0:
             return False
-        img_copy = img_bgr.copy()
         with self._lock:
             if self._closed or (self._queued + self._in_flight) >= self.max_pending:
                 self._dropped += 1
                 return False
+            try:
+                img_copy = img_bgr.copy()
+            except (MemoryError, AttributeError, ValueError, TypeError):
+                self._dropped += 1
+                raise
             self._queued += 1
 
         def _worker():

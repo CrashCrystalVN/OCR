@@ -158,7 +158,7 @@ def main():
             tot += 1
             if matched:
                 ok += 1
-        except Exception:
+        except (requests.RequestException, OSError, cv2.error, RuntimeError, ValueError, TypeError):
             continue
     acc = (ok / tot * 100) if tot else 0.0
     print("=== KET QUA 100 CUON SGK VIET NAM (HANH TRANG SO - STREAM RAM) ===")

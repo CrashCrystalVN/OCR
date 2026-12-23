@@ -9,6 +9,7 @@ import queue
 import re
 import sqlite3
 import threading
+import zipfile
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -42,6 +43,22 @@ from booksort.ui.theme import (
 from booksort.vision import gemini_vision as gv
 
 _LOG = logging.getLogger(__name__)
+
+_EXTRA_VOUCHER_ERRORS: list[type[BaseException]] = [zipfile.BadZipFile]
+try:
+    from pypdf.errors import PyPdfError as _PyPdfError
+    _EXTRA_VOUCHER_ERRORS.append(_PyPdfError)
+except ImportError:
+    pass
+try:
+    from openpyxl.utils.exceptions import InvalidFileException as _InvalidXlsxError
+    _EXTRA_VOUCHER_ERRORS.append(_InvalidXlsxError)
+except ImportError:
+    pass
+_VOUCHER_LOAD_ERRORS = (
+    OSError, ValueError, TypeError, KeyError, RuntimeError, UnicodeError,
+    *_EXTRA_VOUCHER_ERRORS,
+)
 
 
 class SlimsControllerMixin:
@@ -292,7 +309,7 @@ class SlimsControllerMixin:
                     self.ui_q.put(("call", saving))
                     try:
                         saved_auto = self._save_slims_info_to_db(info)
-                    except Exception as exc:
+                    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
                         info["_save_error"] = str(exc)
                     if saved_auto is not None and not info.get("_save_existing"):
                         with self._slims_batch_lock:
@@ -334,7 +351,7 @@ class SlimsControllerMixin:
                     self._update_slims_queue_label()
 
                 self.ui_q.put(("call", _finish_ui))
-            except Exception as exc:
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error, cv2.error, AttributeError) as exc:
                 msg = f"{source_label} · Lỗi phân tích: {exc}"
                 self.ui_q.put(("call", lambda m=msg: self._slims_error(version, m)))
             finally:
@@ -368,7 +385,7 @@ class SlimsControllerMixin:
                 "Nạp Chứng từ",
                 f"Đã nạp '{os.path.basename(p)}' ({len(items)} đầu sách, ĐKTQ: {st.get('so_so_dktq') or '-'}, Chứng từ: {hdr.get('invoice_no') or '-'}).",
             )
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError, UnicodeError) as e:
+        except _VOUCHER_LOAD_ERRORS as e:
             messagebox.showerror("Lỗi nạp chứng từ", str(e))
 
     def _render_slims_result(self, info: dict, source_label: str = ""):
@@ -532,7 +549,7 @@ class SlimsControllerMixin:
                 )
             if alloc and alloc.get("dkcb_first"):
                 info["dkcb_scanned"] = alloc["dkcb_first"]
-        except Exception as e:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
             self._slims_state("Lưu lỗi · thử lại", C_ROSE)
             messagebox.showerror("Lỗi lưu Kho", str(e))
             return

@@ -774,6 +774,8 @@
   body.showcase-mode .spotlight-cover { width: 160px; }
   body.showcase-mode .spotlight-title { font-size: 20px; }
 
+  .rfid-modal-grid { display: grid; grid-template-columns: 1fr 1.25fr; gap: 16px; align-items: start; }
+
   @media (max-width: 1120px) {
     .hero-grid { grid-template-columns: 1fr; }
     .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -782,19 +784,28 @@
     aside.sidebar { position: fixed; left: -270px; transition: left 0.2s ease; }
     aside.sidebar.open { left: 0; box-shadow: 4px 0 24px rgba(0, 0, 0, 0.25); }
     .menu-toggle { display: inline-flex; }
-    .grid-2, .grid-3, .dossier-layout, .form-grid { grid-template-columns: 1fr; }
+    .grid-2, .grid-3, .dossier-layout, .form-grid, .rfid-modal-grid { grid-template-columns: 1fr; }
     .recent-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .search-pill { max-width: none; }
     #safety-pill { display: none; }
   }
   @media (max-width: 600px) {
     .kpi-grid { grid-template-columns: 1fr; }
+    .seg-group { grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 14px; }
     .mode-timing-row { grid-template-columns: 1fr; justify-items: start; }
     .timing-field { justify-content: flex-start; }
     .spotlight-main { flex-direction: column; }
     .spotlight-cover { width: 100%; max-width: 180px; }
-    header.topbar { padding: 0 14px; }
-    main.content { padding: 16px 14px 40px; }
+    header.topbar { height: auto; padding: 10px 12px; flex-wrap: wrap; gap: 8px; }
+    .tb-left { width: 100%; }
+    .tb-right { width: 100%; flex-wrap: wrap; }
+    .input-search { min-width: 0; width: 100%; max-width: none; }
+    main.content { padding: 14px 12px 40px; }
+    .modal-box { padding: 16px; }
+  }
+  @media (max-width: 420px) {
+    .recent-strip { grid-template-columns: 1fr; }
+    .card { padding: 14px; }
   }
 </style>
 </head>
@@ -1000,8 +1011,8 @@
               <div class="field"><label for="m6-bin-pass">Ngăn 3 (PASS)</label><select class="select" id="m6-bin-pass" onchange="onM6BinClassChange()" style="height:32px;font-size:12px"></select></div>
             </div>
             <div class="toolbar" style="margin-bottom:8px">
-              <select class="select" id="m6-active-cls" onchange="onM6ClassSelect()" style="min-width:100px;height:32px"></select>
-              <input class="input" id="m6-new-cls" placeholder="Thêm lớp (10/4...)" style="max-width:140px;height:32px" />
+              <select class="select" id="m6-active-cls" aria-label="Chọn lớp định mức Mode 6" onchange="onM6ClassSelect()" style="min-width:100px;height:32px"></select>
+              <input class="input" id="m6-new-cls" aria-label="Nhập tên lớp mới" placeholder="Thêm lớp (10/4...)" style="max-width:140px;height:32px" />
               <button class="btn btn-sm btn-primary" type="button" onclick="addM6Class()">+ Thêm</button>
               <button class="btn btn-sm" type="button" onclick="deleteM6Class()">Xóa lớp</button>
               <label style="display:flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="m6-strict-grade" checked onchange="modeFormDirty=true" />Đúng khối</label>
@@ -1521,7 +1532,7 @@
 
     <div class="dossier-layout">
       <div>
-        <div class="dossier-cover-wrap" id="dm-cover-wrap" onclick="zoomDossierCover()" title="Bấm để xem ảnh kích thước lớn">
+        <div class="dossier-cover-wrap" id="dm-cover-wrap" role="button" tabindex="0" aria-label="Phóng to ảnh bìa sách" onclick="zoomDossierCover()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zoomDossierCover();}" title="Bấm để xem ảnh kích thước lớn">
           <span style="color:var(--muted);font-size:13px">Chưa có ảnh bìa</span>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px" id="dm-badges"></div>
@@ -1602,8 +1613,8 @@
       <button class="btn btn-sm btn-icon" aria-label="Đóng" onclick="closeModals()">✕</button>
     </div>
     <div class="toolbar" style="margin-bottom:14px">
-      <input class="input" id="bm-lookup-q" style="flex:1" placeholder="Nhập tên sách hoặc ISBN để tự điền từ Google Books + PPDVN..." />
-      <button class="btn btn-sm btn-primary" id="btn-bm-lookup" onclick="lookupBookAuto()">Tra cứu tự động</button>
+      <input class="input" id="bm-lookup-q" aria-label="Tra cứu tự động theo tên sách hoặc ISBN" style="flex:1;min-width:0" placeholder="Nhập tên sách hoặc ISBN để tự điền từ Google Books + PPDVN..." />
+      <button type="button" class="btn btn-sm btn-primary" id="btn-bm-lookup" onclick="lookupBookAuto()">Tra cứu tự động</button>
     </div>
     <form id="book-form" onsubmit="saveBook(event)">
       <input type="hidden" id="bm-id" />
@@ -1681,7 +1692,7 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               <button type="button" class="btn btn-sm btn-primary" id="btn-lm-cam" onclick="captureBorrowPhoto('camera')">Chụp Camera băng tải</button>
               <button type="button" class="btn btn-sm" id="btn-lm-latest" onclick="captureBorrowPhoto('latest_scan')">Lấy ảnh quét mới nhất</button>
-              <input type="file" id="lm-borrow-file" accept="image/*" capture="environment" onchange="uploadBorrowPhoto()" style="font-size:12px;max-width:210px" />
+              <input type="file" id="lm-borrow-file" aria-label="Tải ảnh bìa sách lúc cho mượn" accept="image/*" capture="environment" onchange="uploadBorrowPhoto()" style="font-size:12px;max-width:210px" />
             </div>
             <div id="lm-borrow-preview-wrap" style="display:none;margin-top:8px;align-items:center;gap:10px">
               <img id="lm-borrow-preview" src="" alt="Ảnh bìa lúc mượn" style="height:64px;width:auto;border-radius:6px;border:1px solid var(--border)" />
@@ -1736,8 +1747,8 @@
         <details style="font-size:12.5px;color:var(--muted)">
           <summary style="cursor:pointer;font-weight:600">Tùy chọn dự phòng: Chọn lượt quét cũ hoặc tải ảnh thủ công</summary>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
-            <select class="select" id="rm-scan-sel" style="flex:1;min-width:220px"></select>
-            <input type="file" id="rm-file" accept="image/*" capture="environment" style="font-size:12px;max-width:220px" />
+            <select class="select" id="rm-scan-sel" aria-label="Chọn lượt quét cũ để so sánh" style="flex:1;min-width:0"></select>
+            <input type="file" id="rm-file" aria-label="Tải ảnh bìa sách lúc trả" accept="image/*" capture="environment" style="font-size:12px;max-width:220px" />
             <button type="button" class="btn btn-sm" id="btn-rm-cmp" onclick="runReturnComparison()">So sánh ảnh đã chọn</button>
           </div>
         </details>
@@ -1774,7 +1785,7 @@
       </div>
       <button class="btn btn-sm btn-icon" aria-label="Đóng" onclick="closeModals()">✕</button>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1.25fr;gap:16px;align-items:start">
+    <div class="rfid-modal-grid">
       <form onsubmit="saveRfidCard(event)" style="padding:12px;border-radius:12px;background:var(--surface-tonal)">
         <div class="form-grid">
           <div class="field full"><label for="rc-uid">UID thẻ RFID *</label><input class="input mono" id="rc-uid" placeholder="Quẹt thẻ hoặc nhập UID" required /></div>
@@ -1790,7 +1801,7 @@
       </form>
       <div>
         <div style="display:flex;gap:8px;margin-bottom:8px">
-          <input class="input" id="rc-search" placeholder="Tìm UID, tên học sinh, lớp, mã HS..." oninput="loadRfidCardsList()" />
+          <input class="input" id="rc-search" aria-label="Tìm thẻ RFID theo UID, tên học sinh, lớp hoặc mã HS" style="flex:1;min-width:0" placeholder="Tìm UID, tên học sinh, lớp, mã HS..." oninput="loadRfidCardsList()" />
           <button type="button" class="btn btn-sm" onclick="loadRfidCardsList()">Tải lại</button>
         </div>
         <div class="tbl-wrap" style="max-height:320px;overflow:auto">
@@ -2035,7 +2046,15 @@ function closeModals() {
   stopConveyorReturnWatch();
   document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
 }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeModals();
+    const util = document.getElementById('topbar-utils-menu');
+    if (util) util.removeAttribute('open');
+    const sb = document.getElementById('sidebar');
+    if (sb) sb.classList.remove('open');
+  }
+});
 document.querySelectorAll('.modal-backdrop').forEach(m => {
   if (m.id === 'img-modal') return;
   m.addEventListener('click', e => { if (e.target === m) closeModals(); });

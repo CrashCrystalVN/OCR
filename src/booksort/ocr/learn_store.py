@@ -234,10 +234,13 @@ class LearnStore:
     def _save(self):
         if len(self.known) > 200:
             from booksort.core.io_utils import atomic_write_json
-            atomic_write_json(self.path, {"known": self.known}, separators=(",", ":"), ensure_ascii=False)
+            ok = atomic_write_json(self.path, {"known": self.known}, separators=(",", ":"), ensure_ascii=False)
         else:
-            atomic_save_json(self.path, {"known": self.known})
-        self._last_mtime = self._read_mtime()
+            ok = atomic_save_json(self.path, {"known": self.known})
+        if ok:
+            self._last_mtime = self._read_mtime()
+        else:
+            _LOG.warning("Không thể lưu bộ nhớ tự học vào %s", self.path)
 
     def retract_user_pattern(self, text, previous, mode_key):
         compact = text_compact(text)

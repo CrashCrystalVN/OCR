@@ -664,6 +664,9 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
   .topbar-inner { gap: 8px; }
   .nav-right { width: 100%; justify-content: flex-start; }
   .btn { min-height: 40px; padding: 6px 12px; }
+  .book-grid { grid-template-columns: 1fr; }
+  .modal-box { padding: 16px; }
+  .rl-item { flex-wrap: wrap; }
 }
 </style>
 </head>
@@ -802,7 +805,7 @@ tr.clickable:hover { background: var(--primary-soft); cursor: pointer; }
 
     <div class="dossier-grid">
       <div>
-        <div class="dossier-cover" id="rm-cover-box" onclick="zoomCover()" title="Bấm để phóng to ảnh bìa"></div>
+        <div class="dossier-cover" id="rm-cover-box" role="button" tabindex="0" aria-label="Phóng to ảnh bìa sách" onclick="zoomCover()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zoomCover();}" title="Bấm để phóng to ảnh bìa"></div>
         <div id="rm-cover-toggle" style="display:none;gap:6px;margin-top:8px;justify-content:center">
           <button type="button" class="btn btn-sm btn-primary" id="btn-rm-cov-real" onclick="setModalCoverMode('real')">Ảnh thực tế</button>
           <button type="button" class="btn btn-sm" id="btn-rm-cov-pdf" onclick="setModalCoverMode('pdf')">Bìa PDF chuẩn</button>

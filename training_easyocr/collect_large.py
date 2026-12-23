@@ -53,7 +53,7 @@ for g in TARGETS:
         try:
             with open(p, "rb") as f:
                 seen_hashes.add(hashlib.md5(f.read()).hexdigest())
-        except Exception as exc:
+        except OSError as exc:
             print(f"[WARN] Bỏ qua ảnh lỗi {p}: {exc}")
 
 session = requests.Session()
@@ -75,7 +75,7 @@ def download_valid_image(url: str, out_path: str) -> bool:
         seen_hashes.add(h)
         cv2.imwrite(out_path, img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         return True
-    except Exception:
+    except (requests.RequestException, OSError, cv2.error, ValueError, TypeError):
         return False
 
 
@@ -97,7 +97,7 @@ def main():
                         timeout=10,
                     )
                     docs = resp.json().get("docs") or []
-                except Exception:
+                except (requests.RequestException, ValueError, TypeError, AttributeError):
                     docs = []
                 if not docs:
                     break

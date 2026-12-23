@@ -253,7 +253,7 @@ def _filter_grounded_snippets(snippets_list: list[dict], init: dict, bl=None) ->
     init_title_raw = str(init_d.get("title") or "").strip()
     init_title_n = bl._norm(init_title_raw)
     init_title_base_raw = _strip_parentheticals(init_title_raw).strip()
-    init_title_base_n = bl._norm(init_title_base_raw) or init_title_n
+    init_title_base_n = init_title_n if init_title_base_raw == init_title_raw else (bl._norm(init_title_base_raw) or init_title_n)
     init_toks = [t for t in init_title_base_n.split() if len(t) >= 2 or t.isdigit()]
     init_tok_set = set(init_toks)
     init_curr = str(init_d.get("chuong_trinh") or "").strip().lower()
@@ -272,15 +272,21 @@ def _filter_grounded_snippets(snippets_list: list[dict], init: dict, bl=None) ->
         cand_title = str(sn.get("title") or "").strip()
         cand_snip = str(sn.get("snippet") or "").strip()
         cand_title_n = bl._norm(cand_title)
-        cand_title_base_n = bl._norm(_strip_parentheticals(cand_title)) or cand_title_n
+        cand_title_base_raw = _strip_parentheticals(cand_title)
+        cand_title_base_n = cand_title_n if cand_title_base_raw == cand_title else (bl._norm(cand_title_base_raw) or cand_title_n)
         comb_n = bl._norm(f"{cand_title} {cand_snip}")
         if not comb_n:
             continue
         if bl._VN_BUNDLE_RE.search(comb_n) and not init_is_bundle:
             continue
-        if init_title_n and cand_title_n and bl._has_book_match_conflict(init_title_n, cand_title_n):
+        if init_title_n and cand_title_n and bl._has_book_match_conflict(init_title_n[:512], cand_title_n[:512]):
             continue
-        if init_title_base_n and cand_title_n and bl._has_book_match_conflict(init_title_base_n, cand_title_n):
+        if (
+            init_title_base_n
+            and init_title_base_n != init_title_n
+            and cand_title_n
+            and bl._has_book_match_conflict(init_title_base_n[:512], cand_title_n[:512])
+        ):
             continue
         c_series = _detect_series_key(comb_n)
         if init_curr == "ct2006" and (bool(c_series) or any(mk in comb_n for mk in _CT2018_SERIES_MARKERS) or re.search(r"\b(?:kntt|ctst)\b", comb_n)):

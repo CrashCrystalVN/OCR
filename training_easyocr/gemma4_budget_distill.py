@@ -85,7 +85,7 @@ def ask_gemma4_crop_text(crop_bgr, api_key: str) -> str:
         txt, _ = gv._extract_openrouter_text(r.json())
         d = gv._parse_json_dict_safe(txt) or {}
         return str(d.get("text") or "").strip()
-    except Exception:
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
         return ""
 
 

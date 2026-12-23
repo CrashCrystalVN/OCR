@@ -157,6 +157,8 @@ class TestWebTemplatePolishAndA11y(unittest.TestCase):
         self.assertIn('aria-current="page"', html)
         self.assertIn('role="tabpanel"', html)
         self.assertIn('id="img-modal" role="dialog" aria-modal="true"', html)
+        self.assertIn(".rfid-modal-grid", html)
+        self.assertIn("@media (max-width: 420px)", html)
 
     def test_public_subject_bar_wraps_and_dark_mode_badges_use_on_primary(self):
         html = self._read_tpl("public.html")

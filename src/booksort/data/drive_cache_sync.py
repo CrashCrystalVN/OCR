@@ -381,7 +381,7 @@ class DriveCacheUploader:
         if self._log_fn:
             try:
                 self._log_fn(msg)
-            except Exception:
+            except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
                 _LOG.debug("Bỏ qua lỗi (%s:236)", __name__, exc_info=True)
 
     def configure(
@@ -597,7 +597,7 @@ class DriveCacheUploader:
             self._wake.clear()
             try:
                 res = self.process_once(max_files=10)
-            except Exception as e:
+            except (sqlite3.Error, requests.RequestException, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
                 res = {"skipped_reason": "exception"}
                 with self._lock:
                     self.last_error = str(e)

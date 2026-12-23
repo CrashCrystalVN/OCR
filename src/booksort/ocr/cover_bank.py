@@ -145,9 +145,10 @@ class VisualCoverBank:
                         self._items.pop(idx)
                         break
             same_indices = [i for i, it in enumerate(self._items) if it["norm"] == norm_t]
-            while len(same_indices) >= self.max_per_title:
-                self._items.pop(same_indices.pop(0))
-                same_indices = [i for i, it in enumerate(self._items) if it["norm"] == norm_t]
+            excess = len(same_indices) - (self.max_per_title - 1)
+            if excess > 0:
+                for idx in reversed(same_indices[:excess]):
+                    self._items.pop(idx)
             while len(self._items) >= self.max_items:
                 self._items.pop(0)
             self._items.append(rec)
