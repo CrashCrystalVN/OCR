@@ -597,7 +597,7 @@ class StatisticsWindow(ctk.CTkToplevel):
 
         self.tree = ttk.Treeview(tree_holder, columns=columns, show="headings",
                                  style="Stats.Treeview", selectmode="browse")
-        for col, head, width in zip(columns, headings, widths):
+        for col, head, width in zip(columns, headings, widths, strict=True):
             self.tree.heading(col, text=head)
             self.tree.column(col, width=width, anchor="w", stretch=(col == "title"))
         vsb = ttk.Scrollbar(tree_holder, orient="vertical", command=self.tree.yview)

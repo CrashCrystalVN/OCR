@@ -1553,7 +1553,7 @@ def _probe_grade_badge(reader, img_bgr, res_list, deadline: float, fast_only: bo
         return None
     alpha_boxes.sort(key=lambda b: b[4], reverse=True)
     patches = []
-    for x0, y0, x1, y1, bh in alpha_boxes[:2]:
+    for _x0, y0, x1, y1, bh in alpha_boxes[:2]:
         bh = max(16.0, bh)
         cand_rects = (
             (int(max(0, x1 - bh * 0.15)), int(max(0, y0 - bh * 0.45)), int(min(iw, x1 + bh * 2.35)), int(min(ih, y1 + bh * 0.65))),

@@ -110,7 +110,7 @@ def _build_fast_reader(reader):
 
         layers = list(seq.named_children())
 
-        for (a, conv), (b, norm) in zip(layers, layers[1:]):
+        for (a, conv), (b, norm) in zip(layers, layers[1:], strict=False):
 
             if type(conv) is nn.Conv2d and type(norm) is nn.BatchNorm2d:
 

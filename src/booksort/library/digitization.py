@@ -526,7 +526,7 @@ def _is_near_duplicate_author(a: str, b: str) -> bool:
     if len(ta) >= 3 and len(ta) == len(tb) and ta[-2:] == tb[-2:]:
         return True
     if len(ta) == len(tb) and difflib.SequenceMatcher(None, na, nb).ratio() >= 0.80:
-        diff_cnt = sum(1 for x, y in zip(ta, tb) if x != y)
+        diff_cnt = sum(1 for x, y in zip(ta, tb, strict=True) if x != y)
         if diff_cnt <= 1:
             return True
     return False

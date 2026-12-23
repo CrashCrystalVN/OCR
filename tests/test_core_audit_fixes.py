@@ -684,16 +684,16 @@ class TestVisionCoreAudit:
                 },
                 db_getter=lambda: db,
             )
-            # Bug fix: failing img.copy() must NOT leak _queued counter
+            # Bug fix: failing img.copy() returns False (non-blocking contract), increments _dropped, never leaks _queued
             class _BadImg:
                 size = 10
 
                 def copy(self):
                     raise MemoryError("simulated copy fail")
 
-            with pytest.raises(MemoryError):
-                pool.submit_scan(scan["id"], scan["scan_uid"], _BadImg())
+            assert pool.submit_scan(scan["id"], scan["scan_uid"], _BadImg()) is False
             assert pool.get_stats()["queued"] == 0
+            assert pool.get_stats()["dropped"] == 1
 
             # Empty image returns False
             assert pool.submit_scan(scan["id"], scan["scan_uid"], None) is False

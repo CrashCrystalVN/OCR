@@ -1737,7 +1737,7 @@ class ModernBookSortApp(
                             self.s2_delay_slider.set(d2)
                     if "limits" in info and all(hasattr(self, k) for k in ("s1_c", "s1_o", "s2_c", "s2_o")):
                         lvals = info["limits"]
-                        for sl, val in zip((self.s1_c, self.s1_o, self.s2_c, self.s2_o), lvals):
+                        for sl, val in zip((self.s1_c, self.s1_o, self.s2_c, self.s2_o), lvals, strict=False):
                             sl.set(val)
                     if "flt" in info and hasattr(self, "debounce_lbl") and hasattr(self, "debounce_slider"):
                         flt = max(5, min(200, int(info["flt"])))

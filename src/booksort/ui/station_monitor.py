@@ -192,7 +192,7 @@ class StationMonitor(ctk.CTkFrame):
         label(w*.973, h*.14, hint, 12, GOLD if failed else SOFT, "e")
         xs = [w*t for t in (.12, .375, .63, .885)]
         cy = h*.23
-        for x, end in zip(xs, xs[1:]):
+        for x, end in zip(xs, xs[1:], strict=False):
             c.create_line(x+21*scale, cy, end-21*scale, cy, fill="#3B5A85", width=2*scale, arrow="last")
         for i, name in enumerate(("Trạm quét", "Gạt ngăn 1", "Gạt ngăn 2", "Ngăn 3")):
             x = xs[i]

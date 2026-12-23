@@ -65,3 +65,39 @@ def _block_live_external_http(monkeypatch):
         )
 
     monkeypatch.setattr(requests.sessions.Session, "send", _guarded_send)
+
+
+@pytest.fixture(autouse=True)
+def _assert_global_state_restored():
+    """Fail immediately if a test leaks cwd, BOOKSORT_DATA_DIR, or server_app.TEMPLATES_DIR."""
+    import sys
+
+    prev_cwd = os.getcwd()
+    prev_data_dir = os.environ.get("BOOKSORT_DATA_DIR")
+    server_app = sys.modules.get("booksort.web.server_app")
+    prev_templates_dir = getattr(server_app, "TEMPLATES_DIR", None) if server_app is not None else None
+    had_server_app = server_app is not None
+
+    yield
+
+    cur_cwd = os.getcwd()
+    cur_data_dir = os.environ.get("BOOKSORT_DATA_DIR")
+    cur_server_app = sys.modules.get("booksort.web.server_app")
+    cur_templates_dir = getattr(cur_server_app, "TEMPLATES_DIR", None) if cur_server_app is not None else None
+
+    leaks = []
+    if cur_cwd != prev_cwd:
+        leaks.append(f"cwd changed: {prev_cwd!r} -> {cur_cwd!r}")
+        os.chdir(prev_cwd)
+    if cur_data_dir != prev_data_dir:
+        leaks.append(f"BOOKSORT_DATA_DIR changed: {prev_data_dir!r} -> {cur_data_dir!r}")
+        if prev_data_dir is None:
+            os.environ.pop("BOOKSORT_DATA_DIR", None)
+        else:
+            os.environ["BOOKSORT_DATA_DIR"] = prev_data_dir
+    if had_server_app and cur_templates_dir != prev_templates_dir:
+        leaks.append(f"server_app.TEMPLATES_DIR changed: {prev_templates_dir!r} -> {cur_templates_dir!r}")
+        cur_server_app.TEMPLATES_DIR = prev_templates_dir
+
+    if leaks:
+        pytest.fail("[pytest isolation] Test leaked global state: " + "; ".join(leaks))

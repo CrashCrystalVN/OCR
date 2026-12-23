@@ -196,9 +196,10 @@ class BackgroundSlimsPool:
                 return False
             try:
                 img_copy = img_bgr.copy()
-            except (MemoryError, AttributeError, ValueError, TypeError):
+            except (MemoryError, AttributeError, ValueError, TypeError) as exc:
                 self._dropped += 1
-                raise
+                _LOG.warning("Bỏ qua tác vụ SLiMS nền %s: không thể sao chép ảnh (%s)", scan_uid, exc)
+                return False
             self._queued += 1
 
         def _worker():

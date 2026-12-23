@@ -20,7 +20,13 @@ from PIL import Image
 
 from booksort.ocr import core as core
 from booksort.ui import desktop_app, statistics_window
-from booksort.ui.controllers import log_ctrl, station_view_ctrl
+from booksort.ui.controllers import (
+    cloud_settings_ctrl,
+    log_ctrl,
+    mode_rules_ctrl,
+    slims_ctrl,
+    station_view_ctrl,
+)
 from booksort.ui.panels import ai_panel, hardware_panel, operate_panel
 from booksort.vision import gemini_vision as gv
 
@@ -193,6 +199,12 @@ class _FakeWidget:
         pass
 
     def focus_force(self):
+        pass
+
+    def focus_set(self):
+        pass
+
+    def transient(self, *_a):
         pass
 
     def focus_get(self):
@@ -408,7 +420,7 @@ def _make_headless_app():
     app.history = []
     app.scans_lock = threading.Lock()
     app.stats_lock = threading.Lock()
-    app._quota_lock = threading.Lock()
+    app._quota_lock = threading.RLock()
     app._pending_timers_lock = threading.Lock()
     app._pending_timers = []
     app.stats = {"ok": 0, "fix": 0}
@@ -855,6 +867,317 @@ class TestPanelsAndControllersHeadless(unittest.TestCase):
             self.assertEqual(app._parse_manual_bin_code("PASS · Lớp 12"), "PASS")
             app._apply_custom_rules(dict(core.DEFAULT_CUSTOM_RULES))
             app._apply_subject_rules(dict(app.subject_rules))
+
+
+class TestControllersRound3Headless(unittest.TestCase):
+    def test_cloud_settings_ctrl_headless(self):
+        app = _make_headless_app()
+        app.log_ai = Mock()
+        app.roi_menu = _FakeWidget()
+        app.roi_hint_lbl = _FakeWidget()
+        app.gemini_detail_lbl = _FakeWidget()
+        app.drive_detail_lbl = _FakeWidget()
+        app.or_key_entry = _FakeWidget()
+        app.btn_show_orkey = _FakeWidget()
+        app.gbooks_key_entry = _FakeWidget()
+        app.btn_show_gbkey = _FakeWidget()
+        app.drive_token_entry = _FakeWidget()
+        app.btn_show_dtoken = _FakeWidget()
+        app.api_key_entry = _FakeWidget()
+        app.btn_show_gkey = _FakeWidget()
+        app._show_api_key = False
+        app._show_or_key = False
+        app._show_gbooks_key = False
+        app._show_drive_token = False
+        app._checking_models = False
+        app._ensure_ocr_loaded_async = Mock()
+        app._effective_openrouter_model = lambda: "google/gemini-2.5-flash-lite"
+
+        self.assertFalse(app._has_cloud_key())
+        app.openrouter_api_key = "or-test-123456"
+        app.cloud_provider = "openrouter"
+        self.assertTrue(app._has_cloud_key())
+        self.assertTrue(app._active_cloud_label().startswith("OR: "))
+        self.assertLessEqual(len(app._short_cloud_label("OR: provider/very-long-model-name-here")), 22)
+
+        with patch.object(cloud_settings_ctrl.gv, "reset_model_cooldowns"):
+            app._sync_roi_menu_state()
+            app._refresh_ai_pill()
+            app._on_cloud_model_changed("x")
+            app._on_cloud_provider_changed("Google Gemini")
+            self.assertEqual(app.cloud_provider, "gemini")
+            app._on_cloud_provider_changed("OpenRouter")
+            self.assertEqual(app.cloud_provider, "openrouter")
+
+            app._on_engine_changed("Hybrid")
+            self.assertEqual(app.ai_engine, "hybrid")
+            app._on_engine_changed("Cloud Vision")
+            self.assertEqual(app.ai_engine, "gemini")
+            app._on_engine_changed("Cục Bộ")
+            self.assertEqual(app.ai_engine, "fast")
+
+            app._toggle_or_key_visibility()
+            app._toggle_gbooks_key_visibility()
+            app._toggle_drive_token_visibility()
+            app._toggle_api_key_visibility()
+
+            # save_gemini_settings branches
+            app.save_gemini_settings()
+            self.assertIn("OpenRouter", app.gemini_detail_lbl._text)
+            app.cloud_provider = "gemini"
+            app.gemini_api_key = "AIzaTest9999"
+            app.save_gemini_settings()
+            self.assertIn("Gemini", app.gemini_detail_lbl._text)
+            app.gemini_api_key = ""
+            app.openrouter_api_key = ""
+            app.google_books_api_key = "gb-key"
+            app.save_gemini_settings()
+            self.assertIn("Google Books", app.gemini_detail_lbl._text)
+            app.google_books_api_key = ""
+            app.save_gemini_settings()
+            self.assertIn("Chưa có", app.gemini_detail_lbl._text)
+
+        # save_drive_settings branches
+        app.drive_sync_enabled = True
+        app.drive_webhook_url = "https://example.invalid/hook"
+        app.save_drive_settings()
+        self.assertIn("Drive Cache", app.drive_detail_lbl._text)
+        app.drive_sync_enabled = False
+        app.save_drive_settings()
+        self.assertIn("tắt tự đồng bộ", app.drive_detail_lbl._text)
+        app.drive_webhook_url = ""
+        app.save_drive_settings()
+        self.assertIn("Chưa nhập", app.drive_detail_lbl._text)
+
+        with patch.object(cloud_settings_ctrl, "messagebox") as mock_mb, \
+                patch.object(cloud_settings_ctrl.os.path, "isfile", return_value=False):
+            app._open_drive_script()
+            mock_mb.showwarning.assert_called_once()
+
+    def test_mode_rules_ctrl_headless(self):
+        app = _make_headless_app()
+        app.log_ai = Mock()
+        app._switch_page = Mock()
+        app._op_btn_row = _FakeWidget()
+        app.mode_rule_bar = _FakeWidget()
+        app.mode_rule_lbl = _FakeWidget()
+        app.btn_mode_rule_act = _FakeWidget()
+        app.ref_rule_lbl = _FakeWidget()
+        app.m5_quick_bar = _FakeWidget()
+        app.m6_quick_bar = _FakeWidget()
+        app._m5_ai_card = _FakeWidget()
+        app.m5_op_b1 = _FakeWidget(value="Vật Lí")
+        app.m5_op_b2 = _FakeWidget(value="Hóa Học")
+        app.m5_op_b3 = _FakeWidget(value="Toán")
+        app.m5_ai_b1 = _FakeWidget(value="Vật Lí")
+        app.m5_ai_b2 = _FakeWidget(value="Hóa Học")
+        app.m5_ai_b3 = _FakeWidget(value="Toán")
+        app.m6_op_cls = _FakeWidget(value="10/1")
+        app.m6_ai_cls = _FakeWidget(value="10/1")
+        app.m6_op_summary_lbl = _FakeWidget()
+        app.m6_ai_progress_lbl = _FakeWidget()
+        app.m6_ai_b1 = _FakeWidget(value="Vật Lí")
+        app.m6_ai_b2 = _FakeWidget(value="Hóa Học")
+        app.m6_ai_b3 = _FakeWidget(value="Toán")
+        app.m6_ai_t1 = _FakeWidget()
+        app.m6_ai_t1.insert(0, "3")
+        app.m6_ai_t2 = _FakeWidget()
+        app.m6_ai_t2.insert(0, "4")
+        app.m6_ai_t3 = _FakeWidget()
+        app.m6_ai_t3.insert(0, "6")
+        app.m6_strict_grade_sw = _FakeWidget()
+        app.m6_new_cls_entry = _FakeWidget()
+        app.m6_tree = _FakeWidget()
+        app.inventory = types.SimpleNamespace(data={"Toán": {"10": 2, "11": 1}})
+        app.m3_entries = {
+            k: _FakeWidget()
+            for k in ("bin1_name", "bin1_desc", "bin2_name", "bin2_desc", "bin3_name", "bin3_desc", "extra_prompt")
+        }
+        app.m3_entries["bin1_name"].insert(0, "SGK")
+        app.m3_entries["extra_prompt"].insert(0, "Ưu tiên sách mới")
+
+        # Restore real methods (undo _make_headless_app mocks)
+        app._refresh_mode_rule_bar = types.MethodType(mode_rules_ctrl.ModeRulesMixin._refresh_mode_rule_bar, app)
+        app._refresh_mode5_ui = types.MethodType(mode_rules_ctrl.ModeRulesMixin._refresh_mode5_ui, app)
+        app._refresh_mode6_ui = types.MethodType(mode_rules_ctrl.ModeRulesMixin._refresh_mode6_ui, app)
+
+        app._save_mode3_rules()
+        app._apply_mode3_preset({"bin1_name": "A", "bin2_name": "B", "bin3_name": "C"}, "Mẫu")
+        app.active_mode = "mode1"
+        app._refresh_mode_rule_bar()
+        self.assertIn("1R", app.mode_rule_lbl._text)
+        app.active_mode = "mode2"
+        app._refresh_mode_rule_bar()
+        app.active_mode = "mode3"
+        app._refresh_mode_rule_bar()
+        app._on_mode_rule_action()
+        app.active_mode = "mode4"
+        app._refresh_mode_rule_bar()
+        app._on_mode_rule_action()
+
+        # Mode 5 swap + refresh
+        app.active_mode = "mode5"
+        app._refresh_mode5_ui()
+        app._on_m5_subject_changed("bin1_subject", "Hóa Học")
+        app._save_mode5_rules()
+
+        # Mode 6 CRUD + CSV export/import error handling
+        app.active_mode = "mode6"
+        app._refresh_mode6_ui()
+        app._on_m6_class_changed(next(iter(app.class_rules["classes"])))
+        app._save_mode6_rules()
+        app.m6_new_cls_entry.insert(0, "10/9")
+        app._add_m6_class()
+        self.assertIn("10/9", app.class_rules["classes"])
+        app._reset_m6_active_done()
+        app._delete_m6_class()
+        self.assertNotIn("10/9", app.class_rules["classes"])
+
+        with tempfile.TemporaryDirectory() as td:
+            csv_p = os.path.join(td, "rules.csv")
+            with patch.object(mode_rules_ctrl.filedialog, "asksaveasfilename", return_value=csv_p), \
+                    patch.object(mode_rules_ctrl, "messagebox") as mock_mb:
+                app._export_m6_csv()
+                self.assertTrue(os.path.isfile(csv_p))
+                mock_mb.showinfo.assert_called_once()
+            with patch.object(mode_rules_ctrl.filedialog, "askopenfilename", return_value=csv_p):
+                app._import_m6_csv()
+
+    def test_station_view_ctrl_headless(self):
+        fake_ctk = _make_fake_ctk()
+        app = _make_headless_app()
+        app._station_outcomes = {}
+        app._station_early = {}
+        app._station_reasons = {}
+        app._station_events = []
+        app._station_reset_at = 0.0
+        app._displayed_scan = None
+        app._feedback_buttons = [_FakeWidget(), _FakeWidget()]
+        app._station_manual_buttons = [_FakeWidget()]
+        app._operator_lock = threading.Lock
+        app._operator_locked = lambda: False
+        app.bin_badge = _FakeWidget()
+        app.res_title_lbl = _FakeWidget()
+        app.res_note_lbl = _FakeWidget()
+        app.ref_title_lbl = _FakeWidget()
+        app.ref_note_lbl = _FakeWidget()
+        app.ref_bin_banner = _FakeWidget()
+        app.res_meta_lbl = _FakeWidget()
+        app.conf_bar = _FakeWidget()
+        app._scan_details = _FakeWidget()
+        app._result_header = _FakeWidget()
+        app._result_button = _FakeWidget()
+        app._result_ack = _FakeWidget()
+        app._feedback_header = _FakeWidget()
+        app._cover_preview = _FakeWidget()
+        app._cover_preview._label = _FakeWidget()
+        app._follow_latest = _FakeWidget()
+        app._refined_recent_list = _FakeWidget()
+        app.ref_esp_pill = _FakeWidget()
+        app.ref_btn_conv = _FakeWidget()
+        app.btn_conv_top = _FakeWidget()
+        app.btn_scan_top = _FakeWidget()
+        app.ref_btn_scan = _FakeWidget()
+        app.inv_refined_cards = _FakeWidget()
+        app._refresh_operator_controls = Mock()
+        app._ui_conv_off = Mock()
+        app.toggle_conveyor = Mock()
+        app.inventory = types.SimpleNamespace(data={"Toán": {"10": 3, "11": 2, "12": 1, "Khác": 0}})
+
+        app._display_result = types.MethodType(station_view_ctrl.StationViewMixin._display_result, app)
+        app._push_refined_recent = types.MethodType(station_view_ctrl.StationViewMixin._push_refined_recent, app)
+        app._record_station_event = types.MethodType(station_view_ctrl.StationViewMixin._record_station_event, app)
+        app._track_station_scan = types.MethodType(station_view_ctrl.StationViewMixin._track_station_scan, app)
+
+        with patch.object(station_view_ctrl, "ctk", fake_ctk):
+            app._update_station_conveyor(True, False)
+            app._update_station_conveyor(True, True)
+            scans = [
+                {"id": 1, "bin": "1R", "bin_name": "Ngăn 1", "text": "Toán 10", "conf": 0.9, "t_cmd": 120, "via": "local", "queued": True, "op_id": "op1", "mode_key": "mode1"},
+                {"id": 2, "bin": "REJECT", "is_book_rule": True, "text": "Truyện", "conf": 0.5, "t_cmd": 210, "via": "cloud", "queued": False},
+                {"id": 3, "bin": "STOP", "text": "", "conf": 0.2, "t_cmd": 50, "via": "", "queued": False},
+                {"id": 4, "bin": "EMPTY", "text": "", "conf": 0.0, "t_cmd": 20, "via": "", "queued": False},
+            ]
+            app.history = list(scans)
+            for s in scans:
+                app._push_refined_recent(s)
+                app._display_result(s)
+                app._track_station_scan(s)
+            self.assertIn("Chưa đọc được tên", app._detail_text(scans[2]))
+            app._open_result_detail()
+            app._review_scan(scans[0])
+            app._resume_live_result()
+            app._station_outcome(("op1", True, time.monotonic() + 0.1))
+            app._station_outcome(("op_early", False, time.monotonic(), "SEND_FAILED"))
+            app._expire_station_routes(time.monotonic() + 100, reset=True)
+            app._show_inventory_exceptions()
+            app._render_refined_inventory_cards(total_all=6)
+
+    def test_slims_ctrl_helpers_and_corrupt_voucher_headless(self):
+        fake_ctk = _make_fake_ctk()
+        app = _make_headless_app()
+        app.log_ai = Mock()
+        app._slims_batch_lock = threading.Lock()
+        app._slims_inflight = 0
+        app._slims_batch_saved = 0
+        app._slims_errors = 0
+        app._slims_version = 1
+        app._slims_busy = False
+        app.slims_badge_lbl = _FakeWidget()
+        app.slims_queue_lbl = _FakeWidget()
+        app._slims_save_status = _FakeWidget()
+        app._slims_save_btn = _FakeWidget()
+        app.slims_detail_box = _FakeWidget()
+        app.slims_cam_label = _FakeWidget()
+        app._slims_cam_toggle_btn = _FakeWidget()
+        app.slims_edit_vars = {"title": _FakeWidget(), "author": _FakeWidget()}
+
+        with patch.object(slims_ctrl, "ctk", fake_ctk):
+            app._lock_slims_form(True)
+            self.assertTrue(app._slims_busy)
+            app._lock_slims_form(False)
+            app._update_slims_queue_label()
+            app._slims_error(1, "lỗi test")
+            self.assertEqual(app._slims_errors, 1)
+
+            sample_info = {
+                "save_uid": "uid1",
+                "title": "Toán 12 Tập 1",
+                "author": "Hà Huy Khoái",
+                "publisher": "NXB Giáo Dục VN",
+                "ddc": "510",
+                "bbk_code": "22.1",
+                "lcc_code": "QA",
+                "price_vnd": 24000,
+                "price_source": "cover",
+                "school_year": "2026-2027",
+                "standard_bin_13": {"label": "SGK"},
+                "standard_row_19": {"label": "Toán"},
+                "book_size_class": {"label": "19x26.5"},
+                "slims_record": {"title": "Toán 12 Tập 1", "author": "Hà Huy Khoái"},
+                "isbd_card": "Toán 12 / Hà Huy Khoái",
+                "marc21_mrk": "=245 00$aToán 12",
+                "web_match_info": {"source": "google", "matched_title": "Toán 12", "cover_similarity": 0.92},
+                "edition_warning": "Cảnh báo ấn bản",
+                "author_source": "ai_cover_match",
+            }
+            app._render_slims_result(sample_info, "Cam")
+            self.assertIn("Toán 12 Tập 1", app.slims_badge_lbl._text)
+            app._mark_slims_changed()
+            app._slims_state("Bỏ qua", "#000", uid="other_uid")
+            app._toggle_slims_camera_preview()
+            app._toggle_slims_camera_preview()
+            app._open_slims_full_popup()
+
+            # Corrupt PDF voucher upload is caught gracefully (no uncaught exception)
+            with tempfile.TemporaryDirectory() as td:
+                bad_pdf = os.path.join(td, "bad.pdf")
+                with open(bad_pdf, "wb") as fh:
+                    fh.write(b"not-a-pdf")
+                with patch.object(slims_ctrl.filedialog, "askopenfilename", return_value=bad_pdf), \
+                        patch.object(slims_ctrl, "messagebox") as mock_mb:
+                    app._slims_upload_voucher()
+                    mock_mb.showerror.assert_called_once()
 
 
 if __name__ == "__main__":

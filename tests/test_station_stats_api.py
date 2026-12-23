@@ -156,7 +156,10 @@ def _pdf_text(data: bytes) -> str:
     """
     raw = bytes(data)
     try:
-        import fitz
+        try:
+            import pymupdf as fitz  # PyMuPDF >= 1.24
+        except ImportError:
+            import fitz  # PyMuPDF < 1.24
 
         doc = fitz.open(stream=raw, filetype="pdf")
         try:

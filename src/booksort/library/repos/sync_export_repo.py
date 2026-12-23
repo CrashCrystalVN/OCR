@@ -295,7 +295,7 @@ class SyncExportRepoMixin:
                                     _LOG.warning("Bỏ qua %s: số cột dòng không khớp tiêu đề", file_key)
                                     row_ok = False
                                     break
-                                rows.append(dict(zip(norm_header, row)))
+                                rows.append(dict(zip(norm_header, row, strict=True)))
                             if not row_ok:
                                 rows = None
                 if rows is not None:

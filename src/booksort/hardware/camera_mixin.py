@@ -510,7 +510,7 @@ class CameraPreviewMixin:
                                 if (inter / union) < 0.30:
                                     self.smooth_box = list(box)
                                 else:
-                                    self.smooth_box = [0.25 * o + 0.75 * n for o, n in zip(self.smooth_box, box)]
+                                    self.smooth_box = [0.25 * o + 0.75 * n for o, n in zip(self.smooth_box, box, strict=True)]
                         else:
                             self.lost_frames = int(getattr(self, "lost_frames", 0)) + 1
                             if self.lost_frames > 2:

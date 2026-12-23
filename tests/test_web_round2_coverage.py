@@ -554,5 +554,98 @@ class TestSlimsBlueprintCoverage(unittest.TestCase):
                 db.close()
 
 
+class TestRound3EdgeCases(unittest.TestCase):
+    def test_server_app_helper_error_and_validation_paths(self):
+        # _client_error exposes ValueError (truncated to 240) and hides internal RuntimeError
+        self.assertEqual(len(sa._client_error(ValueError("x" * 400))), 240)
+        self.assertEqual(sa._client_error(RuntimeError("SECRET_INTERNAL_TRACE"), "safe msg"), "safe msg")
+
+        # _is_loopback_host
+        for ok_h in ("127.0.0.1", "localhost", "::1", " LOCALHOST "):
+            self.assertTrue(sa._is_loopback_host(ok_h), ok_h)
+        for bad_h in ("0.0.0.0", "192.168.1.10", "evil.example", ""):
+            self.assertFalse(sa._is_loopback_host(bad_h), bad_h)
+
+        # _read_json / _read_csv_rows on missing & corrupt files
+        with tempfile.TemporaryDirectory() as td:
+            missing = os.path.join(td, "missing.json")
+            self.assertEqual(sa._read_json(missing, {"d": 1}), {"d": 1})
+            bad_json = os.path.join(td, "bad.json")
+            with open(bad_json, "w", encoding="utf-8") as fh:
+                fh.write("{not-json")
+            self.assertEqual(sa._read_json(bad_json, {"fallback": True}), {"fallback": True})
+            self.assertEqual(sa._read_csv_rows(os.path.join(td, "missing.csv")), [])
+
+        self.assertEqual(sa._safe_int("bad", 7), 7)
+        self.assertEqual(sa._safe_int("12.9", 0), 12)
+        self.assertEqual(sa._safe_float("bad", 1.5), 1.5)
+
+    def test_firebase_sync_validation_pii_masking_and_include_guards(self):
+        from booksort.data import firebase_sync as fbs
+
+        # deploy_hosting rejects invalid project_id / site_target without spawning subprocess
+        with patch("subprocess.run") as mock_run:
+            r1 = fbs.deploy_hosting(project_id="BAD PROJECT!!")
+            r2 = fbs.deploy_hosting(project_id="valid-proj", site_target="../evil")
+        self.assertFalse(r1["ok"])
+        self.assertFalse(r2["ok"])
+        mock_run.assert_not_called()
+
+        # _inline_template_includes blocks traversal and leaves missing includes intact
+        for bad_inc in ('{% include "../secrets.local.json" %}', '{% include "sub/file.html" %}', '{% include "missing_xyz.html" %}'):
+            self.assertEqual(fbs._inline_template_includes(bad_inc), bad_inc)
+
+        # _to_firestore_value type mapping
+        self.assertEqual(fbs._to_firestore_value(None), {"nullValue": None})
+        self.assertEqual(fbs._to_firestore_value(True), {"booleanValue": True})
+        self.assertEqual(fbs._to_firestore_value(42), {"integerValue": "42"})
+        self.assertEqual(fbs._to_firestore_value(3.5), {"doubleValue": 3.5})
+        self.assertEqual(fbs._to_firestore_value(["a"]), {"arrayValue": {"values": [{"stringValue": "a"}]}})
+        self.assertEqual(fbs._to_firestore_value({"k": 1}), {"mapValue": {"fields": {"k": {"integerValue": "1"}}}})
+
+        # _mask_event_pii masks details_json & handles corrupt JSON
+        ev = fbs._mask_event_pii({
+            "code": "RFID_TAP",
+            "message": "Quet the UID: A1B2C3D4 cua Nguyen Van An",
+            "details_json": json.dumps({"uid": "A1B2C3D4", "borrower_name": "Nguyen Van An", "note": "ok"}),
+        })
+        self.assertNotIn("A1B2C3D4", ev["message"])
+        self.assertNotIn("A1B2C3D4", ev["details_json"])
+        self.assertNotIn("Nguyen Van An", ev["details_json"])
+        ev_bad = fbs._mask_event_pii({"code": "INFO", "message": "ok", "details_json": "{corrupt"})
+        self.assertEqual(ev_bad["details_json"], "{}")
+
+    def test_phone_cam_server_jpeg_and_adb_edge_cases(self):
+        from booksort.hardware import phone_cam_server as pcs
+
+        self.assertEqual(pcs._parse_jpeg_dimensions(b""), (0, 0))
+        self.assertEqual(pcs._parse_jpeg_dimensions(b"NOTJPEG"), (0, 0))
+        self.assertEqual(pcs._parse_jpeg_dimensions(b"\xff\xd8\xff\xc0\x00"), (0, 0))
+        self.assertEqual(pcs._parse_jpeg_dimensions(_tiny_jpeg_bytes(48, 32)), (48, 32))
+
+        parsed = pcs.parse_adb_devices("List of devices attached\n\nSER1\tdevice\nSER2\tunauthorized\n")
+        self.assertEqual(parsed, [("SER1", "device"), ("SER2", "unauthorized")])
+
+        # Missing adb with auto_download=False
+        with patch.object(pcs, "find_adb_executable", return_value=None):
+            res_missing = pcs.setup_adb_usb_tunnel(auto_download=False)
+        self.assertFalse(res_missing["ok"])
+
+        # Empty device list
+        res_empty = pcs.setup_adb_usb_tunnel(
+            adb_path="adb.exe",
+            run_fn=lambda _cmd: SimpleNamespace(returncode=0, stdout="List of devices attached\n", stderr=""),
+        )
+        self.assertFalse(res_empty["ok"])
+
+        # Unauthorized device
+        res_unauth = pcs.setup_adb_usb_tunnel(
+            adb_path="adb.exe",
+            run_fn=lambda _cmd: SimpleNamespace(returncode=0, stdout="List of devices attached\nABC\tunauthorized\n", stderr=""),
+        )
+        self.assertFalse(res_unauth["ok"])
+        self.assertEqual(res_unauth.get("serial"), "ABC")
+
+
 if __name__ == "__main__":
     unittest.main()
