@@ -372,9 +372,7 @@ def _sanitize_web_enrich_fields(
             out["nam_xb"] = ""
         else:
             yi = int(m_y.group(1))
-            if init_curr == "ct2006" and not (2006 <= yi <= 2023):
-                out["nam_xb"] = ""
-            elif init_curr == "ct2018" and not (2020 <= yi <= 2030):
+            if init_curr == "ct2006" and not (2006 <= yi <= 2023) or init_curr == "ct2018" and not (2020 <= yi <= 2030):
                 out["nam_xb"] = ""
             else:
                 out["nam_xb"] = str(yi)
@@ -501,9 +499,7 @@ def _sanitize_web_enrich_fields(
     # 3. gia_bia
     if out["gia_bia"]:
         p_int = int(out["gia_bia"])
-        if p_int not in labeled_prices:
-            out["gia_bia"] = ""
-        elif is_single_tb and p_int > 32000 and p_int not in explicit_prices:
+        if p_int not in labeled_prices or is_single_tb and p_int > 32000 and p_int not in explicit_prices:
             out["gia_bia"] = ""
 
     # 4. tac_gia_chinh & dong_tac_gia & dich_gia
@@ -990,9 +986,7 @@ def enrich_slims_with_web_search(
         )
         if det_fields:
             for _dk in _SLIMS_WEB_ENRICH_KEYS:
-                if str(det_fields.get(_dk) or "").strip() and not str(sanitized.get(_dk) or "").strip():
-                    sanitized[_dk] = str(det_fields[_dk]).strip()
-                elif _dk in ("isbn", "nam_xb", "so_trang", "kho_co_cm", "gia_bia") and str(det_fields.get(_dk) or "").strip():
+                if str(det_fields.get(_dk) or "").strip() and not str(sanitized.get(_dk) or "").strip() or _dk in ("isbn", "nam_xb", "so_trang", "kho_co_cm", "gia_bia") and str(det_fields.get(_dk) or "").strip():
                     sanitized[_dk] = str(det_fields[_dk]).strip()
         has_meaningful = any(str(sanitized.get(k) or "").strip() for k in _SLIMS_WEB_ENRICH_KEYS if k != "nguon_tra_cuu")
         if not has_meaningful:

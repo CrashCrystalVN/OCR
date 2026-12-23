@@ -94,7 +94,7 @@ def _percentile(sorted_vals: list, pct: float) -> float:
 
 def summarize_telemetry(rows: list) -> dict:
     """Tổng hợp số liệu benchmark từ danh sách bản ghi `scans`."""
-    tier_counts = {t: 0 for t in VALID_TIERS}
+    tier_counts = dict.fromkeys(VALID_TIERS, 0)
     latencies_all = []
     latencies_by_tier = {t: [] for t in VALID_TIERS}
 

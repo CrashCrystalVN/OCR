@@ -66,10 +66,17 @@ def station_summary(history, outcomes=None, reasons=None):
             if value > 0:
                 series.append(value)
     ordered = sorted(durations)
-    return dict(count=len(rows), durations=durations, sources=sources, counts=counts, failures=failures,
-                ocr=median(reads) if reads else None, done=median(completions) if completions else None,
-                p95=ordered[ceil(len(ordered) * .95) - 1] if ordered else None,
-                under=sum(v < 500 for v in durations))
+    return {
+        "count": len(rows),
+        "durations": durations,
+        "sources": sources,
+        "counts": counts,
+        "failures": failures,
+        "ocr": median(reads) if reads else None,
+        "done": median(completions) if completions else None,
+        "p95": ordered[ceil(len(ordered) * .95) - 1] if ordered else None,
+        "under": sum(v < 500 for v in durations),
+    }
 
 
 class StationMonitor(ctk.CTkFrame):
@@ -287,8 +294,15 @@ def show_demo():
 
     def sample(i):
         app._station_outcomes = {j: ("done", 1610 + j % 7 * 80) for j in range(max(0, i-100), i)}
-        app.history.append(dict(from_esp=True, queued=True, op_id=i, bin="1R", ocr_ms=80+i%12, t_cmd=(150, 335, 541, 378, 430, 265, 310, 601, 104, 390)[i % 10],
-                                via=("pHash", "EasyOCR", "OpenRouter", "EasyOCR", "Fast-rule", "CoverCNN")[i % 6]))
+        app.history.append({
+            "from_esp": True,
+            "queued": True,
+            "op_id": i,
+            "bin": "1R",
+            "ocr_ms": 80 + i % 12,
+            "t_cmd": (150, 335, 541, 378, 430, 265, 310, 601, 104, 390)[i % 10],
+            "via": ("pHash", "EasyOCR", "OpenRouter", "EasyOCR", "Fast-rule", "CoverCNN")[i % 6],
+        })
         app.history = app.history[-WINDOW:]
         app._total_scans_count += 1
 

@@ -184,7 +184,7 @@ def events_for_line(clean):
     line = str(clean or "").strip()
     if not line:
         return []
-    if line.startswith("OP_DONE:") or line.startswith("OP_FAIL:"):
+    if line.startswith(("OP_DONE:", "OP_FAIL:")):
         ok = line.startswith("OP_DONE:")
         uid = op_scan_uid(line.split(":", 1)[1])
         if not uid:
@@ -339,9 +339,7 @@ class EventBus:
             now = self._clock()
             state = self._motion_state
             last = self._motion_last_emit
-            if state is None or state != bool(running):
-                should_emit = True
-            elif last is not None and (now - last) >= MOTION_KEEPALIVE_S:
+            if (state is None or state != bool(running)) or (last is not None and (now - last) >= MOTION_KEEPALIVE_S):
                 should_emit = True
             if should_emit:
                 self._motion_state = bool(running)

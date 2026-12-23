@@ -33,7 +33,7 @@ class InventoryManager:
     def __init__(self, filepath):
         self.filepath = filepath
         self.lock = threading.RLock()
-        self.data = {s: {g: 0 for g in self.GRADES} for s in self.SUBJECTS}
+        self.data = {s: dict.fromkeys(self.GRADES, 0) for s in self.SUBJECTS}
         self._last_mtime = 0.0
         self._load()
 
@@ -45,7 +45,7 @@ class InventoryManager:
 
     def _load(self):
         with self.lock:
-            new_data = {s: {g: 0 for g in self.GRADES} for s in self.SUBJECTS}
+            new_data = {s: dict.fromkeys(self.GRADES, 0) for s in self.SUBJECTS}
             if os.path.exists(self.filepath):
                 try:
                     with open(self.filepath, "r", encoding="utf-8") as f:
@@ -113,25 +113,24 @@ class InventoryManager:
 
     def reset(self):
         with self.lock:
-            self.data = {s: {g: 0 for g in self.GRADES} for s in self.SUBJECTS}
+            self.data = {s: dict.fromkeys(self.GRADES, 0) for s in self.SUBJECTS}
             self._save()
 
     def export_csv(self, export_path: str) -> bool:
         try:
-            with self.lock:
-                with open(export_path, "w", encoding="utf-8-sig", newline="") as f:
-                    writer = csv.writer(f)
-                    writer.writerow(["Môn Học", "Lớp 10", "Lớp 11", "Lớp 12", "Khác", "Tổng Số Lượng"])
-                    grand_total = 0
-                    for s in self.SUBJECTS:
-                        c10 = self.data[s]["10"]
-                        c11 = self.data[s]["11"]
-                        c12 = self.data[s]["12"]
-                        c_other = self.data[s]["Khác"]
-                        tot = c10 + c11 + c12 + c_other
-                        grand_total += tot
-                        writer.writerow([s, c10, c11, c12, c_other, tot])
-                    writer.writerow(["TỔNG CỘNG", "", "", "", "", grand_total])
+            with self.lock, open(export_path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["Môn Học", "Lớp 10", "Lớp 11", "Lớp 12", "Khác", "Tổng Số Lượng"])
+                grand_total = 0
+                for s in self.SUBJECTS:
+                    c10 = self.data[s]["10"]
+                    c11 = self.data[s]["11"]
+                    c12 = self.data[s]["12"]
+                    c_other = self.data[s]["Khác"]
+                    tot = c10 + c11 + c12 + c_other
+                    grand_total += tot
+                    writer.writerow([s, c10, c11, c12, c_other, tot])
+                writer.writerow(["TỔNG CỘNG", "", "", "", "", grand_total])
             return True
         except (OSError, csv.Error, ValueError, TypeError):
             return False

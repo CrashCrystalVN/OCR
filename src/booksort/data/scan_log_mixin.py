@@ -385,23 +385,25 @@ def _save_scan_image(uid, crop):
             ok, data = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
             if not ok:
                 raise ValueError("JPEG encode failed")
-            temp = tempfile.NamedTemporaryFile(dir=core.SCANS_DIR, delete=False)
+            temp_name = None
             try:
-                with temp:
+                with tempfile.NamedTemporaryFile(dir=core.SCANS_DIR, delete=False) as temp:
+                    temp_name = temp.name
                     temp.write(data.tobytes())
                 # Publish a complete JPEG only. A simultaneous retry keeps the first file.
                 try:
                     if os.name == "nt":
-                        os.rename(temp.name, path)
+                        os.rename(temp_name, path)
                     else:
-                        os.link(temp.name, path)
+                        os.link(temp_name, path)
                 except FileExistsError:
                     pass
             finally:
-                try:
-                    os.unlink(temp.name)
-                except FileNotFoundError:
-                    pass
+                if temp_name:
+                    try:
+                        os.unlink(temp_name)
+                    except FileNotFoundError:
+                        pass
         if os.path.getsize(path) > 0:
             return os.path.join("scans", name)
     except (OSError, ValueError, cv2.error):

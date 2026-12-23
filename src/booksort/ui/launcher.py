@@ -6,6 +6,7 @@ from __future__ import annotations
 import faulthandler
 import logging
 import multiprocessing
+import atexit
 import os
 import sys
 
@@ -37,7 +38,8 @@ def main() -> None:
 
     if sys.stdout is None or sys.stderr is None:
         try:
-            _CRASH_LOG_FH = open(os.path.join(data_dir, "launcher_crash.log"), "a", encoding="utf-8")
+            _CRASH_LOG_FH = open(os.path.join(data_dir, "launcher_crash.log"), "a", encoding="utf-8")  # noqa: SIM115 - kept open for stdout/stderr lifetime
+            atexit.register(_CRASH_LOG_FH.close)
             if sys.stdout is None:
                 sys.stdout = _CRASH_LOG_FH
             if sys.stderr is None:
@@ -45,8 +47,10 @@ def main() -> None:
         except OSError:
             pass
     try:
-        crash_fp = _CRASH_LOG_FH or open(os.path.join(data_dir, "launcher_crash.log"), "a", encoding="utf-8")
-        faulthandler.enable(file=crash_fp)
+        if _CRASH_LOG_FH is None:
+            _CRASH_LOG_FH = open(os.path.join(data_dir, "launcher_crash.log"), "a", encoding="utf-8")  # noqa: SIM115 - kept open for faulthandler lifetime
+            atexit.register(_CRASH_LOG_FH.close)
+        faulthandler.enable(file=_CRASH_LOG_FH)
     except OSError:
         pass
 

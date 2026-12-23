@@ -722,7 +722,7 @@ def build_slims_from_db(
             inv_m = match_scanned_book_to_invoice(title_raw, inv_items)
             slims_saved = {}
             try:
-                raw_sj = r["slims_json"] if "slims_json" in r.keys() else "{}"
+                raw_sj = r["slims_json"] if "slims_json" in r.keys() else "{}"  # noqa: SIM118 (sqlite3.Row checks values on `in`)
                 if raw_sj:
                     parsed_sj = json.loads(raw_sj)
                     if isinstance(parsed_sj, dict):

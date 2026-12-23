@@ -81,7 +81,7 @@ def infer_lcc_code(ddc: str = "", title: str = "", subject: str = "") -> str:
     """Ánh xạ DDC / nhan đề sang ký hiệu phân loại Thư viện Quốc hội Mỹ (LCC)."""
     d = str(ddc or "").strip()
     t = _norm(f"{title} {subject}")
-    if d.startswith("004") or d.startswith("005") or d.startswith("006"):
+    if d.startswith(("004", "005", "006")):
         return "QA76"
     if d.startswith("51"):
         return "QA"

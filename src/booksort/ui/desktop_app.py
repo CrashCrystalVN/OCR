@@ -358,7 +358,7 @@ class ModernBookSortApp(
         self._total_scans_count = 0
         self._total_cmd_ms_sum = 0
         self.scan_seq = 0
-        self.stats = {k: 0 for k in core.STAT_KEYS}
+        self.stats = dict.fromkeys(core.STAT_KEYS, 0)
         self._cloud_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="cloud_vis")
 
         # Camera & Tracking

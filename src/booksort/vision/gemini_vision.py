@@ -446,9 +446,7 @@ def extract_and_encode_roi(
     if frame is None or getattr(frame, "size", 0) == 0:
         return None, None, None
 
-    if frame.ndim == 2:
-        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-    elif frame.ndim == 3 and frame.shape[2] == 1:
+    if frame.ndim == 2 or frame.ndim == 3 and frame.shape[2] == 1:
         frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
     elif frame.ndim == 3 and frame.shape[2] == 4:
         frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)

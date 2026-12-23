@@ -18,7 +18,7 @@ def _friendly_via_label(via: str) -> str:
         return "Nhận diện bìa cục bộ"
     if v.startswith("Local LLM"):
         return "AI Ngữ nghĩa cục bộ"
-    if v.startswith("Hybrid→") or v.startswith("Hybrid->"):
+    if v.startswith(("Hybrid→", "Hybrid->")):
         if "+ Danh mục" in v or "+ Fast-Rule" in v or "Mode" in v:
             return "Hybrid Cloud (đã kiểm chứng)"
         return "Hybrid Cloud"
@@ -135,27 +135,26 @@ def format_friendly_log_entry(source: str, raw_msg: str, bins_dict: dict = None)
         "[Mode 5 hiệu chỉnh]", "[Tra cứu] Đang tra cứu ", "[Dự phòng] ",
         "[ESP] Firmware ESP32 chưa nạp",
     )
-    if (
-        body.startswith(diag_prefixes)
-        or body.startswith("[Hybrid] EasyOCR ")
-        or body.startswith("[Hybrid] Mode 3 quy tắc")
-        or body.startswith("[Camera] Đang tự động dò")
-        or body.startswith("[Camera] Tìm thấy ")
-        or body.startswith("Đang nạp EasyOCR")
-        or body.startswith("[Local AI] Đã kết nối mô hình ngữ nghĩa")
-        or body.startswith("[Local AI] Đã nạp ")
-    ):
+    if body.startswith(diag_prefixes) or body.startswith((
+        "[Hybrid] EasyOCR ",
+        "[Hybrid] Mode 3 quy tắc",
+        "[Camera] Đang tự động dò",
+        "[Camera] Tìm thấy ",
+        "Đang nạp EasyOCR",
+        "[Local AI] Đã kết nối mô hình ngữ nghĩa",
+        "[Local AI] Đã nạp ",
+    )):
         return _pack("diag", "[CHI TIẾT]", "b_sys", body, show=False)
 
-    if source == "esp" and (
-        body.startswith("SENSORS:")
-        or body.startswith("ACK:")
-        or body.startswith("-> Gửi lệnh ")
-        or body.startswith("→ Gửi lệnh ")
-        or body.startswith("[CB17]")
-        or body.startswith("[ESP] Vật/nhiễu đi qua Cảm biến 17")
-        or body.startswith("[Bỏ qua] Bỏ qua kích Trạm 1")
-    ):
+    if source == "esp" and body.startswith((
+        "SENSORS:",
+        "ACK:",
+        "-> Gửi lệnh ",
+        "→ Gửi lệnh ",
+        "[CB17]",
+        "[ESP] Vật/nhiễu đi qua Cảm biến 17",
+        "[Bỏ qua] Bỏ qua kích Trạm 1",
+    )):
         return _pack("diag", "[TÍN HIỆU]", "b_hw", body, show=False)
 
     # 2. Kết quả phân loại sách / vật thể (hiển thị nổi bật, dễ đọc)
@@ -237,19 +236,19 @@ def format_friendly_log_entry(source: str, raw_msg: str, bins_dict: dict = None)
         return _pack("hw", "[PHẦN CỨNG]", "b_hw", "Đã lưu góc gạt cho băng tải", "Thông số cần gạt đã được ghi nhớ vào mạch", show=True, pill_label="Băng tải")
 
     # 4. Cảnh báo, an toàn & lỗi cần chú ý
-    if (
-        body.startswith("[ERR_")
-        or body.startswith("[CẢNH BÁO]")
-        or body.startswith("[LỖI]")
-        or body.startswith("[KHẨN CẤP]")
-        or body.startswith("[AN TOÀN")
-        or body.startswith("[VẬT LẠ GẦN CUỐI]")
-        or body.startswith("[Bù trễ]")
-        or body.startswith("[Cứu gạt]")
-        or body.startswith("[Auto-Offline]")
-        or body.startswith("Lỗi xử lý:")
-        or body.startswith("Không mở được Camera")
-    ):
+    if body.startswith((
+        "[ERR_",
+        "[CẢNH BÁO]",
+        "[LỖI]",
+        "[KHẨN CẤP]",
+        "[AN TOÀN",
+        "[VẬT LẠ GẦN CUỐI]",
+        "[Bù trễ]",
+        "[Cứu gạt]",
+        "[Auto-Offline]",
+        "Lỗi xử lý:",
+        "Không mở được Camera",
+    )):
         if "[Bù trễ]" in body:
             return _pack("hw", "[PHẦN CỨNG]", "b_hw", "Sách đi hơi nhanh — tự động chuyển sang Ngăn 2", show=True, pill_label="Băng tải")
         if "[Cứu gạt]" in body:
@@ -302,11 +301,11 @@ def format_friendly_log_entry(source: str, raw_msg: str, bins_dict: dict = None)
         return _pack("sys", "[SẴN SÀNG]", "b_ok", "Đã chuyển sang chế độ AI Cloud", "Ưu tiên độ chính xác cao khi có mạng", show=True, pill_label="AI Sẵn sàng")
     if body.startswith("[AI] Đã chuyển sang động cơ AI Cục Bộ"):
         return _pack("sys", "[SẴN SÀNG]", "b_ok", "Đã chuyển sang chế độ Ngoại tuyến", "Chạy hoàn toàn trên máy, không cần mạng", show=True, pill_label="AI Sẵn sàng")
-    if body.startswith("[Cloud] Đã chọn model Cloud:") or body.startswith("[Cloud] Đã chọn Cloud chính:"):
+    if body.startswith(("[Cloud] Đã chọn model Cloud:", "[Cloud] Đã chọn Cloud chính:")):
         return _pack("sys", "[HỆ THỐNG]", "b_sys", "Đã cập nhật thiết lập AI Cloud", show=True, pill_label="Cài đặt")
     if body.startswith("[OK] Đã lưu cấu hình Cloud:") or body == "[OK] Đã lưu Google Books API Key":
         return _pack("sys", "[SẴN SÀNG]", "b_ok", "Đã lưu cài đặt kết nối AI", show=True, pill_label="Cài đặt")
-    if body.startswith("[OK] Test Gemini Vision thành công") or body.startswith("[OK] Test OpenRouter Vision thành công"):
+    if body.startswith(("[OK] Test Gemini Vision thành công", "[OK] Test OpenRouter Vision thành công")):
         return _pack("sys", "[SẴN SÀNG]", "b_ok", "Kiểm tra kết nối Cloud thành công", show=True, pill_label="AI Sẵn sàng")
 
     if body.startswith("[Camera] Đã mở "):

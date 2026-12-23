@@ -894,9 +894,7 @@ class SerialHardwareMixin:
                             old = tx_q.get_nowait()
                         except queue.Empty:
                             break
-                        if old is None or old in ("ESTOP", "RESET", "CONV_OFF", "CLEAR_QUEUE"):
-                            keep.append(old)
-                        elif cmd == "CLEAR_QUEUE" and old == "CONV_ON":
+                        if old is None or old in ("ESTOP", "RESET", "CONV_OFF", "CLEAR_QUEUE") or (cmd == "CLEAR_QUEUE" and old == "CONV_ON"):
                             keep.append(old)
                         elif str(old).startswith(("SPEED:", "S1_DELAY:", "S2_DELAY:", "REJECT_MS:", "SWEEP_HOLD:")):
                             settings.append(_TxCommand(str(old), port, session))

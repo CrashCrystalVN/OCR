@@ -2120,11 +2120,11 @@ def lookup_slims_web_match(
                     _my = re.search(r"\b(19\d{2}|20\d{2})\b", _mpd)
                     if _my:
                         _yi = int(_my.group(1))
-                        if q_curr == "ct2006" and _yi < 2006:
-                            meta_res["published_date"] = ""
-                        elif q_curr == "ct2018" and _yi < 2020:
-                            meta_res["published_date"] = ""
-                        elif (not q_curr) and _yi < 2006 and ("giao duc" in pub_norm or "giao duc" in _norm(str(meta_res.get("publisher") or ""))):
+                        if (
+                            (q_curr == "ct2006" and _yi < 2006)
+                            or (q_curr == "ct2018" and _yi < 2020)
+                            or ((not q_curr) and _yi < 2006 and ("giao duc" in pub_norm or "giao duc" in _norm(str(meta_res.get("publisher") or ""))))
+                        ):
                             meta_res["published_date"] = ""
         except (requests.RequestException, RuntimeError, ValueError, TypeError, KeyError, OSError):
             meta_res = {}
@@ -2252,9 +2252,7 @@ def lookup_slims_web_match(
     cand_yr = tiki_detail.get("publish_year") or (m_yr.group(1) if m_yr else "") or ol_res.get("publish_year") or ""
     if cand_yr and str(cand_yr).isdigit():
         _cy = int(cand_yr)
-        if q_curr == "ct2006" and (_cy < 2006 or _cy >= 2022):
-            cand_yr = ""
-        elif q_curr == "ct2018" and _cy < 2020:
+        if (q_curr == "ct2006" and (_cy < 2006 or _cy >= 2022)) or (q_curr == "ct2018" and _cy < 2020):
             cand_yr = ""
     out["publish_year"] = cand_yr
     out["page_count"] = tiki_detail.get("page_count") or (str(meta_res.get("page_count") or "") if meta_res.get("found") else "") or ol_res.get("page_count") or ""

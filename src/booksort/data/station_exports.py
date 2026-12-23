@@ -196,7 +196,7 @@ _PDF_DETAIL_COLS = [
 ]
 
 # Bảng loại bỏ ký tự điều khiển (bao gồm NUL..US và DEL).
-_CTRL_TABLE = {i: None for i in list(range(0, 32)) + [127]}
+_CTRL_TABLE = dict.fromkeys(list(range(32)) + [127])
 
 
 # ---------------------------------------------------------------------------

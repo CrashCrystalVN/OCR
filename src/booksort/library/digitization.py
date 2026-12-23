@@ -151,36 +151,35 @@ class InvoiceBatchManager:
         operation_mode: str | None = None,
         school_name: str | None = None,
     ) -> dict:
-        with self._lock:
-            with file_lock(self.state_path):
-                if os.path.isfile(self.state_path):
-                    try:
-                        self._state = self._load_state()
-                    except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError):
-                        _LOG.debug("Bỏ qua lỗi đọc lại trạng thái batch (%s:142)", __name__, exc_info=True)
-                if so_so_dktq is not None:
-                    self._state["so_so_dktq"] = str(so_so_dktq).strip()[:40]
-                if dkcb_prefix is not None:
-                    p = re.sub(r"[^A-Za-z0-9]", "", str(dkcb_prefix).strip().upper())[:6]
-                    if p:
-                        self._state["dkcb_prefix"] = p
-                        self._state["header"]["dkcb_prefix"] = p
-                        self._state["dkcb_settings_rev"] = int(self._state.get("dkcb_settings_rev") or 0) + 1
-                if next_dkcb_seq is not None:
-                    try:
-                        next_seq_val = max(1, int(next_dkcb_seq))
-                    except (TypeError, ValueError):
-                        _LOG.debug("Bỏ qua lỗi (%s:142)", __name__, exc_info=True)
-                    else:
-                        self._state["next_dkcb_seq"] = next_seq_val
-                        self._state["dkcb_settings_rev"] = int(self._state.get("dkcb_settings_rev") or 0) + 1
-                        self._sync_dkcb_sequence_sqlite(next_seq_val)
-                if operation_mode in ("conveyor", "desk_scan"):
-                    self._state["operation_mode"] = operation_mode
-                if school_name is not None and str(school_name).strip():
-                    self._state["school_name"] = str(school_name).strip()[:60]
-                self._save_state_unlocked()
-                return json.loads(json.dumps(self._state))
+        with self._lock, file_lock(self.state_path):
+            if os.path.isfile(self.state_path):
+                try:
+                    self._state = self._load_state()
+                except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError):
+                    _LOG.debug("Bỏ qua lỗi đọc lại trạng thái batch (%s:142)", __name__, exc_info=True)
+            if so_so_dktq is not None:
+                self._state["so_so_dktq"] = str(so_so_dktq).strip()[:40]
+            if dkcb_prefix is not None:
+                p = re.sub(r"[^A-Za-z0-9]", "", str(dkcb_prefix).strip().upper())[:6]
+                if p:
+                    self._state["dkcb_prefix"] = p
+                    self._state["header"]["dkcb_prefix"] = p
+                    self._state["dkcb_settings_rev"] = int(self._state.get("dkcb_settings_rev") or 0) + 1
+            if next_dkcb_seq is not None:
+                try:
+                    next_seq_val = max(1, int(next_dkcb_seq))
+                except (TypeError, ValueError):
+                    _LOG.debug("Bỏ qua lỗi (%s:142)", __name__, exc_info=True)
+                else:
+                    self._state["next_dkcb_seq"] = next_seq_val
+                    self._state["dkcb_settings_rev"] = int(self._state.get("dkcb_settings_rev") or 0) + 1
+                    self._sync_dkcb_sequence_sqlite(next_seq_val)
+            if operation_mode in ("conveyor", "desk_scan"):
+                self._state["operation_mode"] = operation_mode
+            if school_name is not None and str(school_name).strip():
+                self._state["school_name"] = str(school_name).strip()[:60]
+            self._save_state_unlocked()
+            return json.loads(json.dumps(self._state))
 
     def load_invoice_pdf(self, pdf_bytes: bytes, so_so_dktq: str = "", prefix: str = "") -> dict:
         return self.load_voucher_file("invoice.pdf", pdf_bytes, so_so_dktq=so_so_dktq, prefix=prefix)
@@ -870,9 +869,7 @@ def _call_lookup_fn_flex(lookup_fn, query: str, title: str = "", publisher: str 
         # Không truyền title kw nếu tham số vị trí đầu tiên đã là title/query (tránh TypeError multiple values)
         first_param = next(iter(params.values()), None)
         first_name = first_param.name if first_param is not None else ""
-        if "title" in params and first_name != "title":
-            kw["title"] = title
-        elif accepts_kw and first_name not in ("title",) and first_param is not None and first_param.kind != inspect.Parameter.VAR_POSITIONAL:
+        if "title" in params and first_name != "title" or accepts_kw and first_name not in ("title",) and first_param is not None and first_param.kind != inspect.Parameter.VAR_POSITIONAL:
             kw["title"] = title
         if accepts_kw or "publisher" in params:
             kw["publisher"] = publisher
@@ -1641,10 +1638,7 @@ def digitize_book_image(
                         _, w_co_clean = lstd.extract_primary_author(f"{raw_author} (Tổng chủ biên)", w_co)
                     else:
                         w_au_clean, w_co_clean = lstd.extract_primary_author(w_au, w_co)
-                    if not raw_author and w_au_clean:
-                        raw_author = w_au_clean
-                        author_source = "ai_web_search"
-                    elif author_source == "ai_cover_match" and w_au_clean:
+                    if not raw_author and w_au_clean or author_source == "ai_cover_match" and w_au_clean:
                         raw_author = w_au_clean
                         author_source = "ai_web_search"
                     if not co_authors and w_co_clean:
@@ -1927,9 +1921,7 @@ def merge_slims_scans(
             continue
         bv = merged.get(k)
         # Bản quét trang CIP được phép sửa đè thông tin cũ hoặc năm sai (<2006)
-        if not bv or patch_is_cip:
-            merged[k] = pv
-        elif k == "publish_year" and str(bv).isdigit() and int(bv) < 2006 and str(pv).isdigit() and int(pv) >= 2006:
+        if not bv or patch_is_cip or k == "publish_year" and str(bv).isdigit() and int(bv) < 2006 and str(pv).isdigit() and int(pv) >= 2006:
             merged[k] = pv
 
     clean_title = str(merged.get("title") or "").strip()

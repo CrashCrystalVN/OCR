@@ -835,7 +835,7 @@ def _friendly_via_vn(via: str) -> str:
         return "Nhận diện bìa cục bộ"
     if v.startswith("Local LLM"):
         return "AI Ngữ nghĩa cục bộ"
-    if v.startswith("Hybrid→") or v.startswith("Hybrid->"):
+    if v.startswith(("Hybrid→", "Hybrid->")):
         if any(k in v for k in ("+ Danh mục", "+ Fast-Rule", "Mode ", "+ Tra cứu", "+ Luật giá")):
             return "Hybrid Cloud (đã kiểm chứng)"
         return "Hybrid Cloud"
